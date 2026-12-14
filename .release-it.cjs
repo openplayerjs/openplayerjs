@@ -11,6 +11,8 @@ function readIfExists(p) {
 module.exports = {
   git: {
     requireCleanWorkingDir: true,
+    // All or nothing: a rejected branch push must not leave a tag that starts publish.yml.
+    pushArgs: ['--follow-tags', '--atomic'],
     tagName: 'v${version}',
     commitMessage: 'chore(release): v${version}',
   },

@@ -1,6 +1,8 @@
 module.exports = {
   git: {
     requireCleanWorkingDir: false,
+    // All or nothing: a rejected branch push must not leave a tag that starts publish.yml.
+    pushArgs: ['--follow-tags', '--atomic'],
     addFiles: ['package.json', '../../CHANGELOG.md'],
     tagName: '@openplayerjs/ads@${version}',
     commitMessage: 'chore(release): @openplayerjs/ads@${version}',
