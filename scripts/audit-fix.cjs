@@ -13,17 +13,27 @@
  * What it does:
  *   1. Runs `pnpm audit --json`, collects advisories at severity high/critical (matches
  *      the `pnpm audit --audit-level=high` gate in dependency-audit.yml).
- *   2. For each, resolves the LOWEST published version satisfying `patched_versions`
- *      (smallest possible diff), via `npm view <pkg> versions --json`.
+ *   2. For each vulnerable installed version, resolves the LOWEST published version that
+ *      satisfies every advisory's `patched_versions` and stays in the same major line
+ *      (`0.x` lines count by minor). Only when no patched version exists in that line
+ *      does it fall back to the lowest one in a later line, and it flags that entry as
+ *      crossing a major version.
  *   3. Refuses to auto-fix (reports, does not touch the file) any advisory whose module
  *      is itself a direct `dependencies` entry (not `devDependencies`) of a published
  *      package. An `overrides` entry only fixes THIS workspace's own lockfile/audit — it
  *      does not change what `npm install`ing that published package resolves for a
  *      downstream consumer. Those need a real version bump in that package's
  *      package.json, which is left for a human (E1 in CLAUDE.md).
- *   4. Writes/updates the resolved version into the `overrides:` block of
- *      pnpm-workspace.yaml (line-based edit — preserves comments/ordering; the block
- *      stays alphabetically sorted, matching its current convention).
+ *   4. Writes RANGE-SCOPED entries into the `overrides:` block of pnpm-workspace.yaml,
+ *      e.g. `'minimatch@>=10.0.0 <11.0.8': 11.0.8` — never a bare `minimatch: 11.0.8`.
+ *      A bare key forces every consumer onto the pinned version, including ones on an
+ *      unaffected older major with an incompatible API. That is how a global
+ *      `minimatch: 11.0.10` handed serve-handler (which calls minimatch@3's default
+ *      export) a v11 module, so `serve` and every E2E run crashed. Adjacent ranges with
+ *      the same target are merged, and an existing entry with an overlapping range is
+ *      widened in place. A package that already has a bare entry is left for a human,
+ *      since converting it could drop a pin another advisory relies on. The edit is
+ *      line-based, so comments and alphabetical order are preserved.
  *   5. Runs `pnpm install`, then re-runs `pnpm audit` to confirm the advisory is gone.
  *      If pnpm's `minimumReleaseAge` supply-chain cooldown blocks the resolved version,
  *      that surfaces as an install failure here — this script does NOT add cooldown
@@ -146,9 +156,197 @@ function listPublishedVersions(pkgName) {
   return (Array.isArray(versions) ? versions : [versions]).filter(v => !isPrerelease(v));
 }
 
-function resolvePatchedVersion(pkgName, patchedRange) {
-  const versions = listPublishedVersions(pkgName).sort(compareVersions);
-  return versions.find(v => satisfiesRange(v, patchedRange)) || null;
+// ─── Planning range-scoped overrides (pure — unit-tested) ─────────────────────
+
+/** The semver-compatible line a version belongs to: `M.x` for M ≥ 1, `0.m.x` for 0.x. */
+function lineOf(version) {
+  const [major, minor] = parseVersion(version);
+  return major > 0
+    ? { label: `${major}.x`, lo: `${major}.0.0`, hi: `${major + 1}.0.0` }
+    : { label: `0.${minor}.x`, lo: `0.${minor}.0`, hi: `0.${minor + 1}.0` };
+}
+
+function maxVersion(a, b) {
+  return compareVersions(a, b) >= 0 ? a : b;
+}
+
+/** `hi: null` is an open upper bound (`>=A`, as written by hand for "this major and up"). */
+function selectorOf(entry) {
+  return entry.hi === null ? `>=${entry.lo}` : `>=${entry.lo} <${entry.hi}`;
+}
+
+function below(version, hi) {
+  return hi === null || compareVersions(version, hi) < 0;
+}
+
+/**
+ * Plans the overrides that fix one package's advisories.
+ *
+ * Installed vulnerable versions (from each advisory's `findings`) are grouped by line.
+ * Each line gets one entry `{ lo, hi, to }`, written as `'pkg@>=lo <hi': to`. pnpm applies
+ * such a key to every dependent whose REQUESTED range intersects [lo, hi)
+ * (`semver.intersects`, not the resolved version). So a consumer asking for `3.1.5` or
+ * `^3.1.2` is left alone, while one asking for `^10.2.2` is moved. A dependent with an
+ * unusually wide request (`*`, `>=3`) intersects too and gets moved, exactly as a bare key
+ * would move it. `to` is the lowest published version that is above every installed version in
+ * the line and satisfies the `patched_versions` of every advisory affecting the line.
+ * When the line has such a version, the entry is `[line start, to)` and leaves newer
+ * versions of the line alone. Otherwise it covers the whole line and moves it to the
+ * lowest qualifying version of a later line (`crossesMajor: true`). Adjacent entries
+ * that share a target are merged.
+ *
+ * @param {Array<{ patched_versions: string, vulnerable_versions?: string, findings?: Array<{ version?: string }> }>} advisories
+ * @param {string[]} published non-prerelease versions, any order
+ * @returns {{ entries: Array<{ lo: string, hi: string, to: string, from: string[], crossesMajor: boolean }>, unresolved: Array<{ line: string, from: string[] }> }}
+ */
+function planPackageOverrides(advisories, published) {
+  const sorted = [...published].sort(compareVersions);
+  const groups = new Map();
+  for (const advisory of advisories) {
+    for (const finding of advisory.findings || []) {
+      const version = finding && finding.version;
+      if (!version) continue;
+      if (advisory.vulnerable_versions && !satisfiesRange(version, advisory.vulnerable_versions)) continue;
+      const line = lineOf(version);
+      let group = groups.get(line.label);
+      if (!group) {
+        group = { line, versions: new Set(), patched: new Set() };
+        groups.set(line.label, group);
+      }
+      group.versions.add(version);
+      group.patched.add(advisory.patched_versions);
+    }
+  }
+
+  const entries = [];
+  const unresolved = [];
+  for (const { line, versions, patched } of groups.values()) {
+    const from = [...versions].sort(compareVersions);
+    const highest = from[from.length - 1];
+    const qualifies = v => compareVersions(v, highest) > 0 && [...patched].every(r => satisfiesRange(v, r));
+    const sameLine = sorted.find(v => compareVersions(v, line.hi) < 0 && qualifies(v));
+    if (sameLine) {
+      entries.push({ lo: line.lo, hi: sameLine, to: sameLine, from, crossesMajor: false });
+      continue;
+    }
+    const later = sorted.find(v => compareVersions(v, line.hi) >= 0 && qualifies(v));
+    if (later) entries.push({ lo: line.lo, hi: line.hi, to: later, from, crossesMajor: true });
+    else unresolved.push({ line: line.label, from });
+  }
+
+  entries.sort((a, b) => compareVersions(a.lo, b.lo));
+  const merged = [];
+  for (const entry of entries) {
+    const prev = merged[merged.length - 1];
+    if (prev && prev.to === entry.to && compareVersions(prev.hi, entry.lo) === 0) {
+      prev.hi = entry.hi;
+      prev.from = [...prev.from, ...entry.from];
+      prev.crossesMajor = prev.crossesMajor || entry.crossesMajor;
+    } else {
+      merged.push({ ...entry });
+    }
+  }
+  return { entries: merged, unresolved };
+}
+
+// ─── pnpm-workspace.yaml overrides — line-based edit (pure — unit-tested) ─────
+
+const ENTRY_RE = /^ {2}(['"]?)([^'":]+)\1:\s*(.+)$/;
+const SCOPED_SELECTOR_RE = /^>=(\S+)(?:\s+<(\S+))?$/;
+
+/** Splits an override key into package name and (optional) version selector. */
+function parseOverrideKey(key) {
+  const at = key.indexOf('@', key.startsWith('@') ? 1 : 0);
+  return at === -1 ? { pkg: key, selector: null } : { pkg: key.slice(0, at), selector: key.slice(at + 1) };
+}
+
+function formatOverrideLine(key, version) {
+  // `@` (scoped packages, selectors) and the comparator characters need YAML quoting.
+  const quote = /[@<>=|\s]/.test(key) ? "'" : '';
+  return `  ${quote}${key}${quote}: ${version}`;
+}
+
+/**
+ * Applies planned entries to the text of pnpm-workspace.yaml.
+ *
+ * @param {string} text
+ * @param {Map<string, Array<{ lo: string, hi: string, to: string }>>} planned by package name
+ * @returns {{ text: string, conflicts: Map<string, string> }} packages left untouched, with the reason
+ */
+function applyOverrides(text, planned) {
+  const lines = text.split('\n');
+  const startIdx = lines.findIndex(l => l.trim() === 'overrides:');
+  if (startIdx === -1) throw new Error('pnpm-workspace.yaml has no `overrides:` block');
+
+  let endIdx = startIdx + 1;
+  while (endIdx < lines.length && /^ {2}\S/.test(lines[endIdx])) endIdx++;
+  let block = lines.slice(startIdx + 1, endIdx);
+  const conflicts = new Map();
+
+  for (const [pkg, planEntries] of planned) {
+    const existing = [];
+    for (let i = 0; i < block.length; i++) {
+      const m = block[i].match(ENTRY_RE);
+      if (!m) continue;
+      const parsed = parseOverrideKey(m[2].trim());
+      if (parsed.pkg === pkg) existing.push({ idx: i, key: m[2].trim(), selector: parsed.selector, value: m[3].trim() });
+    }
+
+    const bare = existing.find(e => e.selector === null);
+    if (bare) {
+      conflicts.set(
+        pkg,
+        `pnpm-workspace.yaml already has a global "${bare.key}: ${bare.value}" override, which pins every version of ${pkg}. Replace it with range-scoped entries by hand; converting it automatically could drop a pin another advisory relies on`,
+      );
+      continue;
+    }
+
+    const scoped = [];
+    let unparseable = null;
+    for (const e of existing) {
+      const m = e.selector.match(SCOPED_SELECTOR_RE);
+      if (m) scoped.push({ ...e, lo: m[1], hi: m[2] || null });
+      else unparseable = e;
+    }
+    if (unparseable) {
+      conflicts.set(
+        pkg,
+        `existing override "${unparseable.key}" uses a selector this script can't merge with (only ">=A <B" and ">=A" are supported). Update it by hand`,
+      );
+      continue;
+    }
+
+    const remove = new Set();
+    const additions = [];
+    for (const planEntry of planEntries) {
+      const entry = { ...planEntry };
+      for (const e of scoped) {
+        if (remove.has(e.idx)) continue;
+        const overlaps = below(e.lo, entry.hi) && below(entry.lo, e.hi);
+        if (!overlaps) continue;
+        entry.lo = compareVersions(e.lo, entry.lo) < 0 ? e.lo : entry.lo;
+        entry.hi = e.hi === null || entry.hi === null ? null : maxVersion(e.hi, entry.hi);
+        entry.to = maxVersion(e.value, entry.to);
+        remove.add(e.idx);
+      }
+      additions.push(entry);
+    }
+
+    block = block.filter((_, i) => !remove.has(i));
+    for (const entry of additions) {
+      const key = `${pkg}@${selectorOf(entry)}`;
+      const newLine = formatOverrideLine(key, entry.to);
+      let insertAt = block.findIndex(l => {
+        const m = l.match(ENTRY_RE);
+        return m ? m[2].trim() > key : false;
+      });
+      if (insertAt === -1) insertAt = block.length;
+      block.splice(insertAt, 0, newLine);
+    }
+  }
+
+  lines.splice(startIdx + 1, endIdx - (startIdx + 1), ...block);
+  return { text: lines.join('\n'), conflicts };
 }
 
 // ─── Guard: published-package `dependencies` need a real bump, not an override ────
@@ -170,42 +368,18 @@ function directPublishedDependents(pkgName) {
   return hits;
 }
 
-// ─── pnpm-workspace.yaml overrides — line-based edit, preserves comments/order ────
-
-function updateOverrides(updates) {
-  const text = readFileSync(WORKSPACE_YAML, 'utf8');
-  const lines = text.split('\n');
-  const startIdx = lines.findIndex(l => l.trim() === 'overrides:');
-  if (startIdx === -1) throw new Error('pnpm-workspace.yaml has no `overrides:` block');
-
-  let endIdx = startIdx + 1;
-  while (endIdx < lines.length && /^  \S/.test(lines[endIdx])) endIdx++;
-  const blockLines = lines.slice(startIdx + 1, endIdx);
-
-  const entryRe = /^ {2}(['"]?)([^'":]+)\1:\s*(.+)$/;
-
-  for (const [pkg, version] of updates) {
-    // Scoped packages (`@scope/name`) must be quoted — `@` is a reserved YAML indicator.
-    const quote = pkg.startsWith('@') ? "'" : '';
-    const newLine = `  ${quote}${pkg}${quote}: ${version}`;
-    const existingIdx = blockLines.findIndex(l => l.match(entryRe)?.[2] === pkg);
-    if (existingIdx !== -1) {
-      blockLines[existingIdx] = newLine;
-      continue;
-    }
-    let insertAt = blockLines.findIndex(l => {
-      const m = l.match(entryRe);
-      return m ? m[2] > pkg : false;
-    });
-    if (insertAt === -1) insertAt = blockLines.length;
-    blockLines.splice(insertAt, 0, newLine);
-  }
-
-  lines.splice(startIdx + 1, endIdx - (startIdx + 1), ...blockLines);
-  writeFileSync(WORKSPACE_YAML, lines.join('\n'));
-}
-
 // ─── Main ──────────────────────────────────────────────────────────────────
+
+function advisoryMeta(advisory) {
+  const from = [...new Set((advisory.findings || []).map(f => f && f.version).filter(Boolean))].sort(compareVersions);
+  return {
+    pkgName: advisory.module_name,
+    id: advisory.id,
+    title: advisory.title,
+    url: advisory.url,
+    from: from.join(', ') || undefined,
+  };
+}
 
 function writeSummary(summary) {
   const summaryPath = process.env.AUDIT_FIX_SUMMARY_PATH;
@@ -224,15 +398,14 @@ function main() {
 
   info(`Found ${advisories.length} high/critical advisor${advisories.length === 1 ? 'y' : 'ies'}.`);
 
-  const updates = new Map();
   const fixed = [];
   const skipped = [];
+  const byPackage = new Map();
 
   for (const advisory of advisories) {
     const pkgName = advisory.module_name;
     const patchedRange = advisory.patched_versions;
-    const from = advisory.findings && advisory.findings[0] && advisory.findings[0].version;
-    const meta = { pkgName, id: advisory.id, title: advisory.title, url: advisory.url, from };
+    const meta = advisoryMeta(advisory);
 
     if (!pkgName || !patchedRange || patchedRange === '<0.0.0') {
       skipped.push({ ...meta, reason: 'no patched version has been published yet' });
@@ -248,25 +421,51 @@ function main() {
       continue;
     }
 
-    const target = resolvePatchedVersion(pkgName, patchedRange);
-    if (!target) {
-      skipped.push({ ...meta, reason: `no published version satisfies "${patchedRange}"` });
-      continue;
-    }
-
-    updates.set(pkgName, target);
-    fixed.push({ ...meta, to: target });
+    if (!byPackage.has(pkgName)) byPackage.set(pkgName, []);
+    byPackage.get(pkgName).push(advisory);
   }
 
-  if (updates.size === 0) {
+  const planned = new Map();
+  for (const [pkgName, pkgAdvisories] of byPackage) {
+    const { entries, unresolved } = planPackageOverrides(pkgAdvisories, listPublishedVersions(pkgName));
+    if (unresolved.length > 0 || entries.length === 0) {
+      const lines = unresolved.map(u => `${u.line} (installed ${u.from.join(', ')})`).join('; ');
+      for (const a of pkgAdvisories) {
+        skipped.push({
+          ...advisoryMeta(a),
+          reason: entries.length === 0 && unresolved.length === 0
+            ? 'no installed version in the audit findings falls in the vulnerable range'
+            : `no published version satisfies every patched range for ${lines}`,
+        });
+      }
+      continue;
+    }
+    planned.set(pkgName, entries);
+  }
+
+  const { text, conflicts } = applyOverrides(readFileSync(WORKSPACE_YAML, 'utf8'), planned);
+  for (const [pkgName, reason] of conflicts) {
+    planned.delete(pkgName);
+    for (const a of byPackage.get(pkgName)) skipped.push({ ...advisoryMeta(a), reason });
+  }
+  for (const [pkgName, entries] of planned) {
+    const overrides = entries.map(e => ({ key: `${pkgName}@${selectorOf(e)}`, to: e.to, crossesMajor: e.crossesMajor }));
+    const to = [...new Set(entries.map(e => e.to))].join(', ');
+    for (const a of byPackage.get(pkgName)) fixed.push({ ...advisoryMeta(a), to, overrides });
+  }
+
+  if (planned.size === 0) {
     fail('No advisory could be auto-fixed via pnpm-workspace.yaml overrides:');
     for (const s of skipped) fail(`${s.pkgName}: ${s.reason}`);
     writeSummary({ clean: false, fixed: [], skipped });
     process.exit(1);
   }
 
-  info(`Updating overrides for: ${[...updates.entries()].map(([k, v]) => `${k}@${v}`).join(', ')}`);
-  updateOverrides(updates);
+  info(`Writing overrides: ${fixed.flatMap(f => f.overrides).map(o => `'${o.key}': ${o.to}`).filter((v, i, a) => a.indexOf(v) === i).join(', ')}`);
+  for (const o of fixed.flatMap(f => f.overrides).filter(o => o.crossesMajor)) {
+    info(`  ⚠ ${o.key} → ${o.to} crosses a major version (no patched release in the installed line); check its consumers still work`);
+  }
+  writeFileSync(WORKSPACE_YAML, text);
 
   info('Reinstalling...');
   try {
@@ -315,4 +514,15 @@ function main() {
   process.exit(skipped.length > 0 ? 1 : 0);
 }
 
-main();
+if (require.main === module) {
+  main();
+}
+
+module.exports = {
+  applyOverrides,
+  compareVersions,
+  lineOf,
+  parseOverrideKey,
+  planPackageOverrides,
+  satisfiesRange,
+};
