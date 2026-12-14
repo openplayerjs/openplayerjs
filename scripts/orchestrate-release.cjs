@@ -680,14 +680,39 @@ function getPlannedVersion(pkg) {
   }
 }
 
+/** How many commits the upstream branch has that HEAD lacks, after fetching. */
+function commitsBehindUpstream(cwd = ROOT) {
+  const git = args => execSync(`git ${args}`, { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+  git('fetch --quiet');
+  return Number(git('rev-list --count "HEAD..@{upstream}"'));
+}
+
+/**
+ * Refuse to release from a stale branch. release-it only discovers it at `git push`,
+ * after committing and tagging — and with several packages, after earlier ones may
+ * already have been pushed.
+ */
+function preflightUpstream() {
+  if (isDryRun) return;
+  const behind = commitsBehindUpstream();
+  if (behind === 0) return;
+  console.error(
+    `\n✖ This branch is ${behind} commit(s) behind its upstream.\n` +
+    `  Aborting BEFORE publishing — nothing has been released.\n` +
+    `  Run \`git pull --rebase\`, then release again.\n`,
+  );
+  process.exit(1);
+}
+
 // ─── Exports (for testing / tooling) ─────────────────────────────────────────
 
-module.exports = { generateReleaseNotes, readVersion, getLastTag, preflightGithubToken };
+module.exports = { generateReleaseNotes, readVersion, getLastTag, preflightGithubToken, commitsBehindUpstream };
 
 // ─── Main ────────────────────────────────────────────────────────────────────
 
 if (require.main !== module) return; // allow require() without side-effects
 
+preflightUpstream();
 preflightGithubToken();
 checkTagAncestry();
 
