@@ -31,14 +31,14 @@
     import { YouTubeMediaEngine } from '@openplayerjs/youtube';
     import { createUI, buildControls } from '@openplayerjs/player';
     import { AdsPlugin } from '@openplayerjs/ads';
-    import { vastLinear } from './ad-tags.js';
+    import { vastPreroll } from './ad-tags.js';
 
     const media = document.querySelector('#player');
     const core = new Core(media, {
       plugins: [
         new YouTubeMediaEngine(),
         new AdsPlugin({
-          sources: [{ type: "VAST", src: vastLinear() }]
+          sources: [{ type: "VAST", src: vastPreroll() }]
         })
       ]
     });
