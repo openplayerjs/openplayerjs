@@ -216,3 +216,74 @@ describe('ProgressControl – mobile and special branches', () => {
     expect(el).toBeTruthy();
   });
 });
+
+describe('ProgressControl – isMobile() resolved once at build time', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    (isMobile as unknown as jest.Mock).mockReset();
+  });
+
+  test('desktop: repeated pointermove/input events do not re-evaluate isMobile() and still behave as desktop', () => {
+    (isMobile as unknown as jest.Mock).mockReturnValue(false);
+
+    const p = makeCore();
+    setDuration(p.media, 100);
+    p.media.currentTime = 0;
+
+    const c = createProgressControl();
+    const el = c.create(p);
+    document.body.appendChild(el);
+
+    const callsAfterBuild = (isMobile as unknown as jest.Mock).mock.calls.length;
+    expect(callsAfterBuild).toBe(1);
+
+    const tooltip = nn(el.querySelector('.op-controls__tooltip')) as HTMLElement;
+    const slider = nn(el.querySelector('input[type="range"]')) as HTMLInputElement;
+
+    for (let i = 0; i < 5; i++) {
+      const move = new MouseEvent('pointermove', { bubbles: true, cancelable: true });
+      Object.defineProperty(move, 'pageX', { value: 0 });
+      el.dispatchEvent(move);
+    }
+    // Desktop pointermove still drives the tooltip.
+    expect(tooltip.textContent).toBe('00:00');
+
+    // Unpressed input on desktop is ignored (no seek).
+    slider.max = '100';
+    slider.value = '40';
+    for (let i = 0; i < 3; i++) slider.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(p.currentTime).toBe(0);
+
+    expect((isMobile as unknown as jest.Mock).mock.calls.length).toBe(callsAfterBuild);
+  });
+
+  test('mobile: repeated pointermove/input events do not re-evaluate isMobile() and still behave as mobile', () => {
+    (isMobile as unknown as jest.Mock).mockReturnValue(true);
+
+    const p = makeCore();
+    setDuration(p.media, 100);
+    p.media.currentTime = 0;
+
+    const c = createProgressControl();
+    const el = c.create(p);
+    document.body.appendChild(el);
+
+    const callsAfterBuild = (isMobile as unknown as jest.Mock).mock.calls.length;
+    expect(callsAfterBuild).toBe(1);
+
+    for (let i = 0; i < 5; i++) {
+      const move = new MouseEvent('pointermove', { bubbles: true, cancelable: true });
+      Object.defineProperty(move, 'pageX', { value: 10 });
+      el.dispatchEvent(move);
+    }
+
+    // Unpressed input on mobile still seeks.
+    const slider = nn(el.querySelector('input[type="range"]')) as HTMLInputElement;
+    slider.max = '100';
+    slider.value = '25';
+    slider.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(p.currentTime).toBeCloseTo(25, 3);
+
+    expect((isMobile as unknown as jest.Mock).mock.calls.length).toBe(callsAfterBuild);
+  });
+});

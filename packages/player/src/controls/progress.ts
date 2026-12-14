@@ -58,8 +58,12 @@ export class ProgressControl extends BaseControl {
     progress.appendChild(played);
     progress.appendChild(buffer);
 
+    // Resolved once: pointermove/input fire continuously during drags, and the
+    // tooltip below only exists when this was false at build time anyway.
+    const mobile = isMobile();
+
     let tooltip: HTMLSpanElement;
-    if (!isMobile()) {
+    if (!mobile) {
       tooltip = document.createElement('span');
       tooltip.className = 'op-controls__tooltip';
       tooltip.tabIndex = -1;
@@ -225,7 +229,7 @@ export class ProgressControl extends BaseControl {
       (e: Event) => {
         const pressed = slider.classList.contains('op-progress--pressed');
         // On iOS Safari a tap can trigger input/change without Pointer Events; allow seek on mobile.
-        if (!pressed && !isMobile()) return;
+        if (!pressed && !mobile) return;
         if (this.activeOverlay && !this.activeOverlay.canSeek) return;
         const target = e.target as HTMLInputElement;
         const min = parseFloat(target.min);
@@ -287,7 +291,7 @@ export class ProgressControl extends BaseControl {
       'pointermove',
       (e: Event): void => {
         const me = e as MouseEvent;
-        if (isMobile()) return;
+        if (mobile) return;
         if (this.activeOverlay && !this.activeOverlay.canSeek) return;
 
         const duration = getDuration();
@@ -316,7 +320,7 @@ export class ProgressControl extends BaseControl {
       EVENT_OPTIONS
     );
 
-    if (!isMobile()) {
+    if (!mobile) {
       this.listen(
         document,
         'pointermove',
