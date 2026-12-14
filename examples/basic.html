@@ -34,7 +34,7 @@
     import { HlsMediaEngine } from '@openplayerjs/hls';
     import { AdsPlugin } from '@openplayerjs/ads';
     import { createUI, buildControls } from '@openplayerjs/player';
-    import { vastSkippablePreroll } from './ad-tags.js';
+    import { vastPreroll } from './ad-tags.js';
 
     const media = document.querySelector('#player');
     const core = new Core(media, {
@@ -43,7 +43,7 @@
         // for .m3u8 sources on non-Safari browsers.
         new HlsMediaEngine({ enableWorker: true, lowLatencyMode: true }),
         new AdsPlugin({
-          sources: [{ type: "VAST", src: vastSkippablePreroll() }]
+          sources: [{ type: "VAST", src: vastPreroll() }]
         })
       ]
     });

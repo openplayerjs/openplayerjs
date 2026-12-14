@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Pre/mid/post-roll schedule for ads.html. The VAST tags are JW Player's public test ads. -->
+<vmap:VMAP xmlns:vmap="http://www.iab.net/videosuite/vmap" version="1.0">
+  <vmap:AdBreak timeOffset="start" breakType="linear" breakId="preroll">
+    <vmap:AdSource id="preroll" allowMultipleAds="false" followRedirects="true">
+      <vmap:AdTagURI templateType="vast2"><![CDATA[https://playertest.longtailvideo.com/vast/preroll.xml]]></vmap:AdTagURI>
+    </vmap:AdSource>
+  </vmap:AdBreak>
+  <vmap:AdBreak timeOffset="00:00:15" breakType="linear" breakId="midroll">
+    <vmap:AdSource id="midroll" allowMultipleAds="false" followRedirects="true">
+      <vmap:AdTagURI templateType="vast2"><![CDATA[https://playertest.longtailvideo.com/mid.xml]]></vmap:AdTagURI>
+    </vmap:AdSource>
+  </vmap:AdBreak>
+  <vmap:AdBreak timeOffset="end" breakType="linear" breakId="postroll">
+    <vmap:AdSource id="postroll" allowMultipleAds="false" followRedirects="true">
+      <vmap:AdTagURI templateType="vast2"><![CDATA[https://playertest.longtailvideo.com/post.xml]]></vmap:AdTagURI>
+    </vmap:AdSource>
+  </vmap:AdBreak>
+</vmap:VMAP>

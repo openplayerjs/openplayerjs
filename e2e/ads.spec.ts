@@ -17,13 +17,14 @@ test.describe('Ads — VMAP schedule', () => {
 
   // ── Ad request ─────────────────────────────────────────────────────────────
 
-  test('clicking play fires a VMAP network request', async ({ page }) => {
-    const vmapRequest = page.waitForRequest((req) => req.url().includes('ad_rule=1') || req.url().includes('vmap'), {
+  test('clicking play requests the preroll ad tag from the VMAP', async ({ page }) => {
+    // The VMAP itself loads with the page; the preroll's VAST tag is fetched on play.
+    const adTagRequest = page.waitForRequest((req) => req.url().endsWith('/vast/preroll.xml'), {
       timeout: 8_000,
     });
 
     await page.click(sel.play);
-    const req = await vmapRequest;
+    const req = await adTagRequest;
     expect(req).toBeTruthy();
   });
 
