@@ -1,5 +1,119 @@
 # Changelog
 
+## [3.6.6](https://github.com/openplayerjs/openplayerjs/releases/tag/v3.6.6) (2026-12-14)
+
+_December 14, 2026_
+
+### `@openplayerjs/player@3.6.6`
+
+#### Performance Improvements
+
+- **[player]** resolve isMobile() once in ProgressControl instead of per pointer/input event ([#749](https://github.com/openplayerjs/openplayerjs/pull/749)) @rafa8626
+
+### `@openplayerjs/ads@3.6.6`
+
+#### Chores
+
+- **[deps]** update dependency @types/dailymotion__vast-client to v6.4.1 ([#707](https://github.com/openplayerjs/openplayerjs/pull/707)) @renovate[bot]
+
+### General
+
+#### Bug Fixes
+
+- **[deps]** scope minimatch override to vulnerable range (29b58e4) @rafa8626
+- **[repo]** write range-scoped overrides in audit-fix (29b58e4) @rafa8626
+
+#### Chores
+
+- **[deps]** update dependency glob to v14.0.9 ([#746](https://github.com/openplayerjs/openplayerjs/pull/746)) @renovate[bot]
+- **[deps]** update dependency hls.js to v1.7.5 ([#747](https://github.com/openplayerjs/openplayerjs/pull/747)) @renovate[bot]
+- **[deps]** update dependency js-yaml to v4.3.3 ([#748](https://github.com/openplayerjs/openplayerjs/pull/748)) @renovate[bot]
+- **[deps]** update dependency cross-spawn to v7.1.2 ([#745](https://github.com/openplayerjs/openplayerjs/pull/745)) @renovate[bot]
+- **[deps]** update dependency @babel/core to v7.29.17 ([#743](https://github.com/openplayerjs/openplayerjs/pull/743)) @renovate[bot]
+- **[deps]** update dependency brace-expansion to v5.1.4 ([#744](https://github.com/openplayerjs/openplayerjs/pull/744)) @renovate[bot]
+- **[deps]** Fixed CVE-2024-36138 and CVE-2026-140012 vulnerabilities (e5fbbf5) @rafa8626
+- **[deps]** update dependency glob to v14.0.7 ([#741](https://github.com/openplayerjs/openplayerjs/pull/741)) @renovate[bot]
+- **[deps]** update dependency ip-address to v10.7.7 ([#742](https://github.com/openplayerjs/openplayerjs/pull/742)) @renovate[bot]
+- **[deps]** update dependency brace-expansion to v5.1.2 ([#740](https://github.com/openplayerjs/openplayerjs/pull/740)) @renovate[bot]
+- **[deps]** update dependency @types/node to v24.19.4 ([#739](https://github.com/openplayerjs/openplayerjs/pull/739)) @renovate[bot]
+- **[deps]** update dependency @playwright/test to v1.65.2 ([#738](https://github.com/openplayerjs/openplayerjs/pull/738)) @renovate[bot]
+- **[deps]** update dependency @babel/core to v7.29.16 ([#737](https://github.com/openplayerjs/openplayerjs/pull/737)) @renovate[bot]
+- **[deps]** update dependency ws to v8.23.0 ([#735](https://github.com/openplayerjs/openplayerjs/pull/735)) @renovate[bot]
+- **[deps]** update eslint ([#736](https://github.com/openplayerjs/openplayerjs/pull/736)) @renovate[bot]
+- **[deps]** update dependency turbo to v2.11.13 ([#734](https://github.com/openplayerjs/openplayerjs/pull/734)) @renovate[bot]
+- **[deps]** update dependency tslib to v2.9.1 ([#733](https://github.com/openplayerjs/openplayerjs/pull/733)) @renovate[bot]
+- **[deps]** update dependency rollup to v4.68.8 ([#731](https://github.com/openplayerjs/openplayerjs/pull/731)) @renovate[bot]
+- **[deps]** update dependency brace-expansion to v5.1.0 ([#732](https://github.com/openplayerjs/openplayerjs/pull/732)) @renovate[bot]
+- **[deps]** update dependency rollup to v4.68.5 ([#730](https://github.com/openplayerjs/openplayerjs/pull/730)) @renovate[bot]
+- **[deps]** update dependency prettier to v3.10.1 ([#729](https://github.com/openplayerjs/openplayerjs/pull/729)) @renovate[bot]
+- **[deps]** update postcss ([#727](https://github.com/openplayerjs/openplayerjs/pull/727)) @renovate[bot]
+- **[deps]** update dependency @playwright/test to v1.65.1 ([#728](https://github.com/openplayerjs/openplayerjs/pull/728)) @renovate[bot]
+- **[deps]** update dependency serve to v14.2.8 ([#725](https://github.com/openplayerjs/openplayerjs/pull/725)) @renovate[bot]
+- **[deps]** update dependency undici to v7.30.2 ([#726](https://github.com/openplayerjs/openplayerjs/pull/726)) @renovate[bot]
+- **[deps]** update dependency glob to v14.0.6 ([#724](https://github.com/openplayerjs/openplayerjs/pull/724)) @renovate[bot]
+- **[deps]** update dependency brace-expansion to v5.0.13 ([#723](https://github.com/openplayerjs/openplayerjs/pull/723)) @renovate[bot]
+- **[deps]** update dependency basic-ftp to v6.2.6 ([#720](https://github.com/openplayerjs/openplayerjs/pull/720)) @renovate[bot]
+- **[deps]** update dependency glob to v14.0.4 ([#721](https://github.com/openplayerjs/openplayerjs/pull/721)) @renovate[bot]
+- **[deps]** update dependency serve to v14.2.7 ([#722](https://github.com/openplayerjs/openplayerjs/pull/722)) @renovate[bot]
+- **[deps]** update dependency @babel/core to v7.29.13 ([#719](https://github.com/openplayerjs/openplayerjs/pull/719)) @renovate[bot]
+- **[deps]** update dependency dotenv-cli to v11.1.0 ([#718](https://github.com/openplayerjs/openplayerjs/pull/718)) @renovate[bot]
+- **[deps]** update postcss ([#717](https://github.com/openplayerjs/openplayerjs/pull/717)) @renovate[bot]
+- **[deps]** update dependency hls.js to v1.7.4 ([#715](https://github.com/openplayerjs/openplayerjs/pull/715)) @renovate[bot]
+- **[deps]** update dependency ip-address to v10.7.6 ([#716](https://github.com/openplayerjs/openplayerjs/pull/716)) @renovate[bot]
+- **[deps]** update dependency glob to v14.0.3 ([#714](https://github.com/openplayerjs/openplayerjs/pull/714)) @renovate[bot]
+- **[deps]** update dependency basic-ftp to v6.2.5 ([#713](https://github.com/openplayerjs/openplayerjs/pull/713)) @renovate[bot]
+- **[deps]** Reverted minimatch addition to avoid errors in workflow (3e50af5) @rafa8626
+- **[deps]** Upgraded undici, minimatch and glob to fix various vulnerabilities; ignored GHSA-gcqx-w48m-w2h4 for now (8054f46) @rafa8626
+- **[deps]** update dependency serialize-javascript to v7.1.4 ([#711](https://github.com/openplayerjs/openplayerjs/pull/711)) @renovate[bot]
+- **[deps]** update rollup ([#712](https://github.com/openplayerjs/openplayerjs/pull/712)) @renovate[bot]
+- **[deps]** update dependency postcss to v8.5.32 ([#710](https://github.com/openplayerjs/openplayerjs/pull/710)) @renovate[bot]
+- **[deps]** update dependency ip-address to v10.7.5 ([#709](https://github.com/openplayerjs/openplayerjs/pull/709)) @renovate[bot]
+- **[deps]** update postcss ([#705](https://github.com/openplayerjs/openplayerjs/pull/705)) @renovate[bot]
+- **[deps]** update dependency @playwright/test to v1.64.1 ([#706](https://github.com/openplayerjs/openplayerjs/pull/706)) @renovate[bot]
+- **[deps]** update dependency @types/node to v24.19.2 ([#708](https://github.com/openplayerjs/openplayerjs/pull/708)) @renovate[bot]
+- **[deps]** update dependency fast-uri to v3.1.9 ([#703](https://github.com/openplayerjs/openplayerjs/pull/703)) @renovate[bot]
+- **[deps]** update dependency ts-jest to v29.4.15 ([#704](https://github.com/openplayerjs/openplayerjs/pull/704)) @renovate[bot]
+- **[deps]** Fixed vulnerabilities GHSA-xw65-4hp5-5hc7, GHSA-vc2v-76pw-4v95, GHSA-8r5x-fm3f-whwj and GHSA-p8wg-vrv2-v86f (dea43dc) @rafa8626
+- **[deps]** update dependency ip-address to v10.7.4 ([#701](https://github.com/openplayerjs/openplayerjs/pull/701)) @renovate[bot]
+- **[deps]** update dependency prettier to v3.9.10 ([#702](https://github.com/openplayerjs/openplayerjs/pull/702)) @renovate[bot]
+- **[deps]** update dependency basic-ftp to v6.2.3 ([#700](https://github.com/openplayerjs/openplayerjs/pull/700)) @renovate[bot]
+- **[deps]** update actions/upload-artifact action to v7.0.2 ([#699](https://github.com/openplayerjs/openplayerjs/pull/699)) @renovate[bot]
+- **[deps]** update dependency basic-ftp to v6.2.2 ([#695](https://github.com/openplayerjs/openplayerjs/pull/695)) @renovate[bot]
+- **[deps]** update dependency ip-address to v10.7.3 ([#696](https://github.com/openplayerjs/openplayerjs/pull/696)) @renovate[bot]
+- **[deps]** update dependency nanoid to v3.3.20 ([#697](https://github.com/openplayerjs/openplayerjs/pull/697)) @renovate[bot]
+- **[deps]** update postcss ([#698](https://github.com/openplayerjs/openplayerjs/pull/698)) @renovate[bot]
+- **[deps]** update dependency postcss-preset-env to v11.5.4 ([#691](https://github.com/openplayerjs/openplayerjs/pull/691)) @renovate[bot]
+- **[deps]** update dependency rollup to v4.63.5 ([#693](https://github.com/openplayerjs/openplayerjs/pull/693)) @renovate[bot]
+- **[deps]** update jest ([#694](https://github.com/openplayerjs/openplayerjs/pull/694)) @renovate[bot]
+- **[deps]** update dependency prettier to v3.9.9 ([#692](https://github.com/openplayerjs/openplayerjs/pull/692)) @renovate[bot]
+- **[deps]** Fixed vulnerabilities GHSA-gfhx-hw2g-v5hg and GHSA-c475-qrg2-pj4r; ignored GHSA-vfj7-8cjw-p6xm (4fc0d79) @rafa8626
+- **[deps]** update dependency rollup to v4.63.4 ([#690](https://github.com/openplayerjs/openplayerjs/pull/690)) @renovate[bot]
+- **[deps]** update dependency prettier to v3.9.8 ([#689](https://github.com/openplayerjs/openplayerjs/pull/689)) @renovate[bot]
+- **[deps]** update dependency nanoid to v3.3.19 ([#687](https://github.com/openplayerjs/openplayerjs/pull/687)) @renovate[bot]
+- **[deps]** update dependency postcss-preset-env to v11.5.3 ([#688](https://github.com/openplayerjs/openplayerjs/pull/688)) @renovate[bot]
+- **[deps]** update dependency ip-address to v10.7.2 ([#686](https://github.com/openplayerjs/openplayerjs/pull/686)) @renovate[bot]
+- **[deps]** update dependency @types/node to v24.13.6 ([#685](https://github.com/openplayerjs/openplayerjs/pull/685)) @renovate[bot]
+- **[deps]** update dependency fast-uri to v3.1.8 ([#683](https://github.com/openplayerjs/openplayerjs/pull/683)) @renovate[bot]
+- **[deps]** update dependency hls.js to v1.7.3 ([#684](https://github.com/openplayerjs/openplayerjs/pull/684)) @renovate[bot]
+- **[deps]** update dependency brace-expansion to v5.0.12 ([#682](https://github.com/openplayerjs/openplayerjs/pull/682)) @renovate[bot]
+- **[deps]** update dependency @types/node to v24.13.5 ([#681](https://github.com/openplayerjs/openplayerjs/pull/681)) @renovate[bot]
+- **[deps]** Upgraded pnpm to v12.4.1 (38f61ac) @rafa8626
+- **[deps]** update jest to v30.5.1 (afe90a7) @renovate[bot]
+- **[deps]** Added @parcel/watcher in the allowBuilds list (afe90a7) @renovate[bot]
+- **[deps]** update eslint ([#678](https://github.com/openplayerjs/openplayerjs/pull/678)) @renovate[bot]
+- **[deps]** update dependency rollup to v4.63.1 ([#677](https://github.com/openplayerjs/openplayerjs/pull/677)) @renovate[bot]
+- **[deps]** update dependency @playwright/test to v1.63.0 ([#676](https://github.com/openplayerjs/openplayerjs/pull/676)) @renovate[bot]
+- **[deps]** update postcss ([#675](https://github.com/openplayerjs/openplayerjs/pull/675)) @renovate[bot]
+- **[deps]** update dependency undici to v7.29.1 ([#674](https://github.com/openplayerjs/openplayerjs/pull/674)) @renovate[bot]
+- **[deps]** update dependency hls.js to v1.7.2 ([#673](https://github.com/openplayerjs/openplayerjs/pull/673)) @renovate[bot]
+- **[deps]** update dependency fast-uri to v3.1.7 ([#672](https://github.com/openplayerjs/openplayerjs/pull/672)) @renovate[bot]
+- **[deps]** update dependency svgo to v4.1.0 [security] ([#671](https://github.com/openplayerjs/openplayerjs/pull/671)) @renovate[bot]
+- **[deps]** update dependency ip-address to v10.7.0 (93e79f8) @renovate[bot]
+- **[deps]** Fixed vulnerabilities GHSA-73wf-gq98-2v4g / GHSA-c83g-rgw3-j3cx (93e79f8) @renovate[bot]
+- **[deps]** update dependency postcss-preset-env to v11.5.1 ([#669](https://github.com/openplayerjs/openplayerjs/pull/669)) @renovate[bot]
+- **[deps]** update github/codeql-action action to v4.37.9 ([#667](https://github.com/openplayerjs/openplayerjs/pull/667)) @renovate[bot]
+- **[deps]** update dependency js-yaml to v4.3.2 ([#666](https://github.com/openplayerjs/openplayerjs/pull/666)) @renovate[bot]
+
 ## [3.6.5](https://github.com/openplayerjs/openplayerjs/releases/tag/v3.6.5) (2026-09-08)
 
 _September 8, 2026_
