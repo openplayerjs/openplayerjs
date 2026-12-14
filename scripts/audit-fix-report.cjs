@@ -37,9 +37,15 @@ const summary = JSON.parse(readFileSync(summaryPath, 'utf8'));
 const fixed = summary.fixed || [];
 const skipped = summary.skipped || [];
 
-function advisoryLine(entry) {
+function advisoryLine(entry, code = s => s) {
   const from = entry.from ? `${entry.from} → ` : '';
-  return `${entry.pkgName} ${from}${entry.to || ''} (${entry.url || `advisory ${entry.id}`})`;
+  const overrides = entry.overrides || [];
+  const via = overrides.length > 0 ? ` via ${overrides.map(o => code(`'${o.key}': ${o.to}`)).join(', ')}` : '';
+  const crossing = overrides.filter(o => o.crossesMajor).map(o => o.key);
+  const warning = crossing.length > 0
+    ? `. Crosses a major version (no patched release in the installed line) for ${crossing.join(', ')}; check those consumers still work`
+    : '';
+  return `${entry.pkgName} ${from}${entry.to || ''} (${entry.url || `advisory ${entry.id}`})${via}${warning}`;
 }
 
 if (format === 'commit') {
@@ -73,7 +79,7 @@ if (fixed.length === 0 && skipped.length === 0) {
 const lines = ['<!-- audit-fix-bot -->', '### 🔒 Dependency audit auto-fix', ''];
 if (fixed.length > 0) {
   lines.push('Pushed a commit resolving these findings via `pnpm-workspace.yaml` overrides:', '');
-  for (const f of fixed) lines.push(`- ✅ ${advisoryLine(f)}`);
+  for (const f of fixed) lines.push(`- ${f.overrides && f.overrides.some(o => o.crossesMajor) ? '⚠️' : '✅'} ${advisoryLine(f, s => `\`${s}\``)}`);
   lines.push('');
 }
 if (skipped.length > 0) {
