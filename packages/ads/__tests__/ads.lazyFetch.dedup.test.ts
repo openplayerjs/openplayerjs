@@ -8,8 +8,8 @@
  *  3. Non-linear XML fallback — fetch() IS called as a last resort when parsed is empty.
  *  4. VMAP duplicate breakId deduplication — DOM fallback fires when library under-counts <AdBreak>s.
  *  5. suppressResumeOnSuccess — cmd:play is suppressed between sequential breaks in a group.
- *  6. VASTTracker method verification — trackStart/trackFirstQuartile/trackMidpoint/trackThirdQuartile
- *     from the updated mock are wired correctly to ad video events.
+ *  6. VASTTracker method verification — the real vast-client 6.x API (track/complete/setProgress)
+ *     is wired correctly to ad video events.
  */
 
 import VMAP from '@dailymotion/vmap';
@@ -483,7 +483,7 @@ describe('AdsPlugin VASTTracker method calls', () => {
     globalWithFetch.fetch = undefined;
   });
 
-  test('trackStart is called when ad video fires playing event', async () => {
+  test('pause and resume are tracked only after the ad has started', async () => {
     vastGetMock.mockResolvedValueOnce(linearParsed());
 
     const { ctx } = makeCtx();
@@ -500,20 +500,21 @@ describe('AdsPlugin VASTTracker method calls', () => {
     const tracker = (p as unknown as AdsPluginInternals).tracker;
     expect(tracker).toBeTruthy();
 
+    // The first playing event is the start (fired by setProgress), not a resume.
     adVideo!.dispatchEvent(new Event('playing'));
-    expect(tracker.trackStart).toHaveBeenCalledTimes(1);
+    expect(tracker.track).not.toHaveBeenCalled();
 
-    // A second playing event (after pause/resume) should call trackResume, not trackStart again.
     adVideo!.dispatchEvent(new Event('pause'));
+    expect(tracker.track).toHaveBeenCalledWith('pause');
     adVideo!.dispatchEvent(new Event('playing'));
-    expect(tracker.trackStart).toHaveBeenCalledTimes(1); // still only once
-    expect(tracker.trackResume).toHaveBeenCalledTimes(1);
+    expect(tracker.track).toHaveBeenCalledWith('resume');
+    expect(tracker.track).toHaveBeenCalledTimes(2);
 
     adVideo!.dispatchEvent(new Event('ended'));
     await playP;
   });
 
-  test('trackFirstQuartile, trackMidpoint, trackThirdQuartile, trackComplete called at right percentages', async () => {
+  test('complete() is called once when the ad reaches 100%', async () => {
     vastGetMock.mockResolvedValueOnce(linearParsed());
 
     const { ctx } = makeCtx();
@@ -530,39 +531,23 @@ describe('AdsPlugin VASTTracker method calls', () => {
     const tracker = (p as unknown as AdsPluginInternals).tracker;
     expect(tracker).toBeTruthy();
 
-    // 0% (playing event emits quartile 0)
     adVideo!.dispatchEvent(new Event('playing'));
 
-    // 25%
-    adVideo!.currentTime = 10;
-    adVideo!.dispatchEvent(new Event('timeupdate'));
-    expect(tracker.trackFirstQuartile).toHaveBeenCalledTimes(1);
-    expect(tracker.trackMidpoint).not.toHaveBeenCalled();
+    // Intermediate quartiles are fired by vast-client's setProgress(), not by the plugin.
+    for (const t of [10, 20, 30]) {
+      adVideo!.currentTime = t;
+      adVideo!.dispatchEvent(new Event('timeupdate'));
+      expect(tracker.setProgress).toHaveBeenLastCalledWith(t);
+    }
+    expect(tracker.complete).not.toHaveBeenCalled();
 
-    // 50%
-    adVideo!.currentTime = 20;
-    adVideo!.dispatchEvent(new Event('timeupdate'));
-    expect(tracker.trackMidpoint).toHaveBeenCalledTimes(1);
-    expect(tracker.trackThirdQuartile).not.toHaveBeenCalled();
-
-    // 75%
-    adVideo!.currentTime = 30;
-    adVideo!.dispatchEvent(new Event('timeupdate'));
-    expect(tracker.trackThirdQuartile).toHaveBeenCalledTimes(1);
-    expect(tracker.trackComplete).not.toHaveBeenCalled();
-
-    // 100%
     adVideo!.currentTime = 39.99;
     adVideo!.dispatchEvent(new Event('timeupdate'));
-    expect(tracker.trackComplete).toHaveBeenCalledTimes(1);
+    expect(tracker.complete).toHaveBeenCalledTimes(1);
 
-    // Quartile calls are guarded: further timeupdates must NOT repeat them.
-    adVideo!.currentTime = 39.99;
+    // Guarded: further timeupdates must NOT repeat it.
     adVideo!.dispatchEvent(new Event('timeupdate'));
-    expect(tracker.trackFirstQuartile).toHaveBeenCalledTimes(1);
-    expect(tracker.trackMidpoint).toHaveBeenCalledTimes(1);
-    expect(tracker.trackThirdQuartile).toHaveBeenCalledTimes(1);
-    expect(tracker.trackComplete).toHaveBeenCalledTimes(1);
+    expect(tracker.complete).toHaveBeenCalledTimes(1);
 
     adVideo!.dispatchEvent(new Event('ended'));
     await playP;
@@ -595,7 +580,7 @@ describe('AdsPlugin VASTTracker method calls', () => {
     await playP;
   });
 
-  test('trackMute and trackUnmute called on volumechange events', async () => {
+  test('mute and unmute are tracked on volumechange events', async () => {
     vastGetMock.mockResolvedValueOnce(linearParsed());
 
     const { ctx } = makeCtx();
@@ -615,19 +600,18 @@ describe('AdsPlugin VASTTracker method calls', () => {
     // Mute: was unmuted (muted=false, volume>0), now mute
     adVideo!.muted = true;
     adVideo!.dispatchEvent(new Event('volumechange'));
-    expect(tracker.trackMute).toHaveBeenCalledTimes(1);
-    expect(tracker.trackUnmute).not.toHaveBeenCalled();
+    expect(tracker.track.mock.calls).toEqual([['mute']]);
 
     // Unmute
     adVideo!.muted = false;
     adVideo!.volume = 0.8;
     adVideo!.dispatchEvent(new Event('volumechange'));
-    expect(tracker.trackUnmute).toHaveBeenCalledTimes(1);
+    expect(tracker.track.mock.calls).toEqual([['mute'], ['unmute']]);
 
     // Muting again
     adVideo!.muted = true;
     adVideo!.dispatchEvent(new Event('volumechange'));
-    expect(tracker.trackMute).toHaveBeenCalledTimes(2);
+    expect(tracker.track.mock.calls).toEqual([['mute'], ['unmute'], ['mute']]);
 
     adVideo!.dispatchEvent(new Event('ended'));
     await playP;
