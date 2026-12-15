@@ -254,7 +254,7 @@ export class AdDomManager {
     }
 
     try {
-      this.getTracker()?.trackSkip?.();
+      this.getTracker()?.skip?.();
     } catch {
       /* ignore */
     }
@@ -375,8 +375,9 @@ export class AdDomManager {
         const url = typeof click === 'string' ? click : click.url;
         this.safeWindowOpen(url);
         try {
-          this.getTracker()?.trackClick?.();
-          this.getTracker()?.trackClickThrough?.();
+          // The active tracker belongs to the linear creative, so companion URLs are fired explicitly.
+          const urls = companion?.companionClickTrackingURLTemplates;
+          if (Array.isArray(urls) && urls.length) this.getTracker()?.trackURLs?.(urls);
         } catch {
           /* ignore */
         }
@@ -474,8 +475,8 @@ export class AdDomManager {
         const url = typeof click === 'string' ? click : click.url;
         this.safeWindowOpen(url);
         try {
-          this.getTracker()?.trackClick?.();
-          this.getTracker()?.trackClickThrough?.();
+          const urls = nl?.nonlinearClickTrackingURLTemplates;
+          if (Array.isArray(urls) && urls.length) this.getTracker()?.trackURLs?.(urls);
         } catch {
           /* ignore */
         }

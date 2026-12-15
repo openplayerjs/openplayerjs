@@ -447,6 +447,9 @@ describe('AdsPlugin additional coverage', () => {
     adVideo.dispatchEvent(new MouseEvent('click'));
     expect(opened[0]).toBe('https://example.com/clickthrough');
     expect(clicks.length).toBe(1);
+    // click() is the VASTTracker API that fires ClickTracking (incl. Wrapper-level pixels).
+    const tracker = (p as unknown as { tracker: { click: jest.Mock } }).tracker;
+    expect(tracker.click).toHaveBeenCalledTimes(1);
 
     adVideo.muted = true;
     adVideo.dispatchEvent(new Event('volumechange'));

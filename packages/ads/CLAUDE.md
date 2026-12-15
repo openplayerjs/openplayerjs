@@ -34,6 +34,9 @@ Must call `clearSession()` AND reset: `active=false`, `contentMedia=undefined`, 
 ### waterfall mode
 `adSourcesMode = 'waterfall'` — `startBreak()` iterates `break.sources[]`, stops on first success. Intermediate failures use `suppressResumeOnError: true` so content doesn't resume between attempts.
 
+### VASTTracker API (vast-client 6.x)
+Tracker calls use optional chaining, so a misspelled or non-existent method is a silent no-op and the pixel never fires. Use only the real API: `trackImpression()`, `setDuration()`/`setProgress()` (these fire `start` and the quartiles), `complete()`, `click()` (ClickTracking from the InLine and every Wrapper), `skip()`, `track('pause'|'resume'|'mute'|'unmute')`, `trackURLs()`. There is no `trackClick`/`trackComplete`/`trackSkip`/`trackMute`/etc. The active tracker belongs to the linear creative, so companion/non-linear clicks pass their own `*ClickTrackingURLTemplates` to `trackURLs()`. `__tests__/mocks/vast-client.ts` must mirror the real surface; never add methods the library doesn't have.
+
 ### PluginBus
 `PluginBus<E>` is defined in `src/types.ts` (not imported from core — they serve different purposes). `csai.ts` uses it for the `bus: PluginBus<AdsEvent>` property that emits ad lifecycle events.
 

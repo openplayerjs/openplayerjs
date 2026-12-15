@@ -32,9 +32,8 @@ function makeDom(
   overlay.appendChild(adVideo);
 
   const tracker: Record<string, jest.Mock> = {
-    trackSkip: jest.fn(),
-    trackClick: jest.fn(),
-    trackClickThrough: jest.fn(),
+    skip: jest.fn(),
+    trackURLs: jest.fn(),
     ...opts.tracker,
   };
   const onSkip = opts.onSkip ?? jest.fn();
@@ -299,8 +298,8 @@ describe('AdDomManager.resolveMount', () => {
 // ─── AdDomManager.requestSkip ─────────────────────────────────────────────────
 
 describe('AdDomManager.requestSkip', () => {
-  it('emits skip event and seeks ad video to end', () => {
-    const { dom, adVideo } = makeDom();
+  it('emits skip event, fires the VAST skip pixel and seeks ad video to end', () => {
+    const { dom, adVideo, tracker } = makeDom();
     const emitSkip = jest.fn();
     const log = jest.fn();
 
@@ -314,6 +313,7 @@ describe('AdDomManager.requestSkip', () => {
 
     dom.requestSkip('button', adVideo, { kind: 'preroll', id: 'b1' }, emitSkip, log);
     expect(emitSkip).toHaveBeenCalledWith({ break: { kind: 'preroll', id: 'b1' }, reason: 'button' });
+    expect(tracker.skip).toHaveBeenCalledTimes(1);
   });
 
   it('blocks early skip when current time is before skipAtSeconds', () => {
@@ -354,9 +354,9 @@ describe('AdDomManager.requestSkip', () => {
     expect(emitSkip).toHaveBeenCalled();
   });
 
-  it('handles tracker.trackSkip() throwing without crashing', () => {
+  it('handles tracker.skip() throwing without crashing', () => {
     const tracker = {
-      trackSkip: jest.fn(() => {
+      skip: jest.fn(() => {
         throw new Error('track error');
       }),
     };
@@ -424,14 +424,14 @@ describe('AdDomManager.renderCompanion', () => {
     const companion = {
       staticResource: { value: 'https://example.com/banner.jpg' },
       companionClickThrough: 'https://example.com/click',
+      companionClickTrackingURLTemplates: [{ id: null, url: 'https://example.com/companion-track' }],
     };
     const el = dom.renderCompanion(companion)!;
     expect(el.style.cursor).toBe('pointer');
 
     el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     expect(openSpy).toHaveBeenCalledWith('https://example.com/click', '_blank', 'noopener,noreferrer');
-    expect(tracker.trackClick).toHaveBeenCalled();
-    expect(tracker.trackClickThrough).toHaveBeenCalled();
+    expect(tracker.trackURLs).toHaveBeenCalledWith(companion.companionClickTrackingURLTemplates);
 
     openSpy.mockRestore();
   });
@@ -536,12 +536,13 @@ describe('AdDomManager.renderNonLinear', () => {
     const nl = {
       staticResource: { value: 'https://example.com/nl.jpg' },
       nonLinearClickThrough: 'https://example.com/nl-click',
+      nonlinearClickTrackingURLTemplates: [{ id: null, url: 'https://example.com/nl-track' }],
     };
     const el = dom.renderNonLinear(nl)!;
     el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
 
     expect(openSpy).toHaveBeenCalledWith('https://example.com/nl-click', '_blank', 'noopener,noreferrer');
-    expect(tracker.trackClick).toHaveBeenCalled();
+    expect(tracker.trackURLs).toHaveBeenCalledWith(nl.nonlinearClickTrackingURLTemplates);
 
     openSpy.mockRestore();
   });

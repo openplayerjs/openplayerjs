@@ -732,7 +732,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
               onClickThrough: (url) => {
                 this.dom.safeWindowOpen(url);
                 try {
-                  this.tracker?.trackClick?.();
+                  this.tracker?.click?.();
                 } catch {
                   /* ignore */
                 }
@@ -847,7 +847,6 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
       try {
         this.tracker?.trackImpression?.();
-        this.tracker?.trackCreativeView?.();
       } catch {
         /* ignore */
       }
@@ -1148,7 +1147,6 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     const onPlaying = () => {
       if (!started) {
         started = true;
-        this.tracker?.trackStart?.();
         this.ctx.events.emit('play');
         emitQuartile(0);
         emitDuration();
@@ -1158,7 +1156,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         this.omidSession?.start(Number.isFinite(dur) ? dur : 0, vol);
         this.simidSession?.progress(v.currentTime, Number.isFinite(dur) ? dur : 0);
       } else if (lastPaused) {
-        this.tracker?.trackResume?.();
+        this.tracker?.track?.('resume');
         this.bus.emit('ads:resume', { break: meta });
         this.omidSession?.resume();
         this.simidSession?.resume();
@@ -1169,7 +1167,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
     const onPause = () => {
       if (started) {
-        this.tracker?.trackPause?.();
+        this.tracker?.track?.('pause');
         this.omidSession?.pause();
         this.simidSession?.pause();
       }
@@ -1186,28 +1184,26 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       const remaining = Math.max(0, dur - cur);
       this.bus.emit('ads:timeupdate', { break: meta, currentTime: cur, remainingTime: remaining, duration: dur });
       this.tracker?.setDuration?.(dur);
+      // setProgress() fires start/firstQuartile/midpoint/thirdQuartile itself; complete must be explicit.
       this.tracker?.setProgress?.(cur);
       this.simidSession?.progress(cur, dur);
 
       const pct = cur / dur;
       if (!q25 && pct >= 0.25) {
         q25 = true;
-        this.tracker?.trackFirstQuartile?.();
         emitQuartile(25);
       }
       if (!q50 && pct >= 0.5) {
         q50 = true;
-        this.tracker?.trackMidpoint?.();
         emitQuartile(50);
       }
       if (!q75 && pct >= 0.75) {
         q75 = true;
-        this.tracker?.trackThirdQuartile?.();
         emitQuartile(75);
       }
       if (!q100 && pct >= 0.999) {
         q100 = true;
-        this.tracker?.trackComplete?.();
+        this.tracker?.complete?.();
         emitQuartile(100);
       }
     };
@@ -1223,10 +1219,10 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       if (muted !== lastMuted) {
         lastMuted = muted;
         if (muted) {
-          this.tracker?.trackMute?.();
+          this.tracker?.track?.('mute');
           this.bus.emit('ads:mute', { break: meta });
         } else {
-          this.tracker?.trackUnmute?.();
+          this.tracker?.track?.('unmute');
           this.bus.emit('ads:unmute', { break: meta });
         }
       }
@@ -1252,8 +1248,8 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       if (!click) return;
       const url = typeof click === 'string' ? click : click.url;
       this.dom.safeWindowOpen(url);
-      this.tracker?.trackClick?.();
-      this.tracker?.trackClickThrough?.();
+      // VASTTracker.click() fires ClickTracking from the InLine and every Wrapper in the chain.
+      this.tracker?.click?.();
       this.bus.emit('ads:clickthrough', { break: meta, url: click });
     };
 
