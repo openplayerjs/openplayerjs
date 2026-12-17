@@ -1,5 +1,39 @@
 # Changelog
 
+## [3.6.8](https://github.com/openplayerjs/openplayerjs/releases/tag/v3.6.8) (2026-12-17)
+
+_December 17, 2026_
+
+### `@openplayerjs/player@3.6.8`
+
+#### Version Bump
+
+- Version bump to stay in sync with `@openplayerjs/core@3.6.8`
+
+### `@openplayerjs/hls@3.6.8`
+
+#### Version Bump
+
+- Version bump to stay in sync with `@openplayerjs/core@3.6.8`
+
+### `@openplayerjs/ads@3.6.8`
+
+#### Bug Fixes
+
+- **[ads]** fire VAST tracking pixels via the real VASTTracker 6.x API ([#753](https://github.com/openplayerjs/openplayerjs/pull/753)) @Yevhenii
+
+### `@openplayerjs/youtube@3.6.8`
+
+#### Version Bump
+
+- Version bump to stay in sync with `@openplayerjs/core@3.6.8`
+
+### General
+
+#### Bug Fixes
+
+- **[release]** never leave a release tag behind a rejected push ([#752](https://github.com/openplayerjs/openplayerjs/pull/752)) @rafa8626
+
 ## [3.6.6](https://github.com/openplayerjs/openplayerjs/releases/tag/@openplayerjs/ads%403.6.6) (2026-12-14)
 
 _December 14, 2026_
