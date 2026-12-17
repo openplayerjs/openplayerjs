@@ -1,6 +1,6 @@
 {
   "name": "@openplayerjs/player",
-  "version": "3.6.7",
+  "version": "3.6.8",
   "description": "UI layer, built-in controls, and accessibility for OpenPlayerJS",
   "author": {
     "name": "Rafael Miranda",
