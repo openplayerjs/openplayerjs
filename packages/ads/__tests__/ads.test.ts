@@ -55,7 +55,7 @@ function makeCtx(media?: HTMLVideoElement) {
 
   // Simulate player reacting to playback bus events.
   bus.on('cmd:pause', () => video.pause());
-  bus.on('cmd:play', () => video.play());
+  bus.on('cmd:play', () => void video.play());
 
   const lease = makeLeases();
 

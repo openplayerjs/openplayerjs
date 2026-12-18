@@ -14,6 +14,9 @@ Ad delivery plugin supporting CSAI (client-side), SSAI (server-side), and Hybrid
 - `src/vast-parser.ts` — VAST XML parsing utilities (pure functions)
 - `src/events.ts` — declaration-merging augmentation that adds all `ads:*` event payloads to core's `PlayerEventPayloadMap`. Side-effect-imported from `index.ts`. Keep in sync with the `AdsEvent` union in `types.ts`.
 
+## Build output
+`@dailymotion/vast-client` and `@dailymotion/vmap` are runtime `dependencies` (exact pins, per the repo's Renovate policy) and stay **external** in the ESM build (`dist/index.js`) so consumers dedupe and can patch them. The UMD build inlines them (plus `@xmldom/xmldom`, reached via vast-client's non-browser fallback) and ships `openplayer-ads.js.LICENSE.txt`. Examples' import maps point at the packages' browser ESM files.
+
 ## Critical rules
 
 ### resumeContent default
@@ -33,6 +36,9 @@ Must call `clearSession()` AND reset: `active=false`, `contentMedia=undefined`, 
 
 ### waterfall mode
 `adSourcesMode = 'waterfall'` — `startBreak()` iterates `break.sources[]`, stops on first success. Intermediate failures use `suppressResumeOnError: true` so content doesn't resume between attempts.
+
+### `playBreakFromVast` microtask timing
+Waterfall mode walks sources on microtask timing, and tests flush a fixed number of microtasks. The method is split into helpers, but every `await` sits where the original inline code had it: the non-linear fallbacks are **synchronous** helpers that return the playback promise (or `null`) for the caller to await, and `RawVastDoc.load()` awaits the fetch directly. Don't turn those helpers `async` or add awaits around them.
 
 ### VASTTracker API (vast-client 6.x)
 Tracker calls use optional chaining, so a misspelled or non-existent method is a silent no-op and the pixel never fires. Use only the real API: `trackImpression()`, `setDuration()`/`setProgress()` (these fire `start` and the quartiles), `complete()`, `click()` (ClickTracking from the InLine and every Wrapper), `skip()`, `track('pause'|'resume'|'mute'|'unmute')`, `trackURLs()`. There is no `trackClick`/`trackComplete`/`trackSkip`/`trackMute`/etc. The active tracker belongs to the linear creative, so companion/non-linear clicks pass their own `*ClickTrackingURLTemplates` to `trackURLs()`. `__tests__/mocks/vast-client.ts` must mirror the real surface; never add methods the library doesn't have.

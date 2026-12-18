@@ -1,5 +1,5 @@
-import type { AdDeliveryMode } from '../types';
-import { CsaiAdStrategy } from './csai';
+import type { AdDeliveryMode } from '../types.js';
+import { CsaiAdStrategy } from './csai.js';
 
 /**
  * CSAI + SCTE-35 hybrid ad delivery strategy.

@@ -1,8 +1,8 @@
 import type { Core } from '@openplayerjs/core';
 import { EVENT_OPTIONS } from '@openplayerjs/core';
-import { setA11yLabel } from './a11y';
-import { resolveUIConfig } from './configuration';
-import { togglePlayback } from './playback';
+import { setA11yLabel } from './a11y.js';
+import { resolveUIConfig } from './configuration.js';
+import { togglePlayback } from './playback.js';
 
 export type CenterIcon = 'play' | 'pause';
 
@@ -30,15 +30,12 @@ export function createCenterOverlayDom(core: Core): CenterOverlayBindings {
   setA11yLabel(button, playLabel);
   button.setAttribute('aria-keyshortcuts', 'K Enter');
 
-  button.addEventListener(
-    'click',
-    async (e) => {
-      await togglePlayback(core);
-      e.preventDefault();
-      e.stopPropagation();
-    },
-    EVENT_OPTIONS
-  );
+  const onClick = async (e: MouseEvent) => {
+    await togglePlayback(core);
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  button.addEventListener('click', (e) => void onClick(e), EVENT_OPTIONS);
 
   const loader = document.createElement('span');
   loader.className = 'op-player__loader';

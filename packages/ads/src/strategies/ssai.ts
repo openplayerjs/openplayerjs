@@ -1,7 +1,7 @@
 import type { PluginContext } from '@openplayerjs/core';
 
-import type { AdLifecycleEvent, AdSessionStrategy, AdsPluginConfig } from '../types';
-import { decodeSplice } from './scte35';
+import type { AdLifecycleEvent, AdSessionStrategy, AdsPluginConfig } from '../types.js';
+import { decodeSplice } from './scte35.js';
 
 type SsaiBreak = {
   id: string;

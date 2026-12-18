@@ -1,9 +1,9 @@
 import { EVENT_OPTIONS } from '@openplayerjs/core';
-import { setA11yLabel } from '../a11y';
-import { resolveUIConfig } from '../configuration';
-import type { Control } from '../control';
-import { getSettingsRegistry, type SettingsSubmenu, type SettingsSubmenuProvider } from '../settings';
-import { BaseControl } from './base';
+import { setA11yLabel } from '../a11y.js';
+import { resolveUIConfig } from '../configuration.js';
+import type { Control } from '../control.js';
+import { getSettingsRegistry, type SettingsSubmenu, type SettingsSubmenuProvider } from '../settings.js';
+import { BaseControl } from './base.js';
 
 export class SettingsControl extends BaseControl {
   id = 'settings';

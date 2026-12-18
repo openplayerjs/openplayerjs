@@ -40,7 +40,7 @@ jobs:
             HEAD="${{ github.sha }}"
           fi
 
-          PATHSPECS=('*.ts' '*.css' 'eslint.config.cjs' '.stylelintrc' 'package.json' 'packages/*/package.json' 'pnpm-lock.yaml')
+          PATHSPECS=('*.ts' '*.css' 'eslint.config.cjs' '.stylelintrc' 'package.json' 'packages/*/package.json' 'pnpm-lock.yaml' 'scripts/*.cjs' 'scripts/__tests__/*.cjs')
 
           if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BASE" 2>/dev/null; then
             echo "No usable base commit — running the full suite."
@@ -60,7 +60,7 @@ jobs:
         if: steps.changes.outputs.changed == 'true'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
-          node-version: 26.7.0
+          node-version-file: .nvmrc
           cache: pnpm
 
       - name: Install dependencies
@@ -72,3 +72,7 @@ jobs:
         env:
           CI: true
         run: pnpm run lint
+
+      - name: Script tests (node --test)
+        if: steps.changes.outputs.changed == 'true'
+        run: pnpm run test:scripts

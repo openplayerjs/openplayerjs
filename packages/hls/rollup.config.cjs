@@ -6,7 +6,9 @@ module.exports = [
   // ESM library build
   {
     input: 'src/index.ts',
-    external: CORE_EXTERNAL,
+    // hls.js is a peerDependency: never inline it into the npm build, or consumers
+    // ship two copies and can't patch it. The UMD build below still bundles it.
+    external: [...CORE_EXTERNAL, 'hls.js'],
     treeshake,
     plugins: sharedPlugins(),
     output: {

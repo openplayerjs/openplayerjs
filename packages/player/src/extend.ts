@@ -1,5 +1,5 @@
 import type { Core } from '@openplayerjs/core';
-import type { AddControlPayload, Control, ControlPlacement } from './control';
+import type { AddControlPayload, Control, ControlPlacement } from './control.js';
 
 export function extendControls(core: Core) {
   const api = {

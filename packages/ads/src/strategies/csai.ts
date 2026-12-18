@@ -2,12 +2,12 @@ import { VASTClient, VASTTracker } from '@dailymotion/vast-client';
 import type { PluginContext } from '@openplayerjs/core';
 import { getOverlayManager } from '@openplayerjs/core';
 
-import { AdDomManager } from '../ad-dom';
-import { CaptionManager } from '../caption-manager';
-import { NON_LINEAR_POLL_INTERVAL_MS } from '../constants';
-import { OmidSession } from '../omid';
-import { AdScheduler, getBreakIdFn } from '../schedule';
-import { SimidSession } from '../simid';
+import { AdDomManager } from '../ad-dom.js';
+import { CaptionManager } from '../caption-manager.js';
+import { NON_LINEAR_POLL_INTERVAL_MS } from '../constants.js';
+import { OmidSession } from '../omid.js';
+import { AdScheduler, getBreakIdFn } from '../schedule.js';
+import { SimidSession } from '../simid.js';
 import type {
   AdDeliveryMode,
   AdSessionStrategy,
@@ -17,11 +17,12 @@ import type {
   AdsSource,
   AdsSourceType,
   CsaiAdConfig,
+  PodAd,
   ScteSource,
   VastInput,
   VastParsed,
-} from '../types';
-import { PluginBus } from '../types';
+} from '../types.js';
+import { PluginBus } from '../types.js';
 import {
   collectNonLinearCreatives,
   collectNonLinearFromXml,
@@ -32,7 +33,44 @@ import {
   extractSimidUrl,
   getVastXmlText,
   toXmlDocument,
-} from '../vast-parser';
+} from '../vast-parser.js';
+
+type BreakMeta = {
+  kind: 'preroll' | 'midroll' | 'postroll' | 'auto' | 'manual';
+  id: string;
+  sourceType?: AdsSourceType;
+};
+
+/**
+ * The break's raw VAST XML, fetched lazily for the fallbacks vast-client's parse can't
+ * cover (non-linear creatives, SIMID/OMID extensions). Best-effort: a failed load leaves
+ * `doc` null and is retried on the next `load()`.
+ */
+class RawVastDoc {
+  doc: XMLDocument | null = null;
+
+  constructor(
+    private readonly fetchText: () => Promise<string>,
+    private readonly build: (xmlText: string) => XMLDocument | null
+  ) {}
+
+  async load(): Promise<XMLDocument | null> {
+    if (this.doc) return this.doc;
+    try {
+      this.doc = this.build(await this.fetchText());
+    } catch {
+      this.doc = null;
+    }
+    return this.doc;
+  }
+}
+
+/** An inline VAST input (XML string, document or element) as an XMLDocument. */
+function inlineVastToXmlDocument(value: string | XMLDocument | Element): XMLDocument {
+  if (typeof value === 'string') return toXmlDocument(value);
+  if (value instanceof XMLDocument) return value;
+  return toXmlDocument(new XMLSerializer().serializeToString(value));
+}
 
 // ─── Normalized internal config ───────────────────────────────────────────────
 
@@ -555,40 +593,17 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     if (this.active) return false;
 
     this.dom.ensureOverlayMounted(this.ctx.core.media);
-    const {
-      events,
-      leases,
-      core: { media },
-    } = this.ctx;
+    const { media } = this.ctx.core;
 
     const requestPayload = input.kind === 'url' ? input.value : '[xml]';
     this.bus.emit('ads:requested', requestPayload);
     this.log('requested', requestPayload, meta);
     this.resumeAfter = this.cfg.resumeContent !== false && meta.kind !== 'postroll';
 
-    const pauseAndAcquireLease = () => {
-      try {
-        media.pause();
-      } catch {
-        /* ignore */
-      }
-      events.emit('cmd:pause');
-      if (!leases.acquire('playback', 'ads')) {
-        this.bus.emit('ads:error', { reason: 'playback lease already owned', owner: leases.owner('playback') });
-        return false;
-      }
-      return true;
-    };
-
-    let rawDoc: XMLDocument | null = null;
-    const loadRawDocBestEffort = async () => {
-      if (rawDoc) return;
-      try {
-        rawDoc = this._dispatchBuildParsedForNonLinear(await this._dispatchGetVastXmlText(input));
-      } catch {
-        rawDoc = null;
-      }
-    };
+    const raw = new RawVastDoc(
+      () => this._dispatchGetVastXmlText(input),
+      (xmlText) => this._dispatchBuildParsedForNonLinear(xmlText)
+    );
 
     try {
       let parsed: VastParsed;
@@ -596,42 +611,31 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         try {
           parsed = await this.vastClient.get(input.value);
         } catch (e) {
-          await loadRawDocBestEffort();
-          if (rawDoc) parsed = await this.vastClient.parseVAST(rawDoc);
-          else throw e;
+          const doc = await raw.load();
+          if (!doc) throw e;
+          parsed = await this.vastClient.parseVAST(doc);
         }
       } else {
-        const doc =
-          typeof input.value === 'string'
-            ? toXmlDocument(input.value)
-            : input.value instanceof XMLDocument
-              ? input.value
-              : toXmlDocument(new XMLSerializer().serializeToString(input.value));
-        rawDoc = doc;
+        const doc = inlineVastToXmlDocument(input.value);
+        raw.doc = doc;
         parsed = await this.vastClient.parseVAST(doc);
       }
 
       this.log('vast parsed', { ads: parsed?.ads?.length ?? 0, version: parsed?.version });
 
-      const emitLoaded = (count: number) => {
-        this.bus.emit('ads:loaded', { break: meta, count });
-      };
-
+      // Every `await` below sits exactly where the pre-refactor inline code had it: the
+      // waterfall walks sources on microtask timing, so helpers must not add hops.
       if (meta.sourceType === 'NONLINEAR') {
-        const nonLinearItems = collectNonLinearCreatives(parsed);
-        if (nonLinearItems.length) {
-          emitLoaded(nonLinearItems.length);
-          await this.playNonLinearOnlyBreak(parsed, meta);
+        const nonLinear = this.playParsedNonLinear(parsed, meta);
+        if (nonLinear) {
+          await nonLinear;
           return true;
         }
-        await loadRawDocBestEffort();
-        if (rawDoc) {
-          const xmlItems = collectNonLinearFromXml(rawDoc);
-          if (xmlItems.length) {
-            emitLoaded(xmlItems.length);
-            await this.playNonLinearOnlyBreakFromXml(xmlItems, meta);
-            return true;
-          }
+        const doc = await raw.load();
+        const xmlNonLinear = doc && this.playXmlNonLinear(doc, meta);
+        if (xmlNonLinear) {
+          await xmlNonLinear;
+          return true;
         }
       }
 
@@ -639,23 +643,19 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       this.log('linear pod items', pod.length);
 
       if (!pod.length) {
-        const nonLinearItems = collectNonLinearCreatives(parsed);
-        if (nonLinearItems.length) {
-          emitLoaded(nonLinearItems.length);
-          await this.playNonLinearOnlyBreak(parsed, meta);
+        const nonLinear = this.playParsedNonLinear(parsed, meta);
+        if (nonLinear) {
+          await nonLinear;
           return true;
         }
-        await loadRawDocBestEffort();
-        if (rawDoc) {
-          pod = collectPodAdsFromXml(rawDoc, this.cfg.preferredMediaTypes);
+        const doc = await raw.load();
+        if (doc) {
+          pod = collectPodAdsFromXml(doc, this.cfg.preferredMediaTypes);
           this.log('linear pod items (xml fallback)', pod.length);
-          if (!pod.length) {
-            const xmlItems = collectNonLinearFromXml(rawDoc);
-            if (xmlItems.length) {
-              emitLoaded(xmlItems.length);
-              await this.playNonLinearOnlyBreakFromXml(xmlItems, meta);
-              return true;
-            }
+          const xmlNonLinear = pod.length ? null : this.playXmlNonLinear(doc, meta);
+          if (xmlNonLinear) {
+            await xmlNonLinear;
+            return true;
           }
         }
       }
@@ -665,113 +665,14 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         throw new Error('No playable ads found in VAST response');
       }
 
-      emitLoaded(pod.length);
-      if (!pauseAndAcquireLease()) return false;
+      this.emitLoaded(meta, pod.length);
+      if (!this.pauseContentAndAcquireLease(media)) return false;
       this.active = true;
 
-      const verifications = extractAdVerifications(parsed, rawDoc);
-      if (OmidSession.isAvailable() && verifications.length) {
-        verifications.forEach((v) => {
-          if (v.scriptUrl) OmidSession.injectVerificationScript(v.scriptUrl, v.params);
-        });
-        this.omidSession = new OmidSession(media as HTMLVideoElement, verifications, this.cfg.omid?.accessMode);
-      }
+      this.startOmidSession(parsed, raw.doc, media);
 
       for (let i = 0; i < pod.length; i++) {
-        const item = pod[i];
-        this.bus.emit('ads:ad:start', { break: meta, index: i, sequence: item.sequence });
-        this.clearSession();
-
-        this.tracker = new VASTTracker(this.vastClient, item.ad, item.creative);
-        this._lastCreative = item.creative;
-
-        this.log('mount ad video', {
-          url: item.mediaFile?.fileURL,
-          type: item.mediaFile?.type,
-          skipOffset: item.skipOffset,
-        });
-        this._dispatchMountAdVideo(media, item.mediaFile, item.creative);
-        const endPromise = this.waitForAdEnd();
-
-        this.dom.setupSkipUIForPodItem(item, this.log.bind(this));
-        this.log('skip ui', { raw: this.dom.skipOffsetRaw, at: this.dom.skipAtSeconds });
-        this.dom.mountCompanions(item.creative);
-        this.dom.mountNonLinear(item.creative);
-
-        const simidUrl = extractSimidUrl(item.creative, rawDoc);
-        if (simidUrl && this.adVideo) {
-          const iframe = this.dom.mountSimidIframe(simidUrl);
-          const clickThruRaw =
-            item.creative?.videoClickThroughURLTemplate?.url ??
-            item.creative?.videoClickThroughURLTemplate ??
-            item.creative?.videoClicks?.clickThrough ??
-            '';
-          const simidCreativeInfo = {
-            adParameters: String(
-              item.creative?.linear?.adParameters?.value ?? item.creative?.adParameters?.value ?? ''
-            ),
-            clickThruUri: typeof clickThruRaw === 'string' ? clickThruRaw : String(clickThruRaw || ''),
-          };
-          this.simidSession = new SimidSession(
-            iframe,
-            this.adVideo,
-            {
-              onSkip: () => this.requestSkip('api'),
-              onStop: () => {
-                const v = this.adVideo;
-                if (v) {
-                  try {
-                    v.dispatchEvent(new Event('ended'));
-                  } catch {
-                    /* ignore */
-                  }
-                }
-              },
-              onPause: () => this.ctx.events.emit('cmd:pause'),
-              onPlay: () => this.ctx.events.emit('cmd:play'),
-              onClickThrough: (url) => {
-                this.dom.safeWindowOpen(url);
-                try {
-                  this.tracker?.click?.();
-                } catch {
-                  /* ignore */
-                }
-                this.bus.emit('ads:clickthrough', { break: meta, url });
-              },
-              onTrackingEvent: (event, _data) => {
-                this.bus.emit('ads:impression', { break: meta, event });
-              },
-              onFatal: (_code, _reason) => {
-                this.simidSession?.destroy();
-                this.simidSession = undefined;
-              },
-              onRequestChangeAdDuration: (durationChange, resolve, _reject) => {
-                resolve();
-                const v = this.adVideo;
-                if (v && Number.isFinite(v.duration)) {
-                  this.simidSession?.adDurationChange(v.duration + durationChange);
-                }
-              },
-            },
-            simidCreativeInfo
-          );
-          this.sessionUnsubs.push(() => {
-            this.simidSession?.destroy();
-            this.simidSession = undefined;
-          });
-        }
-
-        if (!this.cfg.allowNativeControls) this.bindAdSurfaceCommands();
-
-        this.tracker?.trackImpression?.();
-        this.omidSession?.impression();
-        this.bus.emit('ads:impression', { break: meta, index: i });
-
-        this.bindTrackerAndTelemetry({ kind: meta.kind, id: meta.id });
-        this._dispatchStartAdPlayback();
-        await endPromise;
-
-        this.bus.emit('ads:ad:end', { break: meta, index: i, sequence: item.sequence });
+        await this.playPodItem(pod[i], i, media, raw.doc, meta);
       }
 
       this.bus.emit('ads:allAdsCompleted', { break: meta });
@@ -792,6 +693,152 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       });
       return false;
     }
+  }
+
+  private emitLoaded(meta: BreakMeta, count: number) {
+    this.bus.emit('ads:loaded', { break: meta, count });
+  }
+
+  private pauseContentAndAcquireLease(media: HTMLMediaElement): boolean {
+    try {
+      media.pause();
+    } catch {
+      /* ignore */
+    }
+    this.ctx.events.emit('cmd:pause');
+    const { leases } = this.ctx;
+    if (!leases.acquire('playback', 'ads')) {
+      this.bus.emit('ads:error', { reason: 'playback lease already owned', owner: leases.owner('playback') });
+      return false;
+    }
+    return true;
+  }
+
+  /** Starts the break's non-linear creatives, if vast-client found any; `null` otherwise. */
+  private playParsedNonLinear(parsed: VastParsed, meta: BreakMeta): Promise<void> | null {
+    const items = collectNonLinearCreatives(parsed);
+    if (!items.length) return null;
+    this.emitLoaded(meta, items.length);
+    return this.playNonLinearOnlyBreak(parsed, meta);
+  }
+
+  /** Same, from the raw XML (creatives vast-client's parse drops); `null` if there are none. */
+  private playXmlNonLinear(doc: XMLDocument, meta: BreakMeta): Promise<void> | null {
+    const items = collectNonLinearFromXml(doc);
+    if (!items.length) return null;
+    this.emitLoaded(meta, items.length);
+    return this.playNonLinearOnlyBreakFromXml(items, meta);
+  }
+
+  private startOmidSession(parsed: VastParsed, rawDoc: XMLDocument | null, media: HTMLMediaElement) {
+    const verifications = extractAdVerifications(parsed, rawDoc);
+    if (!OmidSession.isAvailable() || !verifications.length) return;
+    verifications.forEach((v) => {
+      if (v.scriptUrl) OmidSession.injectVerificationScript(v.scriptUrl, v.params);
+    });
+    this.omidSession = new OmidSession(media as HTMLVideoElement, verifications, this.cfg.omid?.accessMode);
+  }
+
+  private async playPodItem(
+    item: PodAd,
+    index: number,
+    media: HTMLMediaElement,
+    rawDoc: XMLDocument | null,
+    meta: BreakMeta
+  ) {
+    this.bus.emit('ads:ad:start', { break: meta, index, sequence: item.sequence });
+    this.clearSession();
+
+    this.tracker = new VASTTracker(this.vastClient, item.ad, item.creative);
+    this._lastCreative = item.creative;
+
+    this.log('mount ad video', {
+      url: item.mediaFile?.fileURL,
+      type: item.mediaFile?.type,
+      skipOffset: item.skipOffset,
+    });
+    this._dispatchMountAdVideo(media, item.mediaFile, item.creative);
+    const endPromise = this.waitForAdEnd();
+
+    this.dom.setupSkipUIForPodItem(item, this.log.bind(this));
+    this.log('skip ui', { raw: this.dom.skipOffsetRaw, at: this.dom.skipAtSeconds });
+    this.dom.mountCompanions(item.creative);
+    this.dom.mountNonLinear(item.creative);
+
+    const simidUrl = extractSimidUrl(item.creative, rawDoc);
+    if (simidUrl && this.adVideo) this.mountSimidSession(simidUrl, this.adVideo, item, meta);
+
+    if (!this.cfg.allowNativeControls) this.bindAdSurfaceCommands();
+
+    this.tracker?.trackImpression?.();
+    this.omidSession?.impression();
+    this.bus.emit('ads:impression', { break: meta, index });
+
+    this.bindTrackerAndTelemetry({ kind: meta.kind, id: meta.id });
+    this._dispatchStartAdPlayback();
+    await endPromise;
+
+    this.bus.emit('ads:ad:end', { break: meta, index, sequence: item.sequence });
+  }
+
+  private mountSimidSession(simidUrl: string, adVideo: HTMLVideoElement, item: PodAd, meta: BreakMeta) {
+    const iframe = this.dom.mountSimidIframe(simidUrl);
+    const clickThruRaw =
+      item.creative?.videoClickThroughURLTemplate?.url ??
+      item.creative?.videoClickThroughURLTemplate ??
+      item.creative?.videoClicks?.clickThrough ??
+      '';
+    const simidCreativeInfo = {
+      adParameters: String(item.creative?.linear?.adParameters?.value ?? item.creative?.adParameters?.value ?? ''),
+      clickThruUri: typeof clickThruRaw === 'string' ? clickThruRaw : String(clickThruRaw || ''),
+    };
+    this.simidSession = new SimidSession(
+      iframe,
+      adVideo,
+      {
+        onSkip: () => this.requestSkip('api'),
+        onStop: () => {
+          const v = this.adVideo;
+          if (v) {
+            try {
+              v.dispatchEvent(new Event('ended'));
+            } catch {
+              /* ignore */
+            }
+          }
+        },
+        onPause: () => this.ctx.events.emit('cmd:pause'),
+        onPlay: () => this.ctx.events.emit('cmd:play'),
+        onClickThrough: (url) => {
+          this.dom.safeWindowOpen(url);
+          try {
+            this.tracker?.click?.();
+          } catch {
+            /* ignore */
+          }
+          this.bus.emit('ads:clickthrough', { break: meta, url });
+        },
+        onTrackingEvent: (event, _data) => {
+          this.bus.emit('ads:impression', { break: meta, event });
+        },
+        onFatal: (_code, _reason) => {
+          this.simidSession?.destroy();
+          this.simidSession = undefined;
+        },
+        onRequestChangeAdDuration: (durationChange, resolve, _reject) => {
+          resolve();
+          const v = this.adVideo;
+          if (v && Number.isFinite(v.duration)) {
+            this.simidSession?.adDurationChange(v.duration + durationChange);
+          }
+        },
+      },
+      simidCreativeInfo
+    );
+    this.sessionUnsubs.push(() => {
+      this.simidSession?.destroy();
+      this.simidSession = undefined;
+    });
   }
 
   // ─── Non-linear playback ──────────────────────────────────────────────────
@@ -992,8 +1039,9 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       const cur = this.adVideo;
       if (!cur || !cur.paused || cur.ended) return;
       try {
-        const p = cur.play?.();
-        if (p && typeof p.catch === 'function') p.catch(() => undefined);
+        // play() may return undefined (legacy browsers, mocks) despite lib.dom's Promise type.
+        const p: unknown = cur.play?.();
+        if (p && typeof (p as Promise<void>).catch === 'function') (p as Promise<void>).catch(() => undefined);
       } catch {
         /* ignore */
       }
@@ -1282,8 +1330,9 @@ export class CsaiAdStrategy implements AdSessionStrategy {
           v.volume = 0;
           this.forcedMuteUntilInteraction = true;
         }
-        const p = v.play?.();
-        return p && typeof p.then === 'function' ? (p as Promise<void>) : undefined;
+        // play() may return undefined (legacy browsers, mocks) despite lib.dom's Promise type.
+        const p: unknown = v.play?.();
+        return p && typeof (p as Promise<void>).then === 'function' ? (p as Promise<void>) : undefined;
       } catch {
         return undefined;
       }

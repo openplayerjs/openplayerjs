@@ -603,7 +603,7 @@
     width: 100%
 }
 .op-fullscreen__on .op-controls {
-    z-index: 2147483648;
+    z-index: 2147483647;
 }
 .op-fullscreen__on.op-controls--hidden {
     cursor: none;

@@ -1,10 +1,10 @@
 import type { CaptionTrack } from '@openplayerjs/core';
 import { EVENT_OPTIONS, getCaptionTrackProvider } from '@openplayerjs/core';
-import { getSharedAnnouncer, setA11yLabel } from '../a11y';
-import { resolveUIConfig } from '../configuration';
-import type { Control } from '../control';
-import { getSettingsRegistry, type SettingsSubmenuProvider } from '../settings';
-import { BaseControl } from './base';
+import { getSharedAnnouncer, setA11yLabel } from '../a11y.js';
+import { resolveUIConfig } from '../configuration.js';
+import type { Control } from '../control.js';
+import { getSettingsRegistry, type SettingsSubmenuProvider } from '../settings.js';
+import { BaseControl } from './base.js';
 
 type TrackKind = 'captions' | 'subtitles';
 function isRelevantKind(kind: string): kind is TrackKind {
@@ -288,7 +288,7 @@ export class CaptionsControl extends BaseControl {
       this.overlayMgr.bus.on('overlay:changed', (ov: unknown) => {
         if (ov) {
           // Defer: mountAdVideo attaches caption tracks after activate() fires overlay:changed.
-          Promise.resolve().then(() => refresh());
+          void Promise.resolve().then(() => refresh());
         } else {
           // Ad ended — reset the per-ad track preference so the next ad starts fresh.
           this.lastAdTrackIndex = null;

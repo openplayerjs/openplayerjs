@@ -8,14 +8,26 @@ We appreciate the time you are spending to contribute to this project!
 
 ### Environment requirements
 
-- **pnpm 10+** — this repo uses `pnpm workspaces`; npm and yarn are not supported
-- **Node ≥ 24** — enforced in CI; use a version manager (e.g. `nvm`, `fnm`) to match
+- **pnpm** — the version pinned in `packageManager` (run `corepack enable` once); npm and yarn
+  are not supported
+- **Node 26** — `.nvmrc` holds the exact version CI uses (`nvm use` / `fnm use` pick it up)
 
 Install dependencies from the repo root:
 
 ```bash
 pnpm install
 ```
+
+### Your first hour
+
+1. `nvm use` (reads `.nvmrc`), then `corepack enable` (pnpm from `packageManager`).
+2. `pnpm install && pnpm run build`. **The build is required before tests**: Jest resolves
+   packages to source, but some suites and every e2e test read `dist/`.
+3. `pnpm test` (Jest, a few seconds) · `pnpm run test:e2e` (Playwright; installs Chromium on
+   first run).
+4. Before editing a package, read its `packages/<pkg>/CLAUDE.md`. The decisions behind code
+   that looks "wrong" are recorded in [`docs/adr/`](docs/adr/).
+5. Open an example: `pnpm exec serve .` and browse to `/examples/`.
 
 To watch all packages and rebuild on change during development:
 
@@ -30,11 +42,16 @@ pnpm run watch
 Run both of these locally — they mirror exactly what CI checks:
 
 ```bash
-pnpm lint   # ESLint + stylelint
-pnpm test   # Jest with coverage thresholds
+pnpm lint                  # ESLint + stylelint + import-graph (cycle) check
+pnpm test                  # Jest with coverage thresholds
+pnpm run build && pnpm run size && pnpm run check:packages && pnpm run api:check
 ```
 
-A PR will not be merged if either command fails.
+The last line checks the built output: gzip size budgets, `package.json` exports and published
+types (publint + arethetypeswrong), and the public API against `etc/api/*.api.md`. If you meant
+to change a public API, run `pnpm run api:update` and commit the report diff; reviewers read it.
+
+A PR will not be merged if any of these fail.
 
 ---
 
@@ -262,7 +279,7 @@ automatically:
 
 | Hook          | What it does                                                          |
 | ------------- | --------------------------------------------------------------------- |
-| `pre-commit`  | Runs lint-staged (ESLint + Prettier + stylelint on changed files)     |
+| `pre-commit`  | lint-staged on staged files: Prettier, ESLint, and the Jest tests related to them (`--findRelatedTests`); stylelint for CSS |
 | `commit-msg`  | Runs commitlint to validate the commit message format                 |
 
 The commit will be aborted locally if either check fails, so you get feedback before pushing.
@@ -282,6 +299,11 @@ pnpm run build:css    # PostCSS → dist/openplayer.css
 
 **ESM packages** (`core`, `player`, `hls`, `ads`) keep `@openplayerjs/core` as an external
 peer dependency — do not import it in a way that would cause it to be bundled into ESM output.
+The ESM builds keep third-party dependencies external too (hls.js, `@dailymotion/*`); the size
+budget fails if one is inlined by accident.
+
+Relative imports in `packages/*/src` need an explicit `.js` extension (`import { x } from
+'./utils.js'`) so the published type declarations resolve under `moduleResolution: node16`.
 
 **UMD builds** for `hls` and `ads` also keep core external; only the player UMD bundles
 everything for standalone CDN use.

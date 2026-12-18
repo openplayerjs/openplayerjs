@@ -26,7 +26,7 @@ This package provides ad insertion for OpenPlayerJS. It supports three delivery 
 npm install @openplayerjs/ads @openplayerjs/core
 ```
 
-`@dailymotion/vast-client` and `@dailymotion/vmap` are bundled automatically — no separate install needed.
+`@dailymotion/vast-client` and `@dailymotion/vmap` are installed automatically as dependencies — no separate install needed. The ESM build imports them rather than bundling them, so your bundler dedupes them and a security fix can be applied with your package manager's overrides without waiting for a new release. The UMD (CDN) build bundles them; their MIT notices are in `dist/openplayer-ads.js.LICENSE.txt`.
 
 ---
 
