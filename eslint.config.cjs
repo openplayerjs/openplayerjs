@@ -15,7 +15,9 @@ module.exports = defineConfig({
     plugins: { prettier: pluginPrettier, import: pluginImport },
     languageOptions: {
       parserOptions: {
-        project: ["./tsconfig.json"],
+        // projectService resolves each file's tsconfig lazily (faster than the
+        // eager `project` list, and the typescript-eslint v8 recommended mode).
+        projectService: true,
         tsconfigRootDir: __dirname
       }
     },
@@ -33,7 +35,11 @@ module.exports = defineConfig({
     },
     rules: {
       '@typescript-eslint/no-empty-function': ['error', { allow: ['arrowFunctions']}],
-      '@typescript-eslint/no-explicit-any': 'warn',
+      // Baseline is 0 in src and tests; sanctioned R4 aliases carry a local disable.
+      '@typescript-eslint/no-explicit-any': 'error',
+      '@typescript-eslint/no-floating-promises': 'error',
+      '@typescript-eslint/no-misused-promises': 'error',
+      '@typescript-eslint/switch-exhaustiveness-check': ['error', { considerDefaultExhaustiveForUnions: true }],
       '@typescript-eslint/no-deprecated': 'error',
       '@typescript-eslint/consistent-type-imports': 'error',
       '@typescript-eslint/consistent-type-definitions': ['error', 'type'],
@@ -45,9 +51,14 @@ module.exports = defineConfig({
         ignoreRestSiblings: true,
         args: 'after-used',
       }],
+      // Ratchet: capped at today's worst function (ad-dom renderCompanion, 55) so nothing
+      // grows past it. Lower the cap as the ads rendering/parsing hotspots are split.
+      complexity: ['error', 55],
       'no-console': 'warn',
       'no-empty': 'off',
-      'import/no-cycle': ['error', { maxDepth: 10 }],
+      // No depth limit: a long cycle is still a cycle. `pnpm run lint:cycles` adds
+      // the runtime-vs-type-only split and the package-graph checks.
+      'import/no-cycle': ['error', { maxDepth: Infinity }],
       'import/no-extraneous-dependencies': ['error', { devDependencies: false, peerDependencies: true }],
   },
 });

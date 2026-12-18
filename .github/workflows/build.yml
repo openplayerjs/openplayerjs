@@ -45,9 +45,11 @@ jobs:
           fi
 
           PATHSPECS=(
-            '*.ts' '*.css' 'tsconfig*.json' 'rollup.config.mjs' 'postcss.config.cjs'
-            'turbo.json' 'eslint.config.cjs' 'package.json' 'packages/*/package.json'
-            'pnpm-lock.yaml' 'pnpm-workspace.yaml'
+            '*.ts' '*.css' 'tsconfig*.json' 'rollup.shared.cjs' 'packages/*/rollup.config.cjs'
+            'postcss.config.cjs' 'turbo.json' 'eslint.config.cjs' 'package.json'
+            'packages/*/package.json' 'pnpm-lock.yaml' 'pnpm-workspace.yaml' '.nvmrc'
+            '.size-limit.json' 'api-extractor.base.json' 'packages/*/api-extractor.json'
+            'etc/api/*' 'scripts/check-packages.cjs' 'scripts/api-report.cjs'
           )
 
           if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BASE" 2>/dev/null; then
@@ -68,7 +70,7 @@ jobs:
         if: steps.changes.outputs.changed == 'true'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
-          node-version: 26.7.0
+          node-version-file: .nvmrc
           cache: pnpm
 
       - name: Install dependencies
@@ -79,9 +81,17 @@ jobs:
         if: steps.changes.outputs.changed == 'true'
         run: pnpm run build
 
-      - name: Lint (affected packages only)
+      - name: Bundle size budgets
         if: steps.changes.outputs.changed == 'true'
-        run: pnpm exec turbo run lint --affected
+        run: pnpm run size
+
+      - name: Package exports & published types (publint + attw)
+        if: steps.changes.outputs.changed == 'true'
+        run: pnpm run check:packages
+
+      - name: Public API reports unchanged (etc/api)
+        if: steps.changes.outputs.changed == 'true'
+        run: pnpm run api:check
 
       - name: Type check
         if: steps.changes.outputs.changed == 'true'

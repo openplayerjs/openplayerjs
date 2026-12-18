@@ -24,7 +24,7 @@ function makeCtx() {
   const video = document.createElement('video');
   const dispose = new DisposableStore();
   bus.on('playback:pause', () => video.pause());
-  bus.on('playback:play', () => video.play());
+  bus.on('playback:play', () => void video.play());
 
   const ctx: PluginContext = {
     core: { media: video } as unknown as Core,
@@ -254,7 +254,7 @@ describe('AdsPlugin pod playback: multiple linear creatives inside one <Ad>', ()
     const p = new AdsPlugin({ allowNativeControls: false, resumeContent: true });
     p.setup(ctx);
 
-    p.playAds('https://example.com/vast');
+    void p.playAds('https://example.com/vast');
 
     const first = await waitForAdVideo();
     expect(first.src).toContain('full.mp4');
@@ -273,7 +273,7 @@ describe('AdsPlugin pod playback: multiple linear creatives inside one <Ad>', ()
     const p = new AdsPlugin({ allowNativeControls: false, resumeContent: true });
     p.setup(ctx);
 
-    p.playAds('https://example.com/vast');
+    void p.playAds('https://example.com/vast');
 
     const v1 = await waitForAdVideo();
     expect(v1.src).toContain('ad1-bumper.mp4');
@@ -296,7 +296,7 @@ describe('AdsPlugin pod playback: multiple linear creatives inside one <Ad>', ()
     const p = new AdsPlugin({ allowNativeControls: false, resumeContent: true });
     p.setup(ctx);
 
-    p.playAds('https://example.com/vast');
+    void p.playAds('https://example.com/vast');
 
     const v1 = await waitForAdVideo();
     expect(v1.src).toContain('ad1-only.mp4');

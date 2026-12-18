@@ -1,9 +1,9 @@
 import { EVENT_OPTIONS } from '@openplayerjs/core';
-import { getSharedAnnouncer, setA11yLabel } from '../a11y';
-import { resolveUIConfig } from '../configuration';
-import type { Control } from '../control';
-import { getActiveMedia, togglePlayback } from '../playback';
-import { BaseControl } from './base';
+import { getSharedAnnouncer, setA11yLabel } from '../a11y.js';
+import { resolveUIConfig } from '../configuration.js';
+import type { Control } from '../control.js';
+import { getActiveMedia, togglePlayback } from '../playback.js';
+import { BaseControl } from './base.js';
 
 export class PlayControl extends BaseControl {
   id = 'play';
@@ -33,21 +33,17 @@ export class PlayControl extends BaseControl {
     setA11yLabel(btn, playLabel);
     btn.setAttribute('aria-pressed', 'false');
 
-    this.listen(
-      btn,
-      'click',
-      async (e: Event) => {
-        const me = e as MouseEvent;
-        me.preventDefault();
-        me.stopPropagation();
-        if (isEnded) {
-          const media = getActiveMedia(core);
-          media.currentTime = 0;
-        }
-        await togglePlayback(core);
-      },
-      EVENT_OPTIONS
-    );
+    const onClick = async (e: Event) => {
+      const me = e as MouseEvent;
+      me.preventDefault();
+      me.stopPropagation();
+      if (isEnded) {
+        const media = getActiveMedia(core);
+        media.currentTime = 0;
+      }
+      await togglePlayback(core);
+    };
+    this.listen(btn, 'click', (e: Event) => void onClick(e), EVENT_OPTIONS);
 
     const setPlaying = (playing: boolean) => {
       btn.classList.toggle('op-controls__playpause--pause', playing);

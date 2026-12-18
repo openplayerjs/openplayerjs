@@ -1,8 +1,8 @@
 import { EVENT_OPTIONS } from '@openplayerjs/core';
-import { getSharedAnnouncer, setA11yLabel } from '../a11y';
-import { resolveUIConfig } from '../configuration';
-import type { Control } from '../control';
-import { BaseControl } from './base';
+import { getSharedAnnouncer, setA11yLabel } from '../a11y.js';
+import { resolveUIConfig } from '../configuration.js';
+import type { Control } from '../control.js';
+import { BaseControl } from './base.js';
 
 type VendorDocument = Document & {
   webkitFullscreenElement?: Element;
@@ -127,38 +127,34 @@ export class FullscreenControl extends BaseControl {
       'keydown',
       (e: Event) => {
         const ke = e as KeyboardEvent;
-        if (ke.key === 'Escape' && this.isFullscreen) exitFullscreen();
+        if (ke.key === 'Escape' && this.isFullscreen) void exitFullscreen();
       },
       EVENT_OPTIONS
     );
 
-    this.listen(
-      btn,
-      'click',
-      async (e: Event) => {
-        const me = e as MouseEvent;
-        this.screenW = window.screen.width;
-        this.screenH = window.screen.height;
+    const onClick = async (e: Event) => {
+      const me = e as MouseEvent;
+      this.screenW = window.screen.width;
+      this.screenH = window.screen.height;
 
-        if (getFullscreenElement()) {
-          exitFullscreen();
-          return;
-        }
+      if (getFullscreenElement()) {
+        void exitFullscreen();
+        return;
+      }
 
-        const container = this.resolveFullscreenContainer();
-        requestFullscreen(container);
+      const container = this.resolveFullscreenContainer();
+      void requestFullscreen(container);
 
-        try {
-          await (window.screen.orientation as LockableOrientation)?.lock('landscape');
-        } catch {
-          // ignore
-        }
+      try {
+        await (window.screen.orientation as LockableOrientation)?.lock('landscape');
+      } catch {
+        // ignore
+      }
 
-        me.preventDefault();
-        me.stopPropagation();
-      },
-      EVENT_OPTIONS
-    );
+      me.preventDefault();
+      me.stopPropagation();
+    };
+    this.listen(btn, 'click', (e: Event) => void onClick(e), EVENT_OPTIONS);
 
     this.onPlayer('player:fullscreenchange', () => {
       const key = getFullscreenElement() ? 'enterFullscreen' : 'exitFullscreen';

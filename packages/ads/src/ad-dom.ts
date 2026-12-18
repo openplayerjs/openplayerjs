@@ -1,7 +1,7 @@
 import { EVENT_OPTIONS } from '@openplayerjs/core';
-import { NON_LINEAR_DEFAULT_DURATION_S, SEEK_NEAR_END_DELTA_S, SKIP_NEAR_END_THRESHOLD_S } from './constants';
-import type { AdsPluginConfig, VastParsed } from './types';
-import { computeSkipAtSeconds, extractSkipOffsetFromCreative } from './vast-parser';
+import { NON_LINEAR_DEFAULT_DURATION_S, SEEK_NEAR_END_DELTA_S, SKIP_NEAR_END_THRESHOLD_S } from './constants.js';
+import type { AdsPluginConfig, VastParsed } from './types.js';
+import { computeSkipAtSeconds, extractSkipOffsetFromCreative, parseTimecodeToSeconds } from './vast-parser.js';
 
 // ─── Standalone export (no class state needed) ────────────────────────────────
 
@@ -397,11 +397,8 @@ export class AdDomManager {
       nl?.minSuggestedDuration ?? nl?.minSuggestedDurationSeconds ?? nl?.attributes?.minSuggestedDuration ?? undefined;
     if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return raw;
     if (typeof raw === 'string') {
-      const m = /^(\d+):(\d+):(\d+(?:\.\d+)?)$/.exec(raw.trim());
-      if (m) {
-        const v = Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
-        if (Number.isFinite(v) && v > 0) return v;
-      }
+      const timecode = parseTimecodeToSeconds(raw);
+      if (timecode !== null && timecode > 0) return timecode;
       const n = Number(raw);
       if (Number.isFinite(n) && n > 0) return n;
     }

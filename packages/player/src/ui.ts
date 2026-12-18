@@ -1,9 +1,9 @@
 import type { Core } from '@openplayerjs/core';
 import { EVENT_OPTIONS, getOverlayManager, isAudio, isMobile } from '@openplayerjs/core';
-import { resolveUIConfig } from './configuration';
-import { createControlGrid, type AddControlPayload, type AddElementPayload, type Control } from './control';
-import { bindCenterOverlay } from './events';
-import { createCenterOverlayDom } from './overlay';
+import { resolveUIConfig } from './configuration.js';
+import { createControlGrid, type AddControlPayload, type AddElementPayload, type Control } from './control.js';
+import { bindCenterOverlay } from './events.js';
+import { createCenterOverlayDom } from './overlay.js';
 
 let srId = 0;
 
@@ -27,7 +27,7 @@ function maybeAutoplayUnmute(core: Core, wrapper: HTMLDivElement) {
   if (!wantsAutoplay && !core.canAutoplay && !core.canAutoplayMuted) return;
   if (core.canAutoplay && !core.canAutoplayMuted) return;
 
-  queueMicrotask(async () => {
+  const tryMutedAutoplay = async () => {
     try {
       const restoreVolume = core.volume > 0 ? core.volume : 1;
 
@@ -82,7 +82,8 @@ function maybeAutoplayUnmute(core: Core, wrapper: HTMLDivElement) {
     } catch {
       // ignore autoplay failures
     }
-  });
+  };
+  queueMicrotask(() => void tryMutedAutoplay());
 }
 
 export type PlayerUIContext = {
@@ -384,7 +385,7 @@ export function createUI(
       await core.play().catch(() => undefined);
     }
   };
-  trackListener(wrapper, 'click', onWrapperClick, EVENT_OPTIONS);
+  trackListener(wrapper, 'click', (e: Event) => void onWrapperClick(e), EVENT_OPTIONS);
 
   const offPlaying = core.events.on('playing', () => scheduleHide(POINTER_SHOW_MS));
   const offPause = core.events.on('pause', () => showControls());

@@ -1,0 +1,12 @@
+[
+  { "name": "core (ESM)",       "path": "packages/core/dist/index.js",            "limit": "12 kB",  "gzip": true },
+  { "name": "player (ESM)",     "path": "packages/player/dist/index.js",          "limit": "20.5 kB", "gzip": true },
+  { "name": "player (UMD)",     "path": "packages/player/dist/openplayer.js",     "limit": "19 kB",  "gzip": true },
+  { "name": "player (CSS)",     "path": "packages/player/dist/openplayer.css",    "limit": "6 kB",   "gzip": true },
+  { "name": "hls (ESM, hls.js external)", "path": "packages/hls/dist/index.js",   "limit": "3.5 kB", "gzip": true },
+  { "name": "hls (UMD, bundles hls.js)",  "path": "packages/hls/dist/openplayer-hls.js", "limit": "186 kB", "gzip": true },
+  { "name": "ads (ESM, VAST/VMAP external)", "path": "packages/ads/dist/index.js", "limit": "37 kB", "gzip": true },
+  { "name": "ads (UMD, bundles VAST/VMAP)",  "path": "packages/ads/dist/openplayer-ads.js", "limit": "66 kB", "gzip": true },
+  { "name": "youtube (ESM)",    "path": "packages/youtube/dist/index.js",         "limit": "5.5 kB", "gzip": true },
+  { "name": "youtube (UMD)",    "path": "packages/youtube/dist/openplayer-youtube.js", "limit": "3 kB", "gzip": true }
+]

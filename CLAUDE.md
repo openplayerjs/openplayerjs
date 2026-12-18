@@ -35,9 +35,13 @@ pnpm run build             # clean → build:types → turbo bundles+css. REQUIR
 pnpm run watch             # incremental rebuild
 pnpm run test              # Jest + coverage (85% global threshold)
 pnpm run test:watch
-pnpm run lint              # ESLint (flat) + stylelint
+pnpm run lint              # ESLint (flat) + stylelint + import-graph check (lint:cycles)
 pnpm run type-check        # tsc --noEmit, all packages
 pnpm run preflight         # workspace sanity gate (also first step of release)
+pnpm run size              # bundle-size budgets (.size-limit.json); needs a build
+pnpm run check:packages    # publint + arethetypeswrong on packed tarballs; needs a build
+pnpm run api:check         # public API vs committed etc/api/*.api.md; api:update to accept
+pnpm run test:scripts      # node --test for scripts/ (release, audit-fix, cycles)
 pnpm run test:e2e          # Playwright (headless); :ui / :debug variants exist
 pnpm run release:dry-run   # preview release; NEVER run non-dry release unprompted (E1)
 pnpm run audit:fix         # deterministic pnpm-audit remediation — see the audit-fix skill
@@ -117,9 +121,12 @@ you'll find — do not "simplify" them.
 
 **R7 — Cross-package imports use the package name.**
 `import { EventBus } from '@openplayerjs/core'` — never `../../core/src/…`. Aliases are wired
-in `tsconfig.base.json` (IDE/build), `jest.config.cjs` (tests), and `rollup.config.mjs`
-(bundles). `@openplayerjs/core` is **external** in every consumer package's Rollup build; if
-core code appears inside `dist/` of hls/ads/player/youtube, the build is wrong.
+in `tsconfig.base.json` (IDE/build) and `jest.config.cjs` (tests); Rollup keeps them external
+(`CORE_EXTERNAL` in `rollup.shared.cjs`). `@openplayerjs/core` is **external** in every consumer
+package's Rollup build; if core code appears inside `dist/` of hls/ads/player/youtube, the build
+is wrong. Likewise the **ESM** builds (`dist/index.js`) keep third-party deps external — hls.js in
+hls, `@dailymotion/*` in ads; only the UMD (CDN) builds inline them, with a generated
+`<bundle>.LICENSE.txt`. `pnpm run size` fails if one gets inlined again.
 
 **R8 — Do not touch `tsconfig.base.json` target/lib.**
 `target: "ES2022"` + `lib: [... "ESNext.Disposable"]` is load-bearing: ES2020 breaks
@@ -169,6 +176,12 @@ commands), `playwright-report/`, `test-results/`.
   **constants** UPPER_SNAKE_CASE · explicit access modifiers, `readonly` when never reassigned.
 - `type` over `interface` (ESLint-enforced; sole exception R2). `import type` for type-only
   imports (enforced). `unknown` over `any`. `import/no-cycle` is an error.
+- Relative imports in `packages/*/src` carry an explicit `.js` extension (`'./events.js'`,
+  `'./core/index.js'`). The emitted `.d.ts` keep specifiers verbatim, and extensionless ones
+  don't resolve for consumers on `moduleResolution: node16/nodenext`; `check:packages` (attw)
+  catches a miss. Tests may import `../src/x` without one.
+- Fire-and-forget promises are explicit: `void promise` (ESLint `no-floating-promises` /
+  `no-misused-promises`); async DOM listeners are wrapped as `(e) => void handler(e)`.
 - Event names: `cmd:*` = player→engine commands; unprefixed HTML5-native names = bridged DOM
   playback events; `ads:*` etc. = package events via augmentation (R1). Never emit or subscribe
   with an untyped string.
@@ -222,8 +235,8 @@ a real browser; happy-path AND branch tests.
 
 **G3 — refactor.** G0, plus: zero behavior change (no test assertions modified — if a test
 must change, it's not a refactor, say so); public API surface identical
-(`git diff dist/types/` after build shows no changes, or the change is explicitly approved);
-event emissions removed only per R3.
+(`pnpm run api:check` passes — i.e. `etc/api/*.api.md` unchanged — or the change is explicitly
+approved); event emissions removed only per R3.
 
 **G4 — new control (player).** G2, plus: extends `BaseControl` with `id`, `placement`,
 `build()`; factory `createXxxControl()` exported; registered in `getControlFactory()` in
@@ -273,6 +286,9 @@ new config options, new defaults) that the task didn't request.
 deliverable done with a failing test, a skipped gate, or an unverified claim.
 
 ## 8. Behavioral decisions ledger (why the code looks "wrong" but isn't)
+
+Longer-form records (context, decision, consequences) live in `docs/adr/`.
+
 
 - `cmd:play` synchronous before `await` — Safari user-gesture (R5).
 - `resumeContent !== false` — opt-out semantics (R6).

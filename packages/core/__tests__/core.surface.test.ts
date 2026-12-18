@@ -147,7 +147,7 @@ describe('HtmlMediaSurface', () => {
     const playSpy = jest.spyOn(media, 'play').mockResolvedValue(undefined);
     const pauseSpy = jest.spyOn(media, 'pause').mockImplementation(() => {});
 
-    surface.play();
+    void surface.play();
     expect(playSpy).toHaveBeenCalled();
 
     surface.pause();

@@ -12,4 +12,4 @@
  * It auto-registers itself under window.OpenPlayerPlugins.hls.
  */
 
-export { HlsMediaEngine } from './hls';
+export { HlsMediaEngine } from './hls.js';

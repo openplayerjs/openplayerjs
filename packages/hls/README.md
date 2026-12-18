@@ -193,7 +193,16 @@ You can then use `extendControls` + `addControl` from `@openplayerjs/player` to 
 | Package              | Required version |
 | -------------------- | ---------------- |
 | `@openplayerjs/core` | `>=3.0.0`        |
-| `hls.js`             | `>=1.0.0`        |
+| `hls.js`             | `^1.7.0`         |
+
+---
+
+## Bundle contents & licenses
+
+- **ESM** (`dist/index.js`, what bundlers use): hls.js is **not** included. Your installed copy is
+  imported, so your app ships one hls.js and you can update or patch it independently.
+- **UMD** (`dist/openplayer-hls.js`, CDN): bundles hls.js for drop-in use. Its Apache-2.0 notice is
+  in `dist/openplayer-hls.js.LICENSE.txt`.
 
 ---
 

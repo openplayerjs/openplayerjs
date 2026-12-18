@@ -13,8 +13,8 @@
  * logic (session init, creative ready, media bridging, lifecycle).
  */
 
-import { SIMID_PLAYER } from './simid-protocol';
-import type { PendingResolve, SimidMessage, SimidPlayerMessage } from './simid-protocol';
+import { SIMID_PLAYER } from './simid-protocol.js';
+import type { PendingResolve, SimidMessage, SimidPlayerMessage } from './simid-protocol.js';
 
 export class SimidRpcChannel {
   private msgCounter = 0;

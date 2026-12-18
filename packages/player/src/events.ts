@@ -1,8 +1,8 @@
 import type { Core } from '@openplayerjs/core';
 import { EVENT_OPTIONS } from '@openplayerjs/core';
-import { resolveUIConfig } from './configuration';
-import type { CenterOverlayBindings } from './overlay';
-import { getActiveMedia, togglePlayback } from './playback';
+import { resolveUIConfig } from './configuration.js';
+import type { CenterOverlayBindings } from './overlay.js';
+import { getActiveMedia, togglePlayback } from './playback.js';
 
 type VendorElement = HTMLElement & {
   mozRequestFullScreen?: () => void;
@@ -50,7 +50,123 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
   window.addEventListener('touchstart', onTouch, EVENT_OPTIONS);
   window.addEventListener('mousemove', onMouse, EVENT_OPTIONS);
 
-  const onKeydown = async (e: KeyboardEvent) => {
+  const consume = (e: KeyboardEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
+  // Mirror volume onto the active ad element too, when one is playing over content.
+  const setVolume = (volume: number, muted: boolean) => {
+    core.volume = volume;
+    core.muted = muted;
+    try {
+      const el = getActiveMedia(core);
+      if (el && el !== core.surface) {
+        el.volume = volume;
+        el.muted = muted;
+      }
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const stepVolume = (delta: number) => {
+    const volume = Math.min(Math.max(core.volume + delta, 0), 1);
+    setVolume(volume, !(volume > 0));
+    if (volume > 0) lastNonZeroVolume = volume;
+  };
+
+  const toggleMute = () => {
+    if (!core.muted) {
+      if (core.volume > 0) lastNonZeroVolume = core.volume;
+      setVolume(0, true);
+    } else {
+      setVolume(lastNonZeroVolume > 0 ? lastNonZeroVolume : 1, false);
+    }
+  };
+
+  const requestWrapperFullscreen = () => {
+    // Use the player wrapper (keyTarget), not e.target which may be a focusable child element.
+    const fsEl = keyTarget as VendorElement;
+    if (fsEl.requestFullscreen) void fsEl.requestFullscreen();
+    else if (fsEl.mozRequestFullScreen) void fsEl.mozRequestFullScreen();
+    else if (fsEl.webkitRequestFullScreen) void fsEl.webkitRequestFullScreen();
+    else if (fsEl.msRequestFullscreen) void fsEl.msRequestFullscreen();
+    else if (fsEl.webkitEnterFullscreen) void fsEl.webkitEnterFullscreen();
+  };
+
+  type KeyAction = (e: KeyboardEvent, step: number) => void | Promise<void>;
+  const togglePlay: KeyAction = async (e) => {
+    await togglePlayback(core);
+    consume(e);
+  };
+  const seekBack: KeyAction = (e, step) => {
+    if (core.duration === Infinity) return;
+    core.currentTime = Math.max(0, core.currentTime - step);
+    consume(e);
+  };
+  const seekForward: KeyAction = (e, step) => {
+    if (core.duration === Infinity) return;
+    core.currentTime = Math.min(core.duration, core.currentTime + step);
+    consume(e);
+  };
+
+  const keyActions: Record<string, KeyAction> = {
+    k: togglePlay,
+    K: togglePlay,
+    Enter: togglePlay,
+    ' ': togglePlay,
+    Spacebar: togglePlay,
+    End: (e) => {
+      if (core.duration === Infinity) return;
+      core.currentTime = core.duration;
+      consume(e);
+    },
+    Home: (e) => {
+      core.currentTime = 0;
+      consume(e);
+    },
+    ArrowUp: (e) => {
+      stepVolume(0.1);
+      consume(e);
+    },
+    ArrowDown: (e) => {
+      stepVolume(-0.1);
+      consume(e);
+    },
+    f: (e) => {
+      requestWrapperFullscreen();
+      consume(e);
+    },
+    F: (e) => {
+      requestWrapperFullscreen();
+      consume(e);
+    },
+    m: (e) => {
+      toggleMute();
+      consume(e);
+    },
+    M: (e) => {
+      toggleMute();
+      consume(e);
+    },
+    j: seekBack,
+    J: seekBack,
+    ArrowLeft: seekBack,
+    l: seekForward,
+    L: seekForward,
+    ArrowRight: seekForward,
+    '<': (e) => {
+      core.playbackRate = Math.max(core.playbackRate - 0.25, 0.25);
+      consume(e);
+    },
+    '>': (e) => {
+      core.playbackRate = Math.min(core.playbackRate + 0.25, 2);
+      consume(e);
+    },
+  };
+
+  const onKeydown = (e: KeyboardEvent) => {
     const key = e.key;
 
     onKeyboard();
@@ -62,166 +178,16 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
       (activeEl.tagName === 'BUTTON' || activeEl.getAttribute('role') === 'button')
     ) {
       activeEl.click();
-      e.preventDefault();
-      e.stopPropagation();
+      consume(e);
       return;
     }
 
     const conf = resolveUIConfig(core).step;
     const step = conf && conf > 0 ? conf : 5;
 
-    switch (key) {
-      // Toggle play/pause
-      case 'k':
-      case 'K':
-      case 'Enter':
-      case ' ':
-      case 'Spacebar': {
-        await togglePlayback(core);
-        e.preventDefault();
-        e.stopPropagation();
-        break;
-      }
-      // End key ends video
-      case 'End':
-        if (core.duration !== Infinity) {
-          core.currentTime = core.duration;
-          e.preventDefault();
-          e.stopPropagation();
-        }
-        break;
-      // Home key resets progress
-      case 'Home':
-        core.currentTime = 0;
-        e.preventDefault();
-        e.stopPropagation();
-        break;
-
-      case 'ArrowUp': {
-        const upVolume = Math.min(core.volume + 0.1, 1);
-        core.volume = upVolume;
-        core.muted = !(upVolume > 0);
-        if (upVolume > 0) lastNonZeroVolume = upVolume;
-        try {
-          const el = getActiveMedia(core);
-          if (el && el !== core.surface) {
-            el.volume = upVolume;
-            el.muted = !(upVolume > 0);
-          }
-        } catch {
-          /* ignore */
-        }
-        e.preventDefault();
-        e.stopPropagation();
-        break;
-      }
-      case 'ArrowDown': {
-        const downVolume = Math.max(core.volume - 0.1, 0);
-        core.volume = downVolume;
-        core.muted = !(downVolume > 0);
-        if (downVolume > 0) lastNonZeroVolume = downVolume;
-        try {
-          const el = getActiveMedia(core);
-          if (el && el !== core.surface) {
-            el.volume = downVolume;
-            el.muted = !(downVolume > 0);
-          }
-        } catch {
-          /* ignore */
-        }
-        e.preventDefault();
-        e.stopPropagation();
-        break;
-      }
-
-      // Fullscreen toggle
-      case 'f':
-      case 'F': {
-        // Use the player wrapper (keyTarget), not e.target which may be a focusable child element.
-        const fsEl = keyTarget as VendorElement;
-        if (fsEl.requestFullscreen) void fsEl.requestFullscreen();
-        else if (fsEl.mozRequestFullScreen) void fsEl.mozRequestFullScreen();
-        else if (fsEl.webkitRequestFullScreen) void fsEl.webkitRequestFullScreen();
-        else if (fsEl.msRequestFullscreen) void fsEl.msRequestFullscreen();
-        else if (fsEl.webkitEnterFullscreen) void fsEl.webkitEnterFullscreen();
-        e.preventDefault();
-        e.stopPropagation();
-        break;
-      }
-
-      case 'm':
-      case 'M': {
-        const nextMuted = !core.muted;
-
-        if (nextMuted) {
-          if (core.volume > 0) lastNonZeroVolume = core.volume;
-          core.volume = 0;
-          core.muted = true;
-          try {
-            const el = getActiveMedia(core);
-            if (el && el !== core.surface) {
-              el.volume = 0;
-              el.muted = true;
-            }
-          } catch {
-            /* ignore */
-          }
-        } else {
-          const restore = lastNonZeroVolume > 0 ? lastNonZeroVolume : 1;
-          core.volume = restore;
-          core.muted = false;
-          try {
-            const el = getActiveMedia(core);
-            if (el && el !== core.surface) {
-              el.volume = restore;
-              el.muted = false;
-            }
-          } catch {
-            /* ignore */
-          }
-        }
-
-        e.preventDefault();
-        e.stopPropagation();
-        break;
-      }
-
-      // Seek
-      case 'J':
-      case 'j':
-      case 'ArrowLeft':
-        if (core.duration !== Infinity) {
-          core.currentTime = Math.max(0, core.currentTime - step);
-          e.preventDefault();
-          e.stopPropagation();
-        }
-        break;
-
-      case 'L':
-      case 'l':
-      case 'ArrowRight':
-        if (core.duration !== Infinity) {
-          core.currentTime = Math.min(core.duration, core.currentTime + step);
-          e.preventDefault();
-          e.stopPropagation();
-        }
-        break;
-
-      // Rate
-      case '<':
-        core.playbackRate = Math.max(core.playbackRate - 0.25, 0.25);
-
-        e.preventDefault();
-        e.stopPropagation();
-        break;
-      case '>':
-        core.playbackRate = Math.min(core.playbackRate + 0.25, 2);
-        e.preventDefault();
-        e.stopPropagation();
-        break;
-      default:
-        break;
-    }
+    // Own-property lookup only: keys like 'constructor' must not hit Object.prototype.
+    const action = Object.hasOwn(keyActions, key) ? keyActions[key] : undefined;
+    if (action) void action(e, step);
   };
   keyTarget.addEventListener('keydown', onKeydown, EVENT_OPTIONS);
 

@@ -135,7 +135,11 @@ build:bundles    rollup per-package → dist/index.js (ESM) + dist/openplayer*.j
 build:css        postcss src/style.css → dist/openplayer.css
 ```
 
-Turbo caches bundle and CSS outputs. `workspaceAlias()` in `rollup.config.mjs` resolves `@openplayerjs/*` to local source during bundling. `@openplayerjs/core` is external to all consumer package bundles.
+Turbo caches bundle and CSS outputs; root files every bundle reads (`rollup.shared.cjs`, the tsconfigs) are `globalDependencies`, so a change there invalidates the cache. Each package's `rollup.config.cjs` builds from the helpers in `rollup.shared.cjs`. `@openplayerjs/core` is external to all consumer package bundles.
+
+ESM builds (`dist/index.js`) are for npm consumers and keep **every** dependency external (`hls.js` in hls, `@dailymotion/*` in ads), so consumers dedupe and can patch them. UMD builds (`dist/openplayer*.js`) are for CDN use and inline third-party code; the `thirdPartyLicenses()` Rollup plugin then writes `<bundle>.LICENSE.txt` and a preserved `/*!` pointer comment.
+
+Release gates on the output: `pnpm run size` (gzip budgets in `.size-limit.json`), `pnpm run check:packages` (publint + arethetypeswrong on the packed tarballs) and `pnpm run api:check` (public surface vs the committed `etc/api/*.api.md` reports).
 
 UMD bundles register themselves on `window.OpenPlayerPlugins`. `Player.init()` reads that registry before constructing `Core` so plugins are present before `maybeAutoLoad()` fires.
 
@@ -145,6 +149,7 @@ UMD bundles register themselves on `window.OpenPlayerPlugins`. `Player.init()` r
 
 - Jest + ts-jest, jsdom environment
 - 85% branch/function/line/statement threshold (global; youtube excluded)
+- `scripts/` has its own `node --test` suite (`pnpm run test:scripts`)
 - `__tests__/setup/mediaMocks.ts` provides `play()`, `pause()`, `load()`, `canPlayType()` mocks globally
 - Use `makeCore()` factory functions; never module-level state
 - Simulate readiness with `p.events.emit('loadedmetadata')`
