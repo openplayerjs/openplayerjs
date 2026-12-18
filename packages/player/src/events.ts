@@ -96,9 +96,11 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
   };
 
   type KeyAction = (e: KeyboardEvent, step: number) => void | Promise<void>;
-  const togglePlay: KeyAction = async (e) => {
-    await togglePlayback(core);
+  // Cancel before toggling: the browser applies the default action (Space scrolls) and
+  // propagation once dispatch returns, so a preventDefault() after an await is too late.
+  const togglePlay: KeyAction = (e) => {
     consume(e);
+    return togglePlayback(core);
   };
   const seekBack: KeyAction = (e, step) => {
     if (core.duration === Infinity) return;
