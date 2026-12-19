@@ -262,7 +262,7 @@ automatically:
 
 | Hook          | What it does                                                          |
 | ------------- | --------------------------------------------------------------------- |
-| `pre-commit`  | Runs lint-staged (ESLint + Prettier + stylelint on changed files)     |
+| `pre-commit`  | lint-staged on staged files: Prettier, ESLint, and the Jest tests related to them (`--findRelatedTests`); stylelint for CSS |
 | `commit-msg`  | Runs commitlint to validate the commit message format                 |
 
 The commit will be aborted locally if either check fails, so you get feedback before pushing.
