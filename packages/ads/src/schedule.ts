@@ -431,7 +431,11 @@ export class AdScheduler {
         if (uriEls.length) url = (uriEls[0].textContent || '').trim() || undefined;
         if (!url) {
           const dataEls = byTag(adSrc, 'VASTAdData');
-          if (dataEls.length) xml = (dataEls[0].textContent || '').trim() || undefined;
+          if (dataEls.length) {
+            // Inline VAST is either child elements or CDATA; textContent would strip the former's tags.
+            const vastEl = dataEls[0].firstElementChild;
+            xml = vastEl ? new XMLSerializer().serializeToString(vastEl) : dataEls[0].textContent?.trim() || undefined;
+          }
         }
       }
 
