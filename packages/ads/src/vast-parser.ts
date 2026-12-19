@@ -7,7 +7,7 @@ import type {
   VastInput,
   VastParsed,
   XmlNonLinearItem,
-} from './types';
+} from './types.js';
 
 /** A namespace-aware DOM query root. `ParentNode` alone lacks `getElementsByTagName*` in the TS lib. */
 type DOMQuerier = ParentNode & {

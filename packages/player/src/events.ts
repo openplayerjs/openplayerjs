@@ -1,8 +1,8 @@
 import type { Core } from '@openplayerjs/core';
 import { EVENT_OPTIONS } from '@openplayerjs/core';
-import { resolveUIConfig } from './configuration';
-import type { CenterOverlayBindings } from './overlay';
-import { getActiveMedia, togglePlayback } from './playback';
+import { resolveUIConfig } from './configuration.js';
+import type { CenterOverlayBindings } from './overlay.js';
+import { getActiveMedia, togglePlayback } from './playback.js';
 
 type VendorElement = HTMLElement & {
   mozRequestFullScreen?: () => void;

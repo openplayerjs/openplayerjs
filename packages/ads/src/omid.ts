@@ -20,7 +20,7 @@
  *   }
  */
 
-import type { AdVerification } from './types';
+import type { AdVerification } from './types.js';
 
 // ─── Loose typing for the OMID SDK (loaded at runtime) ───────────────────────
 

@@ -1,4 +1,4 @@
-import type { PlayerPlugin } from './plugin';
+import type { PlayerPlugin } from './plugin.js';
 
 export type PlayerConfig = {
   plugins?: PlayerPlugin[];

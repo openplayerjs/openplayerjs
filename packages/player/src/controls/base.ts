@@ -1,6 +1,6 @@
 import type { Core, PlayerEvent } from '@openplayerjs/core';
 import { DisposableStore, getOverlayManager, type OverlayState } from '@openplayerjs/core';
-import type { Control } from '../control';
+import type { Control } from '../control.js';
 
 export type ControlPlacementV = 'top' | 'center' | 'bottom';
 export type ControlPlacementH = 'left' | 'center' | 'right';
