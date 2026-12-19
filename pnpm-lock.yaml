@@ -311,8 +311,8 @@ importers:
   packages/ads:
     dependencies:
       '@dailymotion/vast-client':
-        specifier: 6.4.5
-        version: 6.4.5
+        specifier: 6.5.0
+        version: 6.5.0
       '@dailymotion/vmap':
         specifier: 3.3.3
         version: 3.3.3
@@ -1087,8 +1087,8 @@ packages:
     peerDependencies:
       postcss: ^8.4
 
-  '@dailymotion/vast-client@6.4.5':
-    resolution: {integrity: sha512-mqWYNFf8lg7AxEEV8DwQyUbF90SEG2SMycf4c3PC2IZ7G9C8JRSu3e5XUesE72lrWw+mI+KOUd8GtrHBuHR1Zw==}
+  '@dailymotion/vast-client@6.5.0':
+    resolution: {integrity: sha512-vVt1DOUrbHAnDvxsuiuCSVWgHiESWCkEd6T+ASEhZDlCT3sTNZydjSBbzX+82HIqYiDTwbtIB0RwVdZhikdtdQ==}
     engines: {node: '>=12.22.1'}
 
   '@dailymotion/vmap@3.3.3':
@@ -6266,7 +6266,7 @@ snapshots:
     dependencies:
       postcss: 8.5.33
 
-  '@dailymotion/vast-client@6.4.5':
+  '@dailymotion/vast-client@6.5.0':
     dependencies:
       '@xmldom/xmldom': 0.9.12
 
