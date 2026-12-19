@@ -1,6 +1,6 @@
-import { EventBus } from '../core/events.js';
-import type { Listener, PlayerEvent } from '../core/events.js';
-import type { MediaSurface, MediaSurfaceEvent, MediaSurfaceEventMap } from '../core/surface.js';
+import { EventBus } from '../core/events';
+import type { Listener, PlayerEvent } from '../core/events';
+import type { MediaSurface, MediaSurfaceEvent, MediaSurfaceEventMap } from '../core/surface';
 
 // ─── Adapter state ────────────────────────────────────────────────────────────
 

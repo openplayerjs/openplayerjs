@@ -1,9 +1,9 @@
 import { EVENT_OPTIONS } from '@openplayerjs/core';
-import { getSharedAnnouncer, setA11yLabel } from '../a11y.js';
-import { resolveUIConfig } from '../configuration.js';
-import type { Control } from '../control.js';
-import { getActiveMedia, togglePlayback } from '../playback.js';
-import { BaseControl } from './base.js';
+import { getSharedAnnouncer, setA11yLabel } from '../a11y';
+import { resolveUIConfig } from '../configuration';
+import type { Control } from '../control';
+import { getActiveMedia, togglePlayback } from '../playback';
+import { BaseControl } from './base';
 
 export class PlayControl extends BaseControl {
   id = 'play';

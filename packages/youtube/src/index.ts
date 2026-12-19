@@ -12,5 +12,5 @@
  * It auto-registers itself under window.OpenPlayerPlugins.youtube.
  */
 
-export { YouTubeMediaEngine } from './youtube.js';
-export type { YouTubeEngineConfig } from './youtube.js';
+export { YouTubeMediaEngine } from './youtube';
+export type { YouTubeEngineConfig } from './youtube';

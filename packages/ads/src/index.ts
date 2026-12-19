@@ -35,17 +35,17 @@
  */
 
 // Side-effect import: registers ad event payloads on the shared EventBus type.
-import './events.js';
+import './events';
 
-export { AdsPlugin } from './ads.js';
-export { extendAds, installAds } from './install.js';
-export { OmidSession } from './omid.js';
-export { SIMID_CREATIVE, SIMID_PLAYER, SimidSession } from './simid.js';
-export { CsaiAdStrategy } from './strategies/csai.js';
-export { HybridAdStrategy } from './strategies/hybrid.js';
-export { decodeSplice } from './strategies/scte35.js';
-export type { SpliceCommand } from './strategies/scte35.js';
-export { SsaiAdStrategy } from './strategies/ssai.js';
+export { AdsPlugin } from './ads';
+export { extendAds, installAds } from './install';
+export { OmidSession } from './omid';
+export { SIMID_CREATIVE, SIMID_PLAYER, SimidSession } from './simid';
+export { CsaiAdStrategy } from './strategies/csai';
+export { HybridAdStrategy } from './strategies/hybrid';
+export { decodeSplice } from './strategies/scte35';
+export type { SpliceCommand } from './strategies/scte35';
+export { SsaiAdStrategy } from './strategies/ssai';
 export type {
   AdDeliveryMode,
   AdLifecycleEvent,
@@ -63,4 +63,4 @@ export type {
   ScteOutCue,
   ScteSource,
   SsaiAdConfig,
-} from './types.js';
+} from './types';

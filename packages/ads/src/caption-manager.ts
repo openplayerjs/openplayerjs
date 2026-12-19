@@ -1,5 +1,5 @@
-import type { CaptionResource } from './types.js';
-import { buildCaptionsFromVastMediaFileRaw } from './vast-parser.js';
+import type { CaptionResource } from './types';
+import { buildCaptionsFromVastMediaFileRaw } from './vast-parser';
 
 /** A TextTrack-like row (real DOM TextTrack or a VAST-derived stand-in). */
 type TrackLike = { kind?: unknown; language?: unknown; srclang?: unknown; label?: unknown; mode?: unknown };

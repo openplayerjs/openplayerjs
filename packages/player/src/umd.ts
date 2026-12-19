@@ -1,20 +1,20 @@
 import type { PlayerConfig, PlayerEventPayloadMap, PlayerPlugin } from '@openplayerjs/core';
 import * as CoreExports from '@openplayerjs/core';
-import { setA11yLabel } from './a11y.js';
-import type { Control } from './control.js';
-import { buildControls, normalizeControlsConfig, registerControl } from './control.js';
-import type { ControlPlacement } from './controls/base.js';
-import createCaptionsControl from './controls/captions.js';
-import createCurrentTimeControl from './controls/currentTime.js';
-import createDurationControl from './controls/duration.js';
-import createFullscreenControl from './controls/fullscreen.js';
-import createPlayControl from './controls/play.js';
-import createProgressControl from './controls/progress.js';
-import createSettingsControl from './controls/settings.js';
-import createTimeControl from './controls/time.js';
-import createVolumeControl from './controls/volume.js';
-import { extendControls } from './extend.js';
-import { createUI } from './ui.js';
+import { setA11yLabel } from './a11y';
+import type { Control } from './control';
+import { buildControls, normalizeControlsConfig, registerControl } from './control';
+import type { ControlPlacement } from './controls/base';
+import createCaptionsControl from './controls/captions';
+import createCurrentTimeControl from './controls/currentTime';
+import createDurationControl from './controls/duration';
+import createFullscreenControl from './controls/fullscreen';
+import createPlayControl from './controls/play';
+import createProgressControl from './controls/progress';
+import createSettingsControl from './controls/settings';
+import createTimeControl from './controls/time';
+import createVolumeControl from './controls/volume';
+import { extendControls } from './extend';
+import { createUI } from './ui';
 
 declare global {
   // eslint-disable-next-line @typescript-eslint/consistent-type-definitions

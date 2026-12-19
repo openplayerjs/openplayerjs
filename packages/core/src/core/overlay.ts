@@ -1,4 +1,4 @@
-import { EventBus } from './events.js';
+import { EventBus } from './events';
 
 export type OverlayMode = 'normal' | 'countdown';
 

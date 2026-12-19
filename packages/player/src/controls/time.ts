@@ -1,7 +1,7 @@
-import type { Control } from '../control.js';
-import { BaseControl } from './base.js';
-import { CurrentTimeControl } from './currentTime.js';
-import { DurationControl } from './duration.js';
+import type { Control } from '../control';
+import { BaseControl } from './base';
+import { CurrentTimeControl } from './currentTime';
+import { DurationControl } from './duration';
 
 export class TimeControl extends BaseControl {
   id = 'time';

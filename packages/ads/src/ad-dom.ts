@@ -1,7 +1,7 @@
 import { EVENT_OPTIONS } from '@openplayerjs/core';
-import { NON_LINEAR_DEFAULT_DURATION_S, SEEK_NEAR_END_DELTA_S, SKIP_NEAR_END_THRESHOLD_S } from './constants.js';
-import type { AdsPluginConfig, VastParsed } from './types.js';
-import { computeSkipAtSeconds, extractSkipOffsetFromCreative } from './vast-parser.js';
+import { NON_LINEAR_DEFAULT_DURATION_S, SEEK_NEAR_END_DELTA_S, SKIP_NEAR_END_THRESHOLD_S } from './constants';
+import type { AdsPluginConfig, VastParsed } from './types';
+import { computeSkipAtSeconds, extractSkipOffsetFromCreative } from './vast-parser';
 
 // ─── Standalone export (no class state needed) ────────────────────────────────
 

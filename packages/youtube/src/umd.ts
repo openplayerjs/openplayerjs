@@ -1,4 +1,4 @@
-import { YouTubeMediaEngine } from './youtube.js';
+import { YouTubeMediaEngine } from './youtube';
 
 type UMDGlobal = {
   OpenPlayerPlugins?: Record<string, unknown>;

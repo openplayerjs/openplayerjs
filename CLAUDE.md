@@ -169,9 +169,9 @@ commands), `playwright-report/`, `test-results/`.
   **constants** UPPER_SNAKE_CASE · explicit access modifiers, `readonly` when never reassigned.
 - `type` over `interface` (ESLint-enforced; sole exception R2). `import type` for type-only
   imports (enforced). `unknown` over `any`. `import/no-cycle` is an error.
-- Relative imports in `packages/*/src` carry an explicit `.js` extension (`'./events.js'`,
-  `'./core/index.js'`). The emitted `.d.ts` keep specifiers verbatim, and extensionless ones
-  don't resolve for consumers on `moduleResolution: node16/nodenext`.
+- Source imports stay extensionless. `scripts/add-dts-extensions.cjs` (end of `build:types`)
+  adds `.js` / `/index.js` to the emitted `dist/types`, which consumers on
+  `moduleResolution: node16/nodenext` need. Publish only from `pnpm run build`.
 - Event names: `cmd:*` = player→engine commands; unprefixed HTML5-native names = bridged DOM
   playback events; `ads:*` etc. = package events via augmentation (R1). Never emit or subscribe
   with an untyped string.

@@ -17,7 +17,7 @@
     "prepare": "husky",
     "postinstall": "playwright install chromium",
     "build": "pnpm run clean && pnpm run build:types && turbo run build:bundles build:css --force",
-    "build:types": "tsc -b tsconfig.references.json",
+    "build:types": "tsc -b tsconfig.references.json && node scripts/add-dts-extensions.cjs",
     "build:bundles": "turbo run build:bundles",
     "build:bundles:affected": "turbo run build:bundles --affected",
     "build:css": "turbo run build:css",

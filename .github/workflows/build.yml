@@ -47,7 +47,7 @@ jobs:
           PATHSPECS=(
             '*.ts' '*.css' 'tsconfig*.json' 'rollup.config.mjs' 'postcss.config.cjs'
             'turbo.json' 'eslint.config.cjs' 'package.json' 'packages/*/package.json'
-            'pnpm-lock.yaml' 'pnpm-workspace.yaml'
+            'pnpm-lock.yaml' 'pnpm-workspace.yaml' 'scripts/*.cjs' 'scripts/__tests__/*.cjs'
           )
 
           if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BASE" 2>/dev/null; then
@@ -82,6 +82,10 @@ jobs:
       - name: Lint (affected packages only)
         if: steps.changes.outputs.changed == 'true'
         run: pnpm exec turbo run lint --affected
+
+      - name: Script tests (node --test)
+        if: steps.changes.outputs.changed == 'true'
+        run: pnpm run test:scripts
 
       - name: Type check
         if: steps.changes.outputs.changed == 'true'

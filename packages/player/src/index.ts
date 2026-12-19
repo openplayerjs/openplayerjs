@@ -10,12 +10,12 @@
  */
 
 // ─── Main UI factory ─────────────────────────────────────────────────────────
-export { createUI } from './ui.js';
-export type { PlayerUIContext } from './ui.js';
+export { createUI } from './ui';
+export type { PlayerUIContext } from './ui';
 
 // ─── Configuration ───────────────────────────────────────────────────────────
-export { defaultLabels, defaultUIConfiguration, resolveUIConfig } from './configuration.js';
-export type { PlayerUIConfig, ResolvedUIConfig } from './configuration.js';
+export { defaultLabels, defaultUIConfiguration, resolveUIConfig } from './configuration';
+export type { PlayerUIConfig, ResolvedUIConfig } from './configuration';
 
 // ─── Control system ──────────────────────────────────────────────────────────
 export {
@@ -24,36 +24,36 @@ export {
   normalizeControlsConfig,
   registerControl,
   DEFAULT_CONTROLS,
-} from './control.js';
-export type { Control, ControlPlacement, HorizontalSlot, VerticalSlot } from './control.js';
+} from './control';
+export type { Control, ControlPlacement, HorizontalSlot, VerticalSlot } from './control';
 
 // ─── Instance-level extensions (adds player.controls) ────────────────────────
-export { extendControls } from './extend.js';
+export { extendControls } from './extend';
 
 // ─── Built-in control factories ──────────────────────────────────────────────
-export { BaseControl } from './controls/base.js';
-export { default as createCaptionsControl } from './controls/captions.js';
-export { default as createCurrentTimeControl } from './controls/currentTime.js';
-export { default as createDurationControl } from './controls/duration.js';
-export { default as createFullscreenControl } from './controls/fullscreen.js';
-export { default as createPlayControl } from './controls/play.js';
-export { default as createProgressControl } from './controls/progress.js';
-export { default as createSettingsControl } from './controls/settings.js';
-export { default as createTimeControl } from './controls/time.js';
-export { default as createVolumeControl } from './controls/volume.js';
+export { BaseControl } from './controls/base';
+export { default as createCaptionsControl } from './controls/captions';
+export { default as createCurrentTimeControl } from './controls/currentTime';
+export { default as createDurationControl } from './controls/duration';
+export { default as createFullscreenControl } from './controls/fullscreen';
+export { default as createPlayControl } from './controls/play';
+export { default as createProgressControl } from './controls/progress';
+export { default as createSettingsControl } from './controls/settings';
+export { default as createTimeControl } from './controls/time';
+export { default as createVolumeControl } from './controls/volume';
 
 // Auto-register built-in controls so buildControls() works in ESM without
 // manual registerControl() calls (UMD does this lazily in Player.init).
-import createCaptionsControlImpl from './controls/captions.js';
-import createCurrentTimeControlImpl from './controls/currentTime.js';
-import createDurationControlImpl from './controls/duration.js';
-import createFullscreenControlImpl from './controls/fullscreen.js';
-import createPlayControlImpl from './controls/play.js';
-import createProgressControlImpl from './controls/progress.js';
-import createSettingsControlImpl from './controls/settings.js';
-import createTimeControlImpl from './controls/time.js';
-import createVolumeControlImpl from './controls/volume.js';
-import { registerControl } from './control.js';
+import createCaptionsControlImpl from './controls/captions';
+import createCurrentTimeControlImpl from './controls/currentTime';
+import createDurationControlImpl from './controls/duration';
+import createFullscreenControlImpl from './controls/fullscreen';
+import createPlayControlImpl from './controls/play';
+import createProgressControlImpl from './controls/progress';
+import createSettingsControlImpl from './controls/settings';
+import createTimeControlImpl from './controls/time';
+import createVolumeControlImpl from './controls/volume';
+import { registerControl } from './control';
 
 registerControl('captions', createCaptionsControlImpl);
 registerControl('currentTime', createCurrentTimeControlImpl);
@@ -66,4 +66,4 @@ registerControl('time', createTimeControlImpl);
 registerControl('volume', createVolumeControlImpl);
 
 // ─── Built-in Accessibility utilities ────────────────────────────────────────
-export { setA11yLabel } from './a11y.js';
+export { setA11yLabel } from './a11y';

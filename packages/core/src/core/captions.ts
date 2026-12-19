@@ -1,4 +1,4 @@
-import type { Core } from './index.js';
+import type { Core } from './index';
 
 export type CaptionTrack = {
   id: string;

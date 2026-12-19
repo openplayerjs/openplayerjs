@@ -1,4 +1,4 @@
-import { HlsMediaEngine } from './hls.js';
+import { HlsMediaEngine } from './hls';
 
 type UMDGlobal = {
   OpenPlayerPlugins?: Record<string, unknown>;

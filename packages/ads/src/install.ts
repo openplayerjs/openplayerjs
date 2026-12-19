@@ -1,4 +1,4 @@
-import type { AdsPlugin } from './ads.js';
+import type { AdsPlugin } from './ads';
 
 type PlayerCtorLike = { prototype?: object };
 

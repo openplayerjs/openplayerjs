@@ -1,8 +1,8 @@
 import { EVENT_OPTIONS, formatTime, isMobile, offset } from '@openplayerjs/core';
-import { getSharedAnnouncer, setA11yLabel } from '../a11y.js';
-import { resolveUIConfig } from '../configuration.js';
-import type { Control } from '../control.js';
-import { BaseControl } from './base.js';
+import { getSharedAnnouncer, setA11yLabel } from '../a11y';
+import { resolveUIConfig } from '../configuration';
+import type { Control } from '../control';
+import { BaseControl } from './base';
 
 export class ProgressControl extends BaseControl {
   id = 'progress';

@@ -2,12 +2,12 @@ import { VASTClient, VASTTracker } from '@dailymotion/vast-client';
 import type { PluginContext } from '@openplayerjs/core';
 import { getOverlayManager } from '@openplayerjs/core';
 
-import { AdDomManager } from '../ad-dom.js';
-import { CaptionManager } from '../caption-manager.js';
-import { NON_LINEAR_POLL_INTERVAL_MS } from '../constants.js';
-import { OmidSession } from '../omid.js';
-import { AdScheduler, getBreakIdFn } from '../schedule.js';
-import { SimidSession } from '../simid.js';
+import { AdDomManager } from '../ad-dom';
+import { CaptionManager } from '../caption-manager';
+import { NON_LINEAR_POLL_INTERVAL_MS } from '../constants';
+import { OmidSession } from '../omid';
+import { AdScheduler, getBreakIdFn } from '../schedule';
+import { SimidSession } from '../simid';
 import type {
   AdDeliveryMode,
   AdSessionStrategy,
@@ -20,8 +20,8 @@ import type {
   ScteSource,
   VastInput,
   VastParsed,
-} from '../types.js';
-import { PluginBus } from '../types.js';
+} from '../types';
+import { PluginBus } from '../types';
 import {
   collectNonLinearCreatives,
   collectNonLinearFromXml,
@@ -32,7 +32,7 @@ import {
   extractSimidUrl,
   getVastXmlText,
   toXmlDocument,
-} from '../vast-parser.js';
+} from '../vast-parser';
 
 // ─── Normalized internal config ───────────────────────────────────────────────
 

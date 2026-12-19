@@ -1,5 +1,5 @@
-import type { MediaEngineContext, MediaSource } from '../core/media.js';
-import { BaseMediaEngine } from './base.js';
+import type { MediaEngineContext, MediaSource } from '../core/media';
+import { BaseMediaEngine } from './base';
 
 export class DefaultMediaEngine extends BaseMediaEngine {
   name = 'default-engine';

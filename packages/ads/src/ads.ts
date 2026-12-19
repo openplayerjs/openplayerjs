@@ -1,15 +1,15 @@
 import type { PlayerPlugin, PluginContext } from '@openplayerjs/core';
-import { AdDomManager, setSafeHTMLFn } from './ad-dom.js';
+import { AdDomManager, setSafeHTMLFn } from './ad-dom';
 import {
   extractVastTagUriFn,
   getBreakIdFn,
   getVastInputFromBreakFn,
   normalizeVmapAdSourceFn,
   parseVmapTimeOffsetFn,
-} from './schedule.js';
-import { CsaiAdStrategy } from './strategies/csai.js';
-import { HybridAdStrategy } from './strategies/hybrid.js';
-import { SsaiAdStrategy } from './strategies/ssai.js';
+} from './schedule';
+import { CsaiAdStrategy } from './strategies/csai';
+import { HybridAdStrategy } from './strategies/hybrid';
+import { SsaiAdStrategy } from './strategies/ssai';
 import type {
   AdSessionStrategy,
   AdsBreakConfig,
@@ -21,7 +21,7 @@ import type {
   ScteSource,
   VastInput,
   VastParsed,
-} from './types.js';
+} from './types';
 import {
   collectNonLinearCreatives,
   collectNonLinearFromXml,
@@ -29,7 +29,7 @@ import {
   computeSkipAtSeconds,
   getVastXmlText,
   toXmlDocument,
-} from './vast-parser.js';
+} from './vast-parser';
 
 export type { AdsBreakConfig, AdsEvent, AdsPluginConfig, AdsSource, AdsSourceType };
 
@@ -365,4 +365,4 @@ export class AdsPlugin implements PlayerPlugin {
 }
 
 // Re-export helpers for backwards-compatibility (they now live in install.ts).
-export { extendAds, installAds } from './install.js';
+export { extendAds, installAds } from './install';

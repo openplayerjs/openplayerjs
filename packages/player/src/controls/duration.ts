@@ -1,7 +1,7 @@
 import { formatTime, generateISODateTime } from '@openplayerjs/core';
-import { resolveUIConfig } from '../configuration.js';
-import type { Control } from '../control.js';
-import { BaseControl } from './base.js';
+import { resolveUIConfig } from '../configuration';
+import type { Control } from '../control';
+import { BaseControl } from './base';
 
 export class DurationControl extends BaseControl {
   id = 'duration';

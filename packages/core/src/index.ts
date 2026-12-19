@@ -6,57 +6,57 @@
  */
 
 // ─── Core ──────────────────────────────────────────────────────────────────
-export { Core } from './core/index.js';
+export { Core } from './core';
 
 // ─── Plugin system ───────────────────────────────────────────────────────────
-export { PluginRegistry } from './core/plugin.js';
-export type { PlayerPlugin, PluginContext } from './core/plugin.js';
+export { PluginRegistry } from './core/plugin';
+export type { PlayerPlugin, PluginContext } from './core/plugin';
 
 // ─── Media engine interfaces (custom engine authors) ─────────────────────────
-export type { MediaEngineContext, MediaEnginePlugin, MediaSource } from './core/media.js';
+export type { MediaEngineContext, MediaEnginePlugin, MediaSource } from './core/media';
 
 // ─── Built-in engines ────────────────────────────────────────────────────────
-export { BaseMediaEngine } from './engines/base.js';
-export type { IEngine } from './engines/base.js';
-export { DefaultMediaEngine } from './engines/html5.js';
+export { BaseMediaEngine } from './engines/base';
+export type { IEngine } from './engines/base';
+export { DefaultMediaEngine } from './engines/html5';
 
 // ─── Event system ────────────────────────────────────────────────────────────
-export { EventBus } from './core/events.js';
-export type { Listener, PlayerEvent, PlayerEventPayloadMap } from './core/events.js';
+export { EventBus } from './core/events';
+export type { Listener, PlayerEvent, PlayerEventPayloadMap } from './core/events';
 
 // ─── Overlay management (needed by ad-type plugins) ──────────────────────────
-export { getOverlayManager } from './core/overlay.js';
-export type { OverlayEvent, OverlayManager, OverlayMode, OverlayState } from './core/overlay.js';
+export { getOverlayManager } from './core/overlay';
+export type { OverlayEvent, OverlayManager, OverlayMode, OverlayState } from './core/overlay';
 
 // ─── Configuration ───────────────────────────────────────────────────────────
-export type { PlayerConfig } from './core/configuration.js';
+export type { PlayerConfig } from './core/configuration';
 
 // ─── Constants (plugin / engine authors rely on EVENT_OPTIONS) ───────────────
-export { DVR_THRESHOLD, EVENT_OPTIONS } from './core/constants.js';
+export { DVR_THRESHOLD, EVENT_OPTIONS } from './core/constants';
 
 // ─── Utilities ───────────────────────────────────────────────────────────────
-export { formatTime, generateISODateTime, isAudio, isMobile, offset } from './core/utils.js';
+export { formatTime, generateISODateTime, isAudio, isMobile, offset } from './core/utils';
 
 // ─── Disposable store (used by UI controls) ───────────────────────────────────
-export { DisposableStore } from './core/dispose.js';
-export type { Disposer } from './core/dispose.js';
+export { DisposableStore } from './core/dispose';
+export type { Disposer } from './core/dispose';
 
 // ─── Internals exposed for testing and advanced use ───────────────────────────
-export { Lease } from './core/lease.js';
-export { StateManager } from './core/state.js';
+export { Lease } from './core/lease';
+export { StateManager } from './core/state';
 
-export { HtmlMediaSurface } from './core/surface.js';
-export type { MediaSurface, MediaSurfaceEvent, MediaSurfaceEventMap } from './core/surface.js';
+export { HtmlMediaSurface } from './core/surface';
+export type { MediaSurface, MediaSurfaceEvent, MediaSurfaceEventMap } from './core/surface';
 
 // ─── Iframe engine primitives (custom iframe-based engine authors) ────────────
-export { IframeMediaSurface } from './engines/iframe.js';
+export { IframeMediaSurface } from './engines/iframe';
 export type {
   IframeMediaAdapter,
   IframeMediaAdapterEvents,
   IframePlaybackState,
   IframeSurfaceOptions,
-} from './engines/iframe.js';
+} from './engines/iframe';
 
 // ─── Caption track provider (iframe engine caption support) ───────────────────
-export type { CaptionTrack, CaptionTrackProvider } from './core/captions.js';
-export { getCaptionTrackProvider, setCaptionTrackProvider } from './core/captions.js';
+export type { CaptionTrack, CaptionTrackProvider } from './core/captions';
+export { getCaptionTrackProvider, setCaptionTrackProvider } from './core/captions';

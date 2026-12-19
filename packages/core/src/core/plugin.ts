@@ -1,8 +1,8 @@
-import type { DisposableStore, Disposer } from './dispose.js';
-import type { EventBus, PlayerEvent } from './events.js';
-import type { Core } from './index.js';
-import type { Lease } from './lease.js';
-import type { PlaybackState, StateManager } from './state.js';
+import type { DisposableStore, Disposer } from './dispose';
+import type { EventBus, PlayerEvent } from './events';
+import type { Core } from './index';
+import type { Lease } from './lease';
+import type { PlaybackState, StateManager } from './state';
 
 export type PluginContext = {
   events: EventBus;

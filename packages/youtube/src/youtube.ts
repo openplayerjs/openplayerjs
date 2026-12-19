@@ -5,7 +5,7 @@ import {
   IframeMediaSurface,
   setCaptionTrackProvider,
 } from '@openplayerjs/core';
-import { YouTubeIframeAdapter } from './youtubeAdapter.js';
+import { YouTubeIframeAdapter } from './youtubeAdapter';
 
 export type YouTubeEngineConfig = {
   /**

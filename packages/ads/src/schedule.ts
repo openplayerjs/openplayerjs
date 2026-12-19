@@ -1,6 +1,6 @@
 import VMAP from '@dailymotion/vmap';
 import type { PluginContext } from '@openplayerjs/core';
-import type { AdsBreakConfig, AdsPluginConfig, AdsSource, AdsSourceType, VastInput, VastParsed } from './types.js';
+import type { AdsBreakConfig, AdsPluginConfig, AdsSource, AdsSourceType, VastInput, VastParsed } from './types';
 
 // ─── Standalone utility exports (no class state needed) ───────────────────────
 
