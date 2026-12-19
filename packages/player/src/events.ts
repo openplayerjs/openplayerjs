@@ -77,9 +77,11 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
       case 'Enter':
       case ' ':
       case 'Spacebar': {
-        await togglePlayback(core);
+        // Cancel before toggling: the browser applies the default action (Space scrolls) and
+        // propagation once dispatch returns, so a preventDefault() after an await is too late.
         e.preventDefault();
         e.stopPropagation();
+        await togglePlayback(core);
         break;
       }
       // End key ends video
