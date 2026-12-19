@@ -91,7 +91,7 @@
   },
   "engines": {
     "pnpm": "12.4.1",
-    "node": "26.7.0"
+    "node": "^26.3.0"
   },
   "packageManager": "pnpm@12.4.1"
 }
