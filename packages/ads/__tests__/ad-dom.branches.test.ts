@@ -488,6 +488,17 @@ describe('AdDomManager.nonLinearSuggestedDurationSeconds', () => {
     const { dom } = makeDom();
     expect(dom.nonLinearSuggestedDurationSeconds({ attributes: { minSuggestedDuration: '25' } })).toBe(25);
   });
+
+  it('timecode edge cases: fractional seconds, padding, zero and non-timecode colon strings', () => {
+    const { dom } = makeDom();
+    expect(dom.nonLinearSuggestedDurationSeconds({ minSuggestedDuration: '00:00:07.5' })).toBe(7.5);
+    expect(dom.nonLinearSuggestedDurationSeconds({ minSuggestedDuration: '  01:02:03  ' })).toBe(3723);
+    // A zero timecode is not a usable duration: falls back to the default.
+    expect(dom.nonLinearSuggestedDurationSeconds({ minSuggestedDuration: '00:00:00' })).toBe(10);
+    // Two-part or signed values are not HH:MM:SS and are not numeric either.
+    expect(dom.nonLinearSuggestedDurationSeconds({ minSuggestedDuration: '01:30' })).toBe(10);
+    expect(dom.nonLinearSuggestedDurationSeconds({ minSuggestedDuration: '-00:00:05' })).toBe(10);
+  });
 });
 
 // ─── AdDomManager.renderNonLinear ─────────────────────────────────────────────

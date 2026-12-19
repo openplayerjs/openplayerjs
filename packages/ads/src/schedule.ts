@@ -1,6 +1,7 @@
 import VMAP from '@dailymotion/vmap';
 import type { PluginContext } from '@openplayerjs/core';
 import type { AdsBreakConfig, AdsPluginConfig, AdsSource, AdsSourceType, VastInput, VastParsed } from './types';
+import { parseTimecodeToSeconds } from './vast-parser';
 
 // ─── Standalone utility exports (no class state needed) ───────────────────────
 
@@ -37,13 +38,8 @@ export function parseVmapTimeOffsetFn(timeOffset: unknown): {
     if (Number.isFinite(p) && p >= 0 && p <= 100) return { at: 0, pendingPercent: p / 100 };
   }
 
-  const m = /^(\d+):(\d+):(\d+(?:\.\d+)?)$/.exec(s);
-  if (m) {
-    const hh = Number(m[1]);
-    const mm = Number(m[2]);
-    const ss = Number(m[3]);
-    if ([hh, mm, ss].every((x) => Number.isFinite(x))) return { at: hh * 3600 + mm * 60 + ss };
-  }
+  const timecode = parseTimecodeToSeconds(s);
+  if (timecode !== null) return { at: timecode };
 
   const n = Number(s);
   if (Number.isFinite(n) && n >= 0) return { at: n };
