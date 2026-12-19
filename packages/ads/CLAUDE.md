@@ -31,6 +31,9 @@ Must call `clearSession()` AND reset: `active=false`, `contentMedia=undefined`, 
 ### playedBreaks deduplication
 `playedBreaks.add(id)` is called after `startBreak()` regardless of success. This prevents infinite retry on VAST error.
 
+### VMAP inline VAST
+`<VASTAdData>` holds the VAST document either as child elements or as CDATA. `@dailymotion/vmap` only returns the element form, and `parseVmapFallback` runs whenever it yields fewer breaks than the XML holds, so the fallback must handle both: serialize the element child, else take the text. Locked by `ads.vmapInlineVast.test.ts`.
+
 ### waterfall mode
 `adSourcesMode = 'waterfall'` — `startBreak()` iterates `break.sources[]`, stops on first success. Intermediate failures use `suppressResumeOnError: true` so content doesn't resume between attempts.
 

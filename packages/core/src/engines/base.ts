@@ -1,7 +1,7 @@
-import type { EventBus, Listener } from '../core/events';
-import type { MediaEngineContext, MediaSource } from '../core/media';
-import type { MediaSurface } from '../core/surface';
-import { bridgeSurfaceEvents } from '../core/surface';
+import type { EventBus, Listener } from '../core/events.js';
+import type { MediaEngineContext, MediaSource } from '../core/media.js';
+import type { MediaSurface } from '../core/surface.js';
+import { bridgeSurfaceEvents } from '../core/surface.js';
 
 export type IEngine<T = unknown> = {
   getAdapter?(): T | undefined;

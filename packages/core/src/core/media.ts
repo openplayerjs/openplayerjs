@@ -1,7 +1,7 @@
-import type { PlayerConfig } from './configuration';
-import type { EventBus } from './events';
-import type { Core } from './index';
-import type { HtmlMediaSurface, MediaSurface } from './surface';
+import type { PlayerConfig } from './configuration.js';
+import type { EventBus } from './events.js';
+import type { Core } from './index.js';
+import type { HtmlMediaSurface, MediaSurface } from './surface.js';
 
 export type MediaSource = {
   src: string;

@@ -1,5 +1,5 @@
-import { EVENT_OPTIONS } from './constants';
-import type { EventBus } from './events';
+import { EVENT_OPTIONS } from './constants.js';
+import type { EventBus } from './events.js';
 
 export type MediaSurfaceEventMap = {
   loadstart: void;

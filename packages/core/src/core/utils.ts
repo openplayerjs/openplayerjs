@@ -1,4 +1,4 @@
-import type { MediaEnginePlugin, MediaSource } from './media';
+import type { MediaEnginePlugin, MediaSource } from './media.js';
 
 export function formatTime(seconds: number, frameRate?: number): string {
   const f = Math.floor((seconds % 1) * (frameRate || 0));

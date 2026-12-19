@@ -7,6 +7,8 @@ module.exports = {
   },
   setupFilesAfterEnv: ['<rootDir>/__tests__/setup/mediaMocks.ts'],
   moduleNameMapper: {
+    // Source uses explicit .js extensions (so emitted .d.ts resolve for consumers); map them back to .ts.
+    '^(\\.{1,2}/.*)\\.js$': '$1',
     '^@openplayerjs/core$':  '<rootDir>/packages/core/src/index.ts',
     '^@openplayerjs/player$': '<rootDir>/packages/player/src/index.ts',
     '^@openplayerjs/hls$':   '<rootDir>/packages/hls/src/index.ts',

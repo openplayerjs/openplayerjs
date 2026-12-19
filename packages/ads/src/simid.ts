@@ -24,14 +24,14 @@
  * Spec: https://iabtechlab.com/standards/simid/
  */
 
-import { SIMID_DEFAULT_HEIGHT_PX, SIMID_DEFAULT_WIDTH_PX } from './constants';
-import { SIMID_CREATIVE, SIMID_MEDIA, SIMID_PLAYER } from './simid-protocol';
-import type { SimidMessage } from './simid-protocol';
-import { SimidRpcChannel } from './simid-rpc';
+import { SIMID_DEFAULT_HEIGHT_PX, SIMID_DEFAULT_WIDTH_PX } from './constants.js';
+import { SIMID_CREATIVE, SIMID_MEDIA, SIMID_PLAYER } from './simid-protocol.js';
+import type { SimidMessage } from './simid-protocol.js';
+import { SimidRpcChannel } from './simid-rpc.js';
 
 // Re-export the protocol constants so consumers importing from '@openplayerjs/ads'
 // (via index.ts) keep working after the transport split.
-export { SIMID_CREATIVE, SIMID_MEDIA, SIMID_PLAYER } from './simid-protocol';
+export { SIMID_CREATIVE, SIMID_MEDIA, SIMID_PLAYER } from './simid-protocol.js';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 

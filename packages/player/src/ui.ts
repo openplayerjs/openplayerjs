@@ -1,9 +1,9 @@
 import type { Core } from '@openplayerjs/core';
 import { EVENT_OPTIONS, getOverlayManager, isAudio, isMobile } from '@openplayerjs/core';
-import { resolveUIConfig } from './configuration';
-import { createControlGrid, type AddControlPayload, type AddElementPayload, type Control } from './control';
-import { bindCenterOverlay } from './events';
-import { createCenterOverlayDom } from './overlay';
+import { resolveUIConfig } from './configuration.js';
+import { createControlGrid, type AddControlPayload, type AddElementPayload, type Control } from './control.js';
+import { bindCenterOverlay } from './events.js';
+import { createCenterOverlayDom } from './overlay.js';
 
 let srId = 0;
 

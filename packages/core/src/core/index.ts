@@ -1,15 +1,15 @@
-import { DefaultMediaEngine } from '../engines/html5';
-import { defaultConfiguration, type PlayerConfig } from './configuration';
-import { DisposableStore } from './dispose';
-import type { PlayerEvent, PlayerEventPayloadMap } from './events';
-import { EventBus } from './events';
-import { Lease } from './lease';
-import type { MediaEngineContext, MediaEnginePlugin, MediaSource } from './media';
-import type { PlayerPlugin } from './plugin';
-import { PluginRegistry } from './plugin';
-import { StateManager, type PlaybackState } from './state';
-import { HtmlMediaSurface, type MediaSurface } from './surface';
-import { predictMimeType, readMediaSources as readSources, resolveMediaEngine as resolveEngine } from './utils';
+import { DefaultMediaEngine } from '../engines/html5.js';
+import { defaultConfiguration, type PlayerConfig } from './configuration.js';
+import { DisposableStore } from './dispose.js';
+import type { PlayerEvent, PlayerEventPayloadMap } from './events.js';
+import { EventBus } from './events.js';
+import { Lease } from './lease.js';
+import type { MediaEngineContext, MediaEnginePlugin, MediaSource } from './media.js';
+import type { PlayerPlugin } from './plugin.js';
+import { PluginRegistry } from './plugin.js';
+import { StateManager, type PlaybackState } from './state.js';
+import { HtmlMediaSurface, type MediaSurface } from './surface.js';
+import { predictMimeType, readMediaSources as readSources, resolveMediaEngine as resolveEngine } from './utils.js';
 
 const clamp01 = (n: number) => Math.min(1, Math.max(0, n));
 

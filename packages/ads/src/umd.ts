@@ -1,4 +1,4 @@
-import { AdsPlugin, extendAds, installAds } from './ads';
+import { AdsPlugin, extendAds, installAds } from './ads.js';
 
 type UMDGlobal = {
   OpenPlayerPlugins?: Record<string, unknown>;

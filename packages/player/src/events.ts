@@ -1,8 +1,8 @@
 import type { Core } from '@openplayerjs/core';
 import { EVENT_OPTIONS } from '@openplayerjs/core';
-import { resolveUIConfig } from './configuration';
-import type { CenterOverlayBindings } from './overlay';
-import { getActiveMedia, togglePlayback } from './playback';
+import { resolveUIConfig } from './configuration.js';
+import type { CenterOverlayBindings } from './overlay.js';
+import { getActiveMedia, togglePlayback } from './playback.js';
 
 type VendorElement = HTMLElement & {
   mozRequestFullScreen?: () => void;
@@ -77,9 +77,11 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
       case 'Enter':
       case ' ':
       case 'Spacebar': {
-        await togglePlayback(core);
+        // Cancel before toggling: the browser applies the default action (Space scrolls) and
+        // propagation once dispatch returns, so a preventDefault() after an await is too late.
         e.preventDefault();
         e.stopPropagation();
+        await togglePlayback(core);
         break;
       }
       // End key ends video
