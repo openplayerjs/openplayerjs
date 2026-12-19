@@ -9,7 +9,7 @@ We appreciate the time you are spending to contribute to this project!
 ### Environment requirements
 
 - **pnpm 10+** — this repo uses `pnpm workspaces`; npm and yarn are not supported
-- **Node ≥ 24** — enforced in CI; use a version manager (e.g. `nvm`, `fnm`) to match
+- **Node 26** — `.nvmrc` holds the exact version CI uses (`nvm use` / `fnm use` pick it up)
 
 Install dependencies from the repo root:
 
