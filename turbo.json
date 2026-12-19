@@ -1,5 +1,13 @@
 {
   "$schema": "https://turbo.build/schema.json",
+  "globalDependencies": [
+    "rollup.shared.cjs",
+    "tsconfig.base.json",
+    "tsconfig.rollup.json",
+    "tsconfig.build.json",
+    "postcss.config.cjs",
+    ".browserslistrc"
+  ],
   "tasks": {
     "build:bundles": {
       "dependsOn": [
