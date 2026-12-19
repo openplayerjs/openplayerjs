@@ -31,6 +31,9 @@ Must call `clearSession()` AND reset: `active=false`, `contentMedia=undefined`, 
 ### playedBreaks deduplication
 `playedBreaks.add(id)` is called after `startBreak()` regardless of success. This prevents infinite retry on VAST error.
 
+### `playBreakFromVast` microtask timing
+Waterfall mode walks sources on microtask timing, and tests flush a fixed number of microtasks. The method is split into helpers, but every `await` sits where the original inline code had it: the non-linear fallbacks are **synchronous** helpers that return the playback promise (or `null`) for the caller to await, `startPodItem` likewise returns the ad-end promise for the loop to await, and `RawVastDoc.load()` awaits the fetch directly. Don't turn those helpers `async` or add awaits around them: each extra hop delays every later event by a microtask.
+
 ### VMAP inline VAST
 `<VASTAdData>` holds the VAST document either as child elements or as CDATA. `@dailymotion/vmap` only returns the element form, and `parseVmapFallback` runs whenever it yields fewer breaks than the XML holds, so the fallback must handle both: serialize the element child, else take the text. Locked by `ads.vmapInlineVast.test.ts`.
 
