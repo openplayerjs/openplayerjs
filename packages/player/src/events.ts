@@ -258,6 +258,10 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
     bindings?.showLoader(false);
     bindings?.showButton(true);
   });
+  const offError = core.events.on('error', () => {
+    // Core handles `error` first: it only reaches this state when there's no source left to try.
+    if (core.state.current === 'error') bindings?.showLoader(false);
+  });
 
   return () => {
     keyTarget.removeEventListener('click', onPointer);
@@ -278,5 +282,6 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
     offPause();
     offPlaying();
     offEnded();
+    offError();
   };
 }

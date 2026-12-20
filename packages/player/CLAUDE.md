@@ -17,6 +17,7 @@ UI layer: DOM structure, controls, CSS, keyboard/pointer bindings, accessibility
 - `ui:menu:open` / `ui:menu:close` events pause/resume the controls auto-hide timer. Always emit both as a pair (settings panel does this).
 - **Keyboard `'f'` key** requests fullscreen on `keyTarget` (the player wrapper), not `e.target`. `e.target` may be any focused child element.
 - **Keyboard handlers cancel the event synchronously.** Call `preventDefault()`/`stopPropagation()` before any `await`: the browser applies the default action (Space scrolls the page) and bubbles the event once dispatch returns. Locked by `player.events.keyboard.preventDefault.test.ts`.
+- The center loader hides on `error` only when `core.state.current === 'error'` (no source left to try); source fallback keeps it up.
 - `onControlsFocusOut` and `onWrapperFocusOut` use `queueMicrotask` (not `setTimeout(fn, 0)`) to check focus after it has settled.
 - The `scheduleHide` function is a no-op when `alwaysVisible` is true or a menu is open.
 - `getActiveMedia(core)` returns the ad video element when a linear overlay is active, falling back to `core.surface`.
