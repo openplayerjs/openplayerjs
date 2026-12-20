@@ -170,6 +170,11 @@ function normalizeSources(cfg: AdsPluginConfig): AdsSource[] {
 
 // ─── CsaiAdStrategy ───────────────────────────────────────────────────────────
 
+/** VAST companions come as their own creative, beside the linear or non-linear one. */
+function companionCreativeOf(ad: VastParsed): VastParsed | undefined {
+  return (ad?.creatives as VastParsed[] | undefined)?.find((c: VastParsed) => c?.type === 'companion');
+}
+
 /**
  * Client-side ad insertion strategy.
  *
@@ -863,7 +868,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
     this.dom.setupSkipUIForPodItem(item, this.log.bind(this));
     this.log('skip ui', { raw: this.dom.skipOffsetRaw, at: this.dom.skipAtSeconds });
-    this.dom.mountCompanions(item.creative);
+    this.dom.mountCompanions(companionCreativeOf(item.ad) ?? item.creative);
     this.dom.mountNonLinear(item.creative);
 
     this.startOmidSession(item, rawDoc);
@@ -1007,10 +1012,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       }
       this._lastCreative = item.creative;
 
-      const companionCreative =
-        (item.ad?.creatives as VastParsed[] | undefined)?.find((c: VastParsed) => c?.type === 'companion') ??
-        item.creative;
-      this.dom.mountCompanions(companionCreative);
+      this.dom.mountCompanions(companionCreativeOf(item.ad) ?? item.creative);
       this.dom.ensureNonLinearDom();
       const el = this.dom.renderNonLinear(item.nonLinear);
       if (el) this.dom.nonLinearWrap!.appendChild(el);
