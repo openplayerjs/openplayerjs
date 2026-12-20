@@ -20,10 +20,12 @@ npm install @openplayerjs/hls @openplayerjs/core hls.js
 
 `HlsMediaEngine` implements the `IEngine` interface. When `player.load()` is called, the player asks each registered engine whether it `canPlay` the current source.
 
-- **Chrome / Firefox** (and any browser without native HLS): `HlsMediaEngine` handles `.m3u8` sources using hls.js.
-- **Safari / iOS**: HLS is natively supported, so `DefaultMediaEngine` (priority `0`) handles it and hls.js is never loaded.
+`HlsMediaEngine` can play a source when hls.js supports the browser (`Hls.isSupported()`) and the source is HLS (an HLS MIME type or a `.m3u8` path).
 
-`HlsMediaEngine` has a priority of `50`, which is higher than `DefaultMediaEngine` (`0`), so it wins on browsers that already have native support for HLS sources.
+- **Chrome / Firefox / Edge, and Safari with Media Source Extensions** (including `ManagedMediaSource` on iPhone): `HlsMediaEngine` plays it with hls.js.
+- **Browsers where hls.js is not supported**: `DefaultMediaEngine` (priority `0`) hands the stream to the browser's native HLS.
+
+`HlsMediaEngine` has a priority of `50`, higher than `DefaultMediaEngine` (`0`), so wherever it can play a source it is chosen over native playback.
 
 ---
 
@@ -101,7 +103,7 @@ Returns the underlying hls.js instance when hls.js is active. Use this to access
 ```ts
 import { HlsMediaEngine } from '@openplayerjs/hls';
 
-const engine = player.getPlugin<HlsMediaEngine>('hls');
+const engine = player.getPlugin<HlsMediaEngine>('hls-engine');
 const hls = engine?.getAdapter();
 
 hls?.on(Hls.Events.ERROR, (_event, data) => {
@@ -193,7 +195,7 @@ The core `levels` / `level` API was removed in v3. To build your own quality pic
 ```ts
 import { HlsMediaEngine } from '@openplayerjs/hls';
 
-const engine = player.getPlugin<HlsMediaEngine>('hls');
+const engine = player.getPlugin<HlsMediaEngine>('hls-engine');
 const hls = engine?.getAdapter();
 
 if (hls) {

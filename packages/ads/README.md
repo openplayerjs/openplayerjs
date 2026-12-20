@@ -26,7 +26,13 @@ This package provides ad insertion for OpenPlayerJS. It supports three delivery 
 npm install @openplayerjs/ads @openplayerjs/core
 ```
 
-`@dailymotion/vast-client` and `@dailymotion/vmap` are bundled automatically — no separate install needed.
+`@dailymotion/vast-client` and `@dailymotion/vmap` are regular dependencies of this package, so your package manager installs them with it. The CDN (UMD) bundle includes them.
+
+### Do I need `@openplayerjs/hls`?
+
+No. This package does not depend on it. VAST and VMAP ads (CSAI) work with any content the browser plays, such as MP4.
+Add `@openplayerjs/hls` only when the content itself is HLS (see its README), or when you use SSAI or hybrid delivery:
+both read SCTE-35 cues, which come from an HLS stream.
 
 ---
 
@@ -44,6 +50,7 @@ npm install @openplayerjs/ads @openplayerjs/core
 - **Hybrid** — CSAI triggered by SCTE-35 OUT cues from the HLS engine
 - **SIMID 1.2** — Secure Interactive Media Interface Definition (interactive overlays)
 - **OMID** — Open Measurement Interface Definition (third-party viewability / verification)
+- Ad tag targeting, header-bidding hooks and an ad-blocker fallback
 
 ---
 
@@ -374,6 +381,11 @@ All fields are optional. When provided under `csai`, these override the flat equ
 | `autoPlayOnReady`         | `boolean`                                                     | `false`                            | Play ads immediately when the plugin is ready, without waiting for a play gesture                                        |
 | `mountEl`                 | `HTMLElement`                                                 | —                                  | Container element for the ad overlay                                                                                     |
 | `mountSelector`           | `string`                                                      | —                                  | CSS selector for the ad overlay container (used when `mountEl` is not provided)                                          |
+| `companionContainer`      | `HTMLElement`                                                 | —                                  | Where companion banners are shown. Companions are only rendered when this or `companionSelector` is set                  |
+| `companionSelector`       | `string`                                                      | —                                  | CSS selector for the companion container (used when `companionContainer` is not provided)                                |
+| `nonLinearContainer`      | `HTMLElement`                                                 | —                                  | Where non-linear (overlay) ads are shown                                                                                 |
+| `nonLinearSelector`       | `string`                                                      | —                                  | CSS selector for the non-linear container (used when `nonLinearContainer` is not provided)                               |
+| `allowNativeControls`     | `boolean`                                                     | `false`                            | Show the browser's own controls on the ad video                                                                          |
 | `resumeContent`           | `boolean`                                                     | `true`                             | Resume content playback after a non-postroll break ends                                                                  |
 | `preferredMediaTypes`     | `string[]`                                                    | `['video/mp4', 'video/webm', ...]` | Ordered list of media MIME types for selecting the best ad media file                                                    |
 | `breakTolerance`          | `number`                                                      | `0.25`                             | Seconds of tolerance when matching a midroll cue point to the current time                                               |
@@ -650,9 +662,9 @@ When a VAST response includes `<InteractiveCreativeFile apiFramework="SIMID">`, 
 1. Mounts the creative URL in a sandboxed `<iframe>` over the ad video.
 2. Completes the SIMID 1.2 handshake (`createSession` → `SIMID:Player:init` → `SIMID:Player:startCreative`).
 3. Keeps the creative in sync with playback (progress, pause, resume, volume, skip, stop).
-4. Handles creative-initiated actions, replying to each one: play, pause, skip, stop, click-through, fullscreen, resize and tracking URLs.
+4. Handles creative-initiated actions, replying to each one: play, pause, skip, stop, click-through, fullscreen (and leaving it), volume, resize and tracking URLs.
 
-Requests to change the ad's duration are rejected: a linear ad ends when its media does. Only messages sent by the creative's own iframe are accepted.
+Requests to change the ad's duration are rejected: a linear ad ends when its media does. `requestNavigation` is rejected with error 1214, because the player reports `navigationSupport: 'adHandles'` and the creative opens its own landing page; use `clickThru` to have the player open it. A `requestFullscreen` while already in fullscreen, and a `requestExitFullscreen` while not, are rejected. A `fatalError` removes the creative, reports the VAST error and ends the ad, media included. Only messages sent by the creative's own iframe are accepted.
 
 No configuration is required — SIMID is detected and managed automatically.
 
@@ -690,7 +702,9 @@ The plugin reads `window.OmidSessionClient` at runtime. If it is absent, OMID si
 
 ### How it works
 
-Each ad with `<AdVerifications>` gets its own session, registered on the ad video. The verification scripts are handed to the OM SDK, which loads them; the player never adds them to your page. The plugin reports `loaded`, `impression`, `start`, `firstQuartile`, `midpoint`, `thirdQuartile`, `complete`, `pause`, `resume`, `skipped` and `volumeChange`, once the SDK has confirmed the session.
+Each ad with `<AdVerifications>` gets its own session, registered on the ad video. The verification scripts are handed to the OM SDK, which loads them; the player never adds them to your page. The plugin reports `loaded`, `impression`, `start`, `firstQuartile`, `midpoint`, `thirdQuartile`, `complete`, `pause`, `resume`, `skipped`, `volumeChange`, `bufferStart`/`bufferFinish` (the ad video stalls and recovers), `playerStateChange` (`fullscreen`/`normal`), `adUserInteraction` (`click` on the ad video, or on a SIMID click-through) and a `media` session error when the ad video fails, once the SDK has confirmed the session.
+
+Friendly obstructions (player controls drawn over the ad) are not registered, so measurement vendors may count the player UI as an obstruction.
 
 ### Access mode
 
@@ -741,8 +755,8 @@ All public methods on `AdsPlugin` delegate to the active strategy, so you can sw
 | Package                    | Type    | Required version |
 | -------------------------- | ------- | ---------------- |
 | `@openplayerjs/core`       | peer    | `>=3.0.0`        |
-| `@dailymotion/vast-client` | bundled | `>=6.0.0`        |
-| `@dailymotion/vmap`        | bundled | `>=3.0.0`        |
+| `@dailymotion/vast-client` | dep     | `6.5.0`          |
+| `@dailymotion/vmap`        | dep     | `3.3.3`          |
 
 ---
 
