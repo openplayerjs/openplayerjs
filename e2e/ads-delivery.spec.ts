@@ -63,6 +63,40 @@ test.describe('Ads — SIMID', () => {
     await expect.poll(() => server.tracked).toContain('ad/click');
   });
 
+  test('a creative can change the ad volume, and is refused navigation', async ({ page }) => {
+    const { server, ask } = await playSimidAd(page);
+    await expect.poll(() => server.tracked).toContain('ad/start');
+    const replyTo = (id: number) =>
+      page
+        .frame({ url: CREATIVE })!
+        .evaluate(
+          (messageId) =>
+            (
+              window as unknown as { received: { type: string; args: { messageId: number; value?: unknown } }[] }
+            ).received.find((m) => ['resolve', 'reject'].includes(m.type) && m.args.messageId === messageId),
+          id
+        );
+
+    const volume = await ask('SIMID:Creative:requestChangeVolume', { volume: 0.4, muted: false });
+    await expect.poll(() => replyTo(volume).then((m) => m?.type)).toBe('resolve');
+    expect(
+      await page.evaluate(() => document.querySelector<HTMLVideoElement>('video.op-ads__media')!.volume)
+    ).toBeCloseTo(0.4);
+
+    const navigation = await ask('SIMID:Creative:requestNavigation', { uri: 'https://advertiser.test/landing' });
+    await expect.poll(() => replyTo(navigation).then((m) => m?.type)).toBe('reject');
+  });
+
+  test('a fatal error from the creative ends the ad and the content resumes', async ({ page }) => {
+    const { ask } = await playSimidAd(page);
+
+    await ask('SIMID:Creative:fatalError', { errorCode: 1101, errorMessage: 'broken' });
+
+    await waitForAdEvent(page, 'ads:break:end');
+    await expect(page.locator('.op-ads__simid iframe')).toHaveCount(0);
+    await waitForContent(page, 0.5);
+  });
+
   test('the creative hears that the ad ended and is then removed', async ({ page }) => {
     const { received } = await playSimidAd(page);
 

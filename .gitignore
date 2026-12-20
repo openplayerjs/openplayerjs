@@ -39,6 +39,8 @@ test-results
 playwright-report/
 !examples/**/*.html
 !examples/**/*.vtt
+!e2e/fixtures/**/*.html
+!e2e/fixtures/**/*.vtt
 
 # AI
 CLAUDE.local.md
