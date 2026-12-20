@@ -102,3 +102,9 @@ Check behaviour against the IAB sources, not against existing fakes: the SIMID s
 - Creative requests get `resolve`/`reject`. An ad with an initialized creative waits up to `SIMID_UNLOAD_TIMEOUT_MS` for the reply to `adStopped`/`adSkipped` before unloading.
 - Raw-XML fallbacks must be scoped with `findAdElement()`; a pod document holds several ads.
 - A `pause` with `video.ended` true is the end of the ad, not a pause.
+
+## Testing against the real library
+
+`e2e/ads-*.spec.ts` run the built packages with the real `vast-client`; the unit tests use a mock of it, which has hidden shape mismatches before. Add a browser test for any new ad format or tracking path. Ad tags, tracking and creatives are served from `e2e/helpers/ads.ts` and `e2e/fixtures/ads/`.
+
+VAST companions are their own creative beside the linear one, and render only when `companionContainer` or `companionSelector` is set.
