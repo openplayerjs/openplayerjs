@@ -21,6 +21,9 @@ export const NON_LINEAR_DEFAULT_DURATION_S = 10;
 /** Polling interval (ms) used by dismissNonLinear to check whether the overlay is empty. */
 export const NON_LINEAR_POLL_INTERVAL_MS = 50;
 
+/** Longest (seconds) a non-linear ad stays up, whatever its minSuggestedDuration says. */
+export const NON_LINEAR_DISMISS_MAX_WAIT_S = 30;
+
 // ─── SIMID ────────────────────────────────────────────────────────────────────
 
 /** Default iframe width (px) used as fallback when DOM layout is unavailable. */

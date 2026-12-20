@@ -5,7 +5,7 @@ import { getOverlayManager } from '@openplayerjs/core';
 import { AdDomManager } from '../ad-dom';
 import { hasAdTagHooks, isNetworkError, resolveAdTagUrl } from '../ad-tag';
 import { CaptionManager } from '../caption-manager';
-import { NON_LINEAR_POLL_INTERVAL_MS, SIMID_UNLOAD_TIMEOUT_MS } from '../constants';
+import { NON_LINEAR_DISMISS_MAX_WAIT_S, NON_LINEAR_POLL_INTERVAL_MS, SIMID_UNLOAD_TIMEOUT_MS } from '../constants';
 import { OmidSession } from '../omid';
 import { AdScheduler, getBreakIdFn } from '../schedule';
 import { SimidSession } from '../simid';
@@ -1079,11 +1079,12 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
   private async dismissNonLinear(items: VastParsed[], meta: VastParsed, maxDuration: number) {
     const start = Date.now();
+    const limit = Math.min(maxDuration, NON_LINEAR_DISMISS_MAX_WAIT_S);
     await new Promise<void>((resolve) => {
       const tick = () => {
         const elapsed = (Date.now() - start) / 1000;
         const anyLeft = !!this.dom.nonLinearWrap?.querySelector('.op-ads__nonlinear-item');
-        if (!anyLeft || elapsed >= maxDuration) {
+        if (!anyLeft || elapsed >= limit) {
           resolve();
           return;
         }

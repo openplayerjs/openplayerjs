@@ -40,7 +40,7 @@ both read SCTE-35 cues, which come from an HLS stream.
 
 - **VAST 2.0 / 3.0 / 4.x** linear ads
 - **VMAP** ad break scheduling (pre-roll, mid-roll, post-roll)
-- Non-linear (overlay) ads
+- Non-linear (overlay) ads, shown for the tag's `minSuggestedDuration` (10 s when absent) and never longer than 30 s
 - Companion ads
 - Skip countdown and customisable skip button
 - Click-through tracking
