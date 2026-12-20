@@ -1,0 +1,266 @@
+/** @jest-environment jsdom */
+
+import type { Core, PluginContext } from '@openplayerjs/core';
+import { DisposableStore, EventBus, Lease, StateManager } from '@openplayerjs/core';
+import { AdsPlugin } from '../src/ads';
+import { SIMID_CREATIVE, SIMID_PLAYER } from '../src/simid';
+import { vastGetMock } from './mocks/vast-client';
+
+// The wiring between a playing ad and its SIMID creative / OMID session.
+// `test.failing` marks a confirmed defect: it flips to a failure once fixed, so turn it into `test`.
+
+type Posted = { type: string; args: Record<string, unknown> };
+
+const linearCreative = (extra: Record<string, unknown> = {}) => ({
+  mediaFiles: [{ type: 'video/mp4', fileURL: 'https://ads.example/ad.mp4', bitrate: 500, width: 640, height: 360 }],
+  ...extra,
+});
+const simidCreative = linearCreative({
+  interactiveCreativeFile: { apiFramework: 'SIMID', fileURL: 'https://creative.example/simid.html' },
+});
+const adVerifications = [{ vendor: 'vendor', resource: 'https://verify.example/omid.js' }];
+
+function makeCtx() {
+  const bus = new EventBus();
+  const media = document.createElement('video');
+  document.body.appendChild(media);
+  const dispose = new DisposableStore();
+  const ctx: PluginContext = {
+    core: { media } as unknown as Core,
+    events: bus,
+    state: new StateManager('playing'),
+    leases: new Lease(),
+    dispose,
+    add: (d) => dispose.add(d),
+    on: (event, cb) => dispose.add(bus.on(event, cb)),
+    listen: (target, type, handler, options) => dispose.addEventListener(target, type, handler, options),
+  };
+  return { ctx, bus };
+}
+
+const flush = async () => {
+  for (let i = 0; i < 40; i++) await Promise.resolve();
+};
+
+async function playAd(ads: unknown[] = [{ creatives: [simidCreative], adVerifications }]) {
+  const { ctx, bus } = makeCtx();
+  const plugin = new AdsPlugin({ allowNativeControls: true, breaks: [] });
+  plugin.setup(ctx);
+  const seen: string[] = [];
+  for (const e of ['ads:impression', 'ads:skip', 'ads:clickthrough', 'ads:allAdsCompleted', 'cmd:play', 'cmd:pause']) {
+    bus.on(e as 'cmd:play', () => seen.push(e));
+  }
+  vastGetMock.mockResolvedValue({ ads });
+  const done = plugin.playAds('https://ads.example/vast.xml');
+  await flush();
+
+  const video = document.querySelector('video.op-ads__media') as HTMLVideoElement;
+  Object.defineProperty(video, 'duration', { value: 30, configurable: true });
+  const iframe = () => document.querySelector('.op-ads__simid iframe') as HTMLIFrameElement | null;
+  const posted: Posted[] = [];
+  const frame = iframe();
+  if (frame?.contentWindow) {
+    jest.spyOn(frame.contentWindow, 'postMessage').mockImplementation((m: unknown) => void posted.push(m as Posted));
+  }
+  const fromCreative = async (type: string, args: Record<string, unknown> = {}) => {
+    window.dispatchEvent(new MessageEvent('message', { data: { type, messageId: 7, args } }));
+    await flush();
+  };
+  const fire = (type: string) => video.dispatchEvent(new Event(type));
+  const playTo = (seconds: number) => {
+    Object.defineProperty(video, 'currentTime', { value: seconds, configurable: true });
+    fire('timeupdate');
+  };
+  const end = async () => {
+    fire('ended');
+    await done;
+    await flush();
+  };
+
+  return { video, iframe, posted, seen, fromCreative, fire, playTo, end };
+}
+
+beforeEach(() => {
+  jest.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(async () => undefined);
+  jest.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined);
+  jest.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => undefined);
+  jest.spyOn(window, 'open').mockImplementation(() => null);
+});
+
+afterEach(() => {
+  document.body.innerHTML = '';
+  document.head.innerHTML = '';
+  jest.restoreAllMocks();
+  delete (window as unknown as { OmidSessionClient?: unknown }).OmidSessionClient;
+});
+
+describe('SIMID during ad playback', () => {
+  test('mounts the creative for the ad and removes it when the ad ends', async () => {
+    const ad = await playAd();
+    expect(ad.iframe()?.src).toBe('https://creative.example/simid.html');
+
+    await ad.end();
+
+    expect(ad.iframe()).toBeNull();
+    expect(ad.seen).toContain('ads:allAdsCompleted');
+  });
+
+  test('passes pause, play and click-through requests on to the player', async () => {
+    const ad = await playAd();
+    ad.seen.length = 0;
+
+    await ad.fromCreative(SIMID_CREATIVE.REQUEST_PAUSE);
+    await ad.fromCreative(SIMID_CREATIVE.REQUEST_PLAY);
+    await ad.fromCreative(SIMID_CREATIVE.CLICK_THROUGH, { url: 'https://advertiser.example' });
+
+    expect(ad.seen).toEqual(['cmd:pause', 'cmd:play', 'ads:clickthrough']);
+    expect(window.open).toHaveBeenCalled();
+  });
+
+  test('ends the break on requestStop', async () => {
+    const ad = await playAd();
+
+    await ad.fromCreative(SIMID_CREATIVE.REQUEST_STOP);
+
+    expect(ad.seen).toContain('ads:allAdsCompleted');
+  });
+
+  test('drops the session after a creative fatal error', async () => {
+    const ad = await playAd();
+    await ad.fromCreative('createSession');
+    await ad.fromCreative(SIMID_CREATIVE.FATAL);
+    ad.posted.length = 0;
+
+    ad.playTo(10);
+
+    expect(ad.posted).toHaveLength(0);
+  });
+
+  test('forwards ad progress and volume to the creative', async () => {
+    const ad = await playAd();
+
+    ad.playTo(10);
+    ad.fire('volumechange');
+
+    expect(ad.posted.map((m) => m.type)).toEqual(
+      expect.arrayContaining([SIMID_PLAYER.AD_PROGRESS, SIMID_PLAYER.AD_VOLUME])
+    );
+  });
+
+  // requestChangeAdDuration carries the new duration, not a change to add to the current one.
+  test.failing('reports the duration the creative asked for', async () => {
+    const ad = await playAd();
+
+    await ad.fromCreative(SIMID_CREATIVE.REQUEST_CHANGE_AD_DURATION, { duration: 45 });
+
+    const change = ad.posted.find((m) => m.type === SIMID_PLAYER.AD_DURATION_CHANGE);
+    expect(change?.args.duration).toBe(45);
+  });
+
+  test.failing('does not count a reportTracking request as an ad impression', async () => {
+    const ad = await playAd();
+    ad.seen.length = 0;
+
+    await ad.fromCreative(SIMID_CREATIVE.REPORT_TRACKING, { trackingUrls: ['https://metrics.example/x'] });
+
+    expect(ad.seen).not.toContain('ads:impression');
+  });
+
+  test.failing('tells the creative the ad stopped', async () => {
+    const ad = await playAd();
+    await ad.fromCreative('createSession');
+
+    await ad.end();
+
+    expect(ad.posted.map((m) => m.type)).toContain(SIMID_PLAYER.AD_STOPPED);
+  });
+
+  test.failing('tells the creative the player handles skipping for a skippable ad', async () => {
+    const ad = await playAd([{ creatives: [{ ...simidCreative, skipDelay: 5 }] }]);
+
+    await ad.fromCreative('createSession');
+
+    const init = ad.posted.find((m) => m.type === SIMID_PLAYER.INIT);
+    expect(init?.args.environmentData).toMatchObject({ skippableState: 'playerHandles' });
+  });
+});
+
+describe('OMID during ad playback', () => {
+  function installSdk() {
+    const events = {
+      loaded: jest.fn(),
+      start: jest.fn(),
+      firstQuartile: jest.fn(),
+      midpoint: jest.fn(),
+      thirdQuartile: jest.fn(),
+      complete: jest.fn(),
+      pause: jest.fn(),
+      volumeChange: jest.fn(),
+    };
+    const sessions = { start: jest.fn(), finish: jest.fn() };
+    const AdSession = jest.fn(() => sessions);
+    (window as unknown as { OmidSessionClient: unknown }).OmidSessionClient = {
+      Partner: jest.fn(),
+      VerificationScriptResource: jest.fn(),
+      Context: jest.fn(() => ({})),
+      AdSession,
+      VideoEvents: jest.fn(() => events),
+      AdEvents: jest.fn(() => ({ impressionOccurred: jest.fn() })),
+      VastProperties: jest.fn(),
+    };
+    return { events, sessions, AdSession };
+  }
+
+  test('reports playback progress and closes the session with the break', async () => {
+    const sdk = installSdk();
+    const ad = await playAd();
+
+    ad.fire('playing');
+    ad.playTo(8);
+    ad.playTo(16);
+    ad.playTo(23);
+    ad.playTo(30);
+    ad.fire('volumechange');
+    await ad.end();
+
+    expect(sdk.events.start).toHaveBeenCalledWith(30, 1);
+    for (const quartile of ['firstQuartile', 'midpoint', 'thirdQuartile', 'complete', 'volumeChange'] as const) {
+      expect(sdk.events[quartile]).toHaveBeenCalledTimes(1);
+    }
+    expect(sdk.sessions.finish).toHaveBeenCalledTimes(1);
+  });
+
+  // The SDK loads these itself, in the sandbox the access mode asks for.
+  test.failing('does not run verification scripts directly in the publisher page', async () => {
+    installSdk();
+
+    await playAd();
+
+    expect(document.head.querySelector('script[src="https://verify.example/omid.js"]')).toBeNull();
+  });
+
+  test.failing('measures each ad of a pod in its own session', async () => {
+    const sdk = installSdk();
+    const ad = await playAd([
+      { sequence: '1', creatives: [linearCreative()], adVerifications },
+      { sequence: '2', creatives: [linearCreative()], adVerifications },
+    ]);
+
+    ad.fire('ended');
+    await flush();
+
+    expect(sdk.AdSession).toHaveBeenCalledTimes(2);
+  });
+
+  // Browsers fire `pause` just before `ended` when media plays to its end.
+  test.failing('does not report a pause when the ad finishes on its own', async () => {
+    const sdk = installSdk();
+    const ad = await playAd();
+    ad.fire('playing');
+    Object.defineProperty(ad.video, 'ended', { value: true, configurable: true });
+
+    ad.fire('pause');
+
+    expect(sdk.events.pause).not.toHaveBeenCalled();
+  });
+});
