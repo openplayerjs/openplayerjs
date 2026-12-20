@@ -155,6 +155,31 @@ describe('SIMID during ad playback', () => {
     );
   });
 
+  test('applies the volume a creative asks for', async () => {
+    const ad = await playAd();
+    await ad.fromCreative('createSession');
+    ad.posted.length = 0;
+
+    await ad.fromCreative(SIMID_CREATIVE.REQUEST_CHANGE_VOLUME, { volume: 0.3, muted: true });
+
+    expect(ad.video.volume).toBeCloseTo(0.3);
+    expect(ad.video.muted).toBe(true);
+    expect(ad.posted[0]).toMatchObject({ type: 'resolve', args: { messageId: 7 } });
+  });
+
+  test('stops the ad when the creative reports a fatal error', async () => {
+    const ad = await playAd();
+    ad.fire('playing');
+    await ad.fromCreative('createSession');
+
+    await ad.fromCreative(SIMID_CREATIVE.FATAL, { errorCode: 1101 });
+    await flush();
+
+    expect(ad.iframe()).toBeNull();
+    expect(ad.seen).toContain('ads:allAdsCompleted');
+    expect(document.querySelector('video.op-ads__media')).toBeNull();
+  });
+
   test('rejects a duration change, since the ad ends with its media', async () => {
     const ad = await playAd();
     await ad.fromCreative('createSession');
@@ -258,8 +283,13 @@ describe('OMID during ad playback', () => {
       complete: jest.fn(),
       pause: jest.fn(),
       volumeChange: jest.fn(),
+      bufferStart: jest.fn(),
+      bufferFinish: jest.fn(),
+      playerStateChange: jest.fn(),
+      adUserInteraction: jest.fn(),
     };
     const sessions = {
+      error: jest.fn(),
       start: jest.fn(),
       finish: jest.fn(),
       setCreativeType: jest.fn(),
@@ -329,6 +359,88 @@ describe('OMID during ad playback', () => {
     await flush();
 
     expect(sdk.AdSession).toHaveBeenCalledTimes(2);
+  });
+
+  test('reports a click on the ad as a user interaction', async () => {
+    const sdk = installSdk();
+    const ad = await playAd([
+      { creatives: [linearCreative({ videoClickThroughURLTemplate: 'https://adv.example' })], adVerifications },
+    ]);
+    ad.fire('playing');
+
+    ad.video.dispatchEvent(new MouseEvent('click'));
+
+    expect(sdk.events.adUserInteraction).toHaveBeenCalledWith('click');
+  });
+
+  test('reports a SIMID click-through as a user interaction', async () => {
+    const sdk = installSdk();
+    const ad = await playAd();
+
+    await ad.fromCreative(SIMID_CREATIVE.CLICK_THROUGH, { url: 'https://adv.example' });
+
+    expect(sdk.events.adUserInteraction).toHaveBeenCalledWith('click');
+  });
+
+  test('reports a stall as buffering, and the end of it', async () => {
+    const sdk = installSdk();
+    const ad = await playAd();
+    ad.fire('playing');
+
+    ad.fire('waiting');
+    ad.fire('waiting');
+    expect(sdk.events.bufferStart).toHaveBeenCalledTimes(1);
+    expect(sdk.events.bufferFinish).not.toHaveBeenCalled();
+
+    ad.fire('playing');
+    expect(sdk.events.bufferFinish).toHaveBeenCalledTimes(1);
+  });
+
+  test('does not call the wait before the first frame buffering', async () => {
+    const sdk = installSdk();
+    const ad = await playAd();
+
+    ad.fire('waiting');
+
+    expect(sdk.events.bufferStart).not.toHaveBeenCalled();
+  });
+
+  test('reports entering and leaving fullscreen', async () => {
+    const sdk = installSdk();
+    const ad = await playAd();
+    ad.fire('playing');
+    const fullscreen = (element: Element | null) => {
+      Object.defineProperty(document, 'fullscreenElement', { value: element, configurable: true });
+      document.dispatchEvent(new Event('fullscreenchange'));
+    };
+
+    fullscreen(ad.video.parentElement);
+    fullscreen(ad.video.parentElement);
+    fullscreen(null);
+
+    expect(sdk.events.playerStateChange.mock.calls).toEqual([['fullscreen'], ['normal']]);
+    delete (document as unknown as { fullscreenElement?: unknown }).fullscreenElement;
+  });
+
+  test('reports the failure of the ad media to the session', async () => {
+    const sdk = installSdk();
+    const ad = await playAd();
+
+    ad.fire('error');
+
+    expect(sdk.sessions.error).toHaveBeenCalledWith('media', expect.any(String));
+  });
+
+  test('does not report a pause before the ad has started', async () => {
+    const ad = await playAd();
+    const reported: string[] = [];
+    ad.plugin.bus?.on('ads:pause', () => reported.push('pause'));
+    ad.plugin.bus?.on('ads:resume', () => reported.push('resume'));
+
+    ad.fire('pause');
+    ad.fire('playing');
+
+    expect(reported).toEqual([]);
   });
 
   // Browsers fire `pause` just before `ended` when media plays to its end.

@@ -947,6 +947,22 @@ export class CsaiAdStrategy implements AdSessionStrategy {
           this.simidSession?.destroy();
           this.simidSession = undefined;
           iframe.remove();
+          // The spec has the ad's media stop too.
+          const v = this.adVideo;
+          if (v) {
+            try {
+              v.pause();
+              v.dispatchEvent(new Event('ended'));
+            } catch {
+              /* ignore */
+            }
+          }
+        },
+        onChangeVolume: (volume, muted) => {
+          const v = this.adVideo;
+          if (!v) return false;
+          v.volume = volume;
+          v.muted = muted;
         },
         // No onRequestChangeAdDuration: the ad ends with its media, so extensions are rejected.
       },
@@ -961,6 +977,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   }
 
   private trackSimidClick(url: string, meta: BreakMeta) {
+    this.omidSession?.adUserInteraction('click');
     try {
       this.tracker?.click?.();
     } catch {
@@ -1147,6 +1164,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         resolve();
       };
       const onError = () => {
+        this.omidSession?.error(v.error?.message || 'Ad media failed');
         cleanup();
         resolve();
       };
@@ -1288,6 +1306,12 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     let lastMuted = v.muted || v.volume === 0;
     let lastVol = Number.isFinite(v.volume) ? v.volume : 1;
     let lastPaused = v.paused;
+    let buffering = false;
+    const fullscreenState = () => {
+      const el = document.fullscreenElement;
+      return el && (el === v || el.contains(v)) ? 'fullscreen' : 'normal';
+    };
+    let playerState: 'normal' | 'fullscreen' = fullscreenState();
     let q25 = false,
       q50 = false,
       q75 = false,
@@ -1317,6 +1341,10 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     };
 
     const onPlaying = () => {
+      if (buffering) {
+        buffering = false;
+        this.omidSession?.bufferFinish();
+      }
       if (!started) {
         started = true;
         this.ctx.events.emit('play');
@@ -1329,6 +1357,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         this.omidSession?.loaded(skipAt != null, skipAt ?? 0, false, position);
         this.omidSession?.impression();
         this.omidSession?.start(Number.isFinite(dur) ? dur : 0, vol);
+        if (playerState === 'fullscreen') this.omidSession?.playerStateChange('fullscreen');
         this.simidSession?.progress(v.currentTime, Number.isFinite(dur) ? dur : 0);
       } else if (lastPaused) {
         this.tracker?.track?.('resume');
@@ -1342,13 +1371,12 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
     const onPause = () => {
       lastPaused = true;
-      // Media that plays to its end fires `pause` before `ended`; nobody paused it.
-      if (!v.ended) {
-        if (started) {
-          this.tracker?.track?.('pause');
-          this.omidSession?.pause();
-          this.simidSession?.pause();
-        }
+      // Media that plays to its end fires `pause` before `ended`; nobody paused it. A pause before
+      // the ad's first frame is not reported: the next `playing` is the start, so no resume follows.
+      if (!v.ended && started) {
+        this.tracker?.track?.('pause');
+        this.omidSession?.pause();
+        this.simidSession?.pause();
         this.bus.emit('ads:pause', { break: meta });
       }
       this.ctx.events.emit('pause');
@@ -1426,12 +1454,28 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       if (!click) return;
       const url = typeof click === 'string' ? click : click.url;
       this.dom.safeWindowOpen(url);
+      this.omidSession?.adUserInteraction('click');
       // VASTTracker.click() fires ClickTracking from the InLine and every Wrapper in the chain.
       this.tracker?.click?.();
       this.bus.emit('ads:clickthrough', { break: meta, url: click });
     };
 
+    const onWaiting = () => {
+      if (!started || v.ended || buffering) return;
+      buffering = true;
+      this.omidSession?.bufferStart();
+    };
+
+    const onFullscreenChange = () => {
+      const next = fullscreenState();
+      if (next === playerState) return;
+      playerState = next;
+      if (started) this.omidSession?.playerStateChange(next);
+    };
+
     v.addEventListener('playing', onPlaying);
+    v.addEventListener('waiting', onWaiting);
+    document.addEventListener('fullscreenchange', onFullscreenChange);
     v.addEventListener('pause', onPause);
     v.addEventListener('timeupdate', onTime);
     v.addEventListener('volumechange', onVolume);
@@ -1439,6 +1483,8 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     v.addEventListener('loadedmetadata', emitDuration);
 
     this.sessionUnsubs.push(() => v.removeEventListener('playing', onPlaying));
+    this.sessionUnsubs.push(() => v.removeEventListener('waiting', onWaiting));
+    this.sessionUnsubs.push(() => document.removeEventListener('fullscreenchange', onFullscreenChange));
     this.sessionUnsubs.push(() => v.removeEventListener('pause', onPause));
     this.sessionUnsubs.push(() => v.removeEventListener('timeupdate', onTime));
     this.sessionUnsubs.push(() => v.removeEventListener('volumechange', onVolume));

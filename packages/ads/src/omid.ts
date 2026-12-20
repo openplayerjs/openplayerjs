@@ -41,6 +41,7 @@ type OmidAdSession = {
   setCreativeType(creativeType: string): void;
   setImpressionType(impressionType: string): void;
   registerSessionObserver(observer: (event: OmidSessionEvent) => void): void;
+  error(errorType: string, message: string): void;
   start(): void;
   finish(): void;
 };
@@ -242,6 +243,11 @@ export class OmidSession {
 
   bufferFinish(): void {
     this.report(() => this.mediaEvents?.bufferFinish());
+  }
+
+  /** Tells the verification scripts that the ad's media failed. */
+  error(message: string): void {
+    this.report(() => this.adSession?.error('media', message));
   }
 
   destroy(): void {

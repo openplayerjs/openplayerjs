@@ -163,6 +163,81 @@ describe('SIMID: replies carry the outcome', () => {
   });
 });
 
+describe('SIMID: volume, navigation and fullscreen requests', () => {
+  const fullscreen = (element: Element | null, exit?: () => Promise<void>) => {
+    Object.defineProperty(document, 'fullscreenElement', { value: element, configurable: true });
+    Object.defineProperty(document, 'exitFullscreen', { value: exit, configurable: true });
+  };
+  afterEach(() => {
+    delete (document as unknown as { fullscreenElement?: unknown }).fullscreenElement;
+    delete (document as unknown as { exitFullscreen?: unknown }).exitFullscreen;
+  });
+
+  test('rejects a volume change that is out of range or has no handler', () => {
+    const { callbacks, receive, posted } = setup();
+
+    receive(SIMID_CREATIVE.REQUEST_CHANGE_VOLUME, { volume: 3, muted: false });
+    receive(SIMID_CREATIVE.REQUEST_CHANGE_VOLUME, { volume: 0.5, muted: false });
+
+    expect(posted().map((m) => m.type)).toEqual(['reject', 'reject']);
+    expect(callbacks.onChangeVolume).toBeUndefined();
+  });
+
+  test('rejects a volume change the player did not apply', () => {
+    const { callbacks, receive, posted } = setup();
+    callbacks.onChangeVolume = jest.fn(() => false);
+
+    receive(SIMID_CREATIVE.REQUEST_CHANGE_VOLUME, { volume: 0.5, muted: false });
+
+    expect(posted()[0]).toMatchObject({ type: 'reject' });
+  });
+
+  test('tells the creative on the web that it opens landing pages itself', () => {
+    const { receive, posted } = setup();
+
+    receive(SIMID_CREATIVE.REQUEST_NAVIGATION, { uri: 'https://advertiser.example' });
+
+    expect(posted()[0]).toMatchObject({ type: 'reject', args: { value: { errorCode: 1214 } } });
+  });
+
+  test('advertises that the creative handles navigation', async () => {
+    const { session, posted } = setup();
+
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        data: { type: 'createSession', messageId: 1, sessionId: 's', args: {} },
+        source: (session as unknown as { iframe: HTMLIFrameElement }).iframe.contentWindow,
+      })
+    );
+    await Promise.resolve();
+
+    const init = posted().find((m) => m.type === 'SIMID:Player:init');
+    expect(init?.args).toMatchObject({ environmentData: { navigationSupport: 'adHandles' } });
+  });
+
+  test('leaves fullscreen when asked, and rejects when it is not in fullscreen', async () => {
+    const { receive, posted } = setup();
+    const exit = jest.fn(async () => undefined);
+
+    receive(SIMID_CREATIVE.REQUEST_EXIT_FULLSCREEN);
+    fullscreen(document.body, exit);
+    receive(SIMID_CREATIVE.REQUEST_EXIT_FULLSCREEN);
+    await Promise.resolve();
+
+    expect(exit).toHaveBeenCalledTimes(1);
+    expect(posted().map((m) => m.type)).toEqual(['reject', 'resolve']);
+  });
+
+  test('rejects a request for fullscreen when already in fullscreen', () => {
+    const { receive, posted } = setup();
+    fullscreen(document.body);
+
+    receive(SIMID_CREATIVE.REQUEST_FULLSCREEN);
+
+    expect(posted()[0]).toMatchObject({ type: 'reject' });
+  });
+});
+
 describe('SIMID: creative detection in an ad pod', () => {
   const doc = new DOMParser().parseFromString(
     `<VAST version="4.1">

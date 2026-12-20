@@ -102,6 +102,9 @@ Check behaviour against the IAB sources, not against existing fakes: the SIMID s
 - Creative requests get `resolve`/`reject`. An ad with an initialized creative waits up to `SIMID_UNLOAD_TIMEOUT_MS` for the reply to `adStopped`/`adSkipped` before unloading.
 - Raw-XML fallbacks must be scoped with `findAdElement()`; a pod document holds several ads.
 - A `pause` with `video.ended` true is the end of the ad, not a pause.
+- A `pause` before the ad's first frame is not reported: the next `playing` is the ad start, so no `resume` would follow.
+- A creative `fatalError` also ends the ad's media. `requestNavigation` is rejected (the creative opens its own page, `navigationSupport: 'adHandles'`).
+- OMID reports `bufferStart`/`bufferFinish`, `playerStateChange`, `adUserInteraction` and `error` from `bindTrackerAndTelemetry`/`trackSimidClick`; no friendly obstructions are registered.
 
 ## Testing against the real library
 

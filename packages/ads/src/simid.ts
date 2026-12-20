@@ -52,6 +52,8 @@ export type SimidCallbacks = {
   /** Return `false` if the trackers were not sent; the creative's request is rejected. */
   onTrackingEvent: (event: string, data?: unknown) => boolean | void;
   onFatal: (errorCode: number, reason: string) => void;
+  /** Apply the volume the creative asked for; return `false` if it was not applied. */
+  onChangeVolume?: (volume: number, muted: boolean) => boolean | void;
   onLog?: (data: unknown) => void;
   /**
    * Called when the creative requests a duration change (SIMID:Creative:requestChangeAdDuration).
@@ -99,7 +101,7 @@ export class SimidSession extends SimidRpcChannel {
 
   /** True once the handshake began, i.e. there is a creative to tell the ad ended. */
   get initialized(): boolean {
-    return this.initSent;
+    return this.initSent && !this.destroyed;
   }
 
   // ─── Message dispatch ─────────────────────────────────────────────────────
@@ -163,7 +165,39 @@ export class SimidSession extends SimidRpcChannel {
         break;
       }
 
+      case SIMID_CREATIVE.REQUEST_CHANGE_VOLUME: {
+        const volume = data.args?.volume;
+        const muted = data.args?.muted;
+        const valid = typeof volume === 'number' && volume >= 0 && volume <= 1 && typeof muted === 'boolean';
+        if (!valid || !this.callbacks.onChangeVolume || this.callbacks.onChangeVolume(volume, muted) === false) {
+          this.sendReject(incomingId, ERROR_UNSPECIFIED, 'Volume was not changed');
+        } else {
+          this.sendResolve(incomingId);
+        }
+        break;
+      }
+
+      case SIMID_CREATIVE.REQUEST_NAVIGATION:
+        // On the web the creative opens the landing page itself (`navigationSupport: 'adHandles'`).
+        this.sendReject(incomingId, ERROR_NAVIGATION, 'The creative handles navigation');
+        break;
+
+      case SIMID_CREATIVE.REQUEST_EXIT_FULLSCREEN:
+        if (document.fullscreenElement && document.exitFullscreen) {
+          document.exitFullscreen().then(
+            () => this.sendResolve(incomingId),
+            () => this.sendReject(incomingId, ERROR_UNSPECIFIED, 'Exiting fullscreen was denied')
+          );
+        } else {
+          this.sendReject(incomingId, ERROR_UNSPECIFIED, 'Not in fullscreen');
+        }
+        break;
+
       case SIMID_CREATIVE.REQUEST_FULLSCREEN: {
+        if (document.fullscreenElement) {
+          this.sendReject(incomingId, ERROR_UNSPECIFIED, 'Already in fullscreen');
+          break;
+        }
         const container = (this.iframe.closest('.op-ads') as HTMLElement) ?? this.iframe.parentElement;
         if (container?.requestFullscreen) {
           container.requestFullscreen().then(
@@ -307,6 +341,7 @@ export class SimidSession extends SimidRpcChannel {
       },
       fullscreen: !!document.fullscreenElement,
       fullscreenAllowed: true,
+      navigationSupport: 'adHandles',
       variableDurationAllowed: typeof this.callbacks.onRequestChangeAdDuration === 'function',
       skippableState: this.creativeInfo?.skippable ? 'playerHandles' : 'notSkippable',
       version: '1.2',
