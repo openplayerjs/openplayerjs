@@ -726,7 +726,10 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       return true;
     } catch (err) {
       const fallback = this.cfg.adBlockerFallback;
-      if (blocked && fallback && !this.houseAdsActive) return this.handleAdBlockerFallback(fallback, meta, opts);
+      // `suppressResumeOnError` marks a waterfall source with others still to try.
+      if (blocked && fallback && !this.houseAdsActive && !opts?.suppressResumeOnError) {
+        return this.handleAdBlockerFallback(fallback, meta, opts);
+      }
       const message = err instanceof Error ? err.message : String(err);
       this.bus.emit('ads:error', { message, error: err });
       this.finishUnplayed(meta, opts?.suppressResumeOnError);

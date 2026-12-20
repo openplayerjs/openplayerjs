@@ -606,13 +606,15 @@ new AdsPlugin({
 
 `adBlockerFallback` applies when a VAST tag request fails at the network level (ad blocker, DNS block,
 offline). HTTP error responses, VAST parse errors and empty responses still emit `ads:error`, as does a
-failed VMAP request.
+failed VMAP request. In a waterfall it applies only once the last source is blocked too.
 
 - `{ mode: 'skip' }` skips the break without an error.
 - `{ mode: 'custom', breaks }` replaces the schedule and plays the first of `breaks` immediately.
 - `{ mode: 'ssai' }` stops client-side ads, emits `ads:adblocker:ssai_fallback` and watches for SSAI cues.
 
 ## `requestInterceptor` — modify or suppress ad tag requests
+
+Only the returned `url` is used; `headers` are ignored.
 
 ```ts
 new AdsPlugin({
@@ -626,11 +628,11 @@ new AdsPlugin({
   },
 });
 
-// Return null to suppress a specific request:
+// Return null to suppress a request:
 new AdsPlugin({
   csai: {
     requestInterceptor: (req) => {
-      if (req.adType === 'vmap') return null; // Skip VMAP fetches
+      if (!hasAdConsent()) return null;
       return req;
     },
   },

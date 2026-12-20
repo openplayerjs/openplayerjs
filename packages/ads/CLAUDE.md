@@ -20,7 +20,7 @@ Ad delivery plugin supporting CSAI (client-side), SSAI (server-side), and Hybrid
 
 ### Ad tag hooks and ad-blocker fallback
 
-`ad-tag.ts` rewrites VAST tag URLs; it is only awaited when a hook is configured. Only the request stage may trigger `adBlockerFallback`, and vast-client re-wraps fetch's `TypeError` in a plain `Error`, so detection matches each browser's message. `custom` must clear `startingBreak` before starting the house break; `ssai` must finish the break before emitting, because `AdsPlugin` destroys the strategy synchronously.
+`ad-tag.ts` rewrites VAST tag URLs; it is only awaited when a hook is configured. Only the request stage may trigger `adBlockerFallback`, and vast-client re-wraps fetch's `TypeError` in a plain `Error`, so detection matches each browser's message. In a waterfall it waits for the last source. `custom` must clear `startingBreak` before starting the house break; `ssai` must finish the break before emitting, because `AdsPlugin` destroys the strategy synchronously.
 
 ### resumeContent default
 
@@ -102,4 +102,3 @@ Check behaviour against the IAB sources, not against existing fakes: the SIMID s
 - Creative requests get `resolve`/`reject`. An ad with an initialized creative waits up to `SIMID_UNLOAD_TIMEOUT_MS` for the reply to `adStopped`/`adSkipped` before unloading.
 - Raw-XML fallbacks must be scoped with `findAdElement()`; a pod document holds several ads.
 - A `pause` with `video.ended` true is the end of the ad, not a pause.
-

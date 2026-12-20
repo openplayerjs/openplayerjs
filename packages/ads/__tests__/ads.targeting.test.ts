@@ -155,7 +155,7 @@ describe('AdsPlugin: targeting config', () => {
     vastGetMock.mockResolvedValue(linearVast());
     const { ctx } = makeCtx();
     const plugin = new AdsPlugin({
-      targeting: { segment: 'premium' },
+      targeting: { segment: 'gold' },
       resumeContent: false,
       breaks: [{ at: 'preroll', source: { type: 'VAST', src: 'https://ads.example.com/vast?s={segment}' } }],
     });
@@ -163,7 +163,7 @@ describe('AdsPlugin: targeting config', () => {
     ctx.events.emit('cmd:play');
     await flushPromises(20);
 
-    expect(vastGetMock).toHaveBeenCalledWith(expect.stringContaining('s=premium'));
+    expect(vastGetMock).toHaveBeenCalledWith(expect.stringContaining('s=gold'));
   });
 
   it('csai.targeting wins over flat targeting when both are set', async () => {

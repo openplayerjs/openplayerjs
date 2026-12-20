@@ -185,6 +185,44 @@ describe('AdsPlugin: adBlockerFallback mode "custom"', () => {
   });
 });
 
+// ─── adBlockerFallback in a waterfall ────────────────────────────────────────
+
+describe('AdsPlugin: adBlockerFallback with waterfall sources', () => {
+  const primary = 'https://ads.example.com/primary';
+  const backup = 'https://ads.example.com/backup';
+  const house = 'https://cdn.example.com/house-ad.xml';
+
+  async function runWaterfall() {
+    const { ctx } = makeCtx();
+    const plugin = new AdsPlugin({
+      csai: {
+        adBlockerFallback: { mode: 'custom', breaks: [{ at: 'preroll', source: { type: 'VAST', src: house } }] },
+        resumeContent: false,
+      },
+    });
+    plugin.setup(ctx);
+    const sources = [primary, backup].map((src) => ({ type: 'VAST' as const, src }));
+    void plugin.startBreak({ id: 'main', at: 30, sources }, 'midroll');
+    await flushPromises();
+    return vastGetMock.mock.calls.map((call) => call[0]);
+  }
+
+  it('tries the next source when one is blocked', async () => {
+    vastGetMock.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValue(linearVast());
+
+    expect(await runWaterfall()).toEqual([primary, backup]);
+  });
+
+  it('falls back once the last source is blocked too', async () => {
+    vastGetMock
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValue(linearVast());
+
+    expect(await runWaterfall()).toEqual([primary, backup, house]);
+  });
+});
+
 // ─── adBlockerFallback: mode 'ssai' ──────────────────────────────────────────
 
 describe('AdsPlugin: adBlockerFallback mode "ssai"', () => {
