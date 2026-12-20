@@ -16,6 +16,7 @@ export type AdsEvent =
   | 'ads:timeupdate'
   | 'ads:duration'
   | 'ads:allAdsCompleted'
+  | 'ads:adblocker:ssai_fallback'
   | 'ads:skip'
   | 'ads:pause'
   | 'ads:resume'
@@ -114,6 +115,24 @@ export type OmidConfig = {
 // ─── Strategy sub-configs ─────────────────────────────────────────────────────
 
 /** Options specific to CSAI (client-side ad insertion) delivery. */
+export type AdTagResolverContext = {
+  /** Tag URL with targeting macros applied, before `requestInterceptor`. */
+  url: string;
+  breakId?: string;
+  /** The break's timing; `'preroll'` for `playAds()`. */
+  at: BreakAt;
+  adType: AdsSourceType;
+};
+
+/** What to do when a VAST tag request cannot reach the ad server. */
+export type AdBlockerFallbackConfig =
+  /** Skip the break without an `ads:error`. */
+  | { mode: 'skip' }
+  /** Stop client-side ads and watch for SSAI cues for the rest of the session. */
+  | { mode: 'ssai' }
+  /** Replace the break schedule, e.g. with house ads, and play the first break now. */
+  | { mode: 'custom'; breaks: AdsBreakConfig[] };
+
 export type CsaiAdConfig = {
   breaks?: AdsBreakConfig[];
   interceptPlayForPreroll?: boolean;
@@ -132,6 +151,13 @@ export type CsaiAdConfig = {
   omid?: OmidConfig;
   labels?: { skip?: string; advertisement?: string; adEnded?: string };
   requestInterceptor?: (req: AdTagRequest) => AdTagRequest | null | Promise<AdTagRequest | null>;
+  /** Replaces `{KEY}` macros in tag URLs; other entries are appended as query parameters. */
+  targeting?: Record<string, string>;
+  /** Publisher-provided ID: replaces `{USER_ID}`, else appended as `ppid`. */
+  userId?: string | (() => string | Promise<string>);
+  /** Returns the tag URL to fetch (e.g. after header bidding); `''` skips the request. */
+  adTagResolver?: (ctx: AdTagResolverContext) => string | Promise<string>;
+  adBlockerFallback?: AdBlockerFallbackConfig;
   eventSink?: (event: AdLifecycleEvent) => void;
 };
 
@@ -205,6 +231,13 @@ export type AdsPluginConfig = {
 
   /** Optional interceptor called before every ad tag fetch. */
   requestInterceptor?: (req: AdTagRequest) => AdTagRequest | null | Promise<AdTagRequest | null>;
+  /** Replaces `{KEY}` macros in tag URLs; other entries are appended as query parameters. */
+  targeting?: Record<string, string>;
+  /** Publisher-provided ID: replaces `{USER_ID}`, else appended as `ppid`. */
+  userId?: string | (() => string | Promise<string>);
+  /** Returns the tag URL to fetch (e.g. after header bidding); `''` skips the request. */
+  adTagResolver?: (ctx: AdTagResolverContext) => string | Promise<string>;
+  adBlockerFallback?: AdBlockerFallbackConfig;
 
   /** Optional sink for structured ad lifecycle events. */
   eventSink?: (event: AdLifecycleEvent) => void;

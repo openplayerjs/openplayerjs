@@ -1,9 +1,11 @@
 # @openplayerjs/ads — AI context
 
 ## Role
+
 Ad delivery plugin supporting CSAI (client-side), SSAI (server-side), and Hybrid (CSAI + SCTE-35) modes. Thin dispatcher — `AdsPlugin` delegates all delivery-specific logic to a `AdSessionStrategy`.
 
 ## Key files
+
 - `src/ads.ts` — `AdsPlugin` (thin dispatcher, public API, `@internal` delegates for tests)
 - `src/strategies/csai.ts` — `CsaiAdStrategy`: VAST/VMAP fetch, ad `<video>` rendering, scheduling
 - `src/strategies/ssai.ts` — `SsaiAdStrategy`: SCTE-35 TextTrack cue detection, quartile tracking
@@ -16,34 +18,48 @@ Ad delivery plugin supporting CSAI (client-side), SSAI (server-side), and Hybrid
 
 ## Critical rules
 
+### Ad tag hooks and ad-blocker fallback
+
+`ad-tag.ts` rewrites VAST tag URLs; it is only awaited when a hook is configured. Only the request stage may trigger `adBlockerFallback`, and vast-client re-wraps fetch's `TypeError` in a plain `Error`, so detection matches each browser's message. `custom` must clear `startingBreak` before starting the house break; `ssai` must finish the break before emitting, because `AdsPlugin` destroys the strategy synchronously.
+
 ### resumeContent default
+
 `resumeContent !== false` (opt-out). Using `=== true` makes it always `false` when the field is unset, causing content to never resume after ads. This is tested in `ads.test.ts`.
 
 ### cmd:play is synchronous
+
 `cmd:play` is emitted synchronously by `Core.play()` before any `await`. The preroll interceptor must not `await` anything before acquiring the playback lease or pausing content, or it will miss the user-gesture window.
 
 ### VMAP deferral (preload="none")
+
 When `preload="none"`, the VMAP fetch starts **synchronously** at the top of the `cmd:play` handler (not in `rebuildSchedule()`). This ensures `vmapPending = true` is set before the eager-pause check runs.
 
 ### source:set handler
+
 Must call `clearSession()` AND reset: `active=false`, `contentMedia=undefined`, overlay hidden, lease released, overlayManager deactivated, `vmapLoadPromise=null`, `vmapPending=false`, `pendingVmapSrc=undefined`. Missing any of these causes stuck `active=true` state after source switches.
 
 ### playedBreaks deduplication
+
 `playedBreaks.add(id)` is called after `startBreak()` regardless of success. This prevents infinite retry on VAST error.
 
 ### `playBreakFromVast` microtask timing
+
 Waterfall mode walks sources on microtask timing, and tests flush a fixed number of microtasks. The method is split into helpers, but every `await` sits where the original inline code had it: the non-linear fallbacks are **synchronous** helpers that return the playback promise (or `null`) for the caller to await, `startPodItem` likewise returns the ad-end promise for the loop to await, and `RawVastDoc.load()` awaits the fetch directly. Don't turn those helpers `async` or add awaits around them: each extra hop delays every later event by a microtask.
 
 ### VMAP inline VAST
+
 `<VASTAdData>` holds the VAST document either as child elements or as CDATA. `@dailymotion/vmap` only returns the element form, and `parseVmapFallback` runs whenever it yields fewer breaks than the XML holds, so the fallback must handle both: serialize the element child, else take the text. Locked by `ads.vmapInlineVast.test.ts`.
 
 ### waterfall mode
+
 `adSourcesMode = 'waterfall'` — `startBreak()` iterates `break.sources[]`, stops on first success. Intermediate failures use `suppressResumeOnError: true` so content doesn't resume between attempts.
 
 ### VASTTracker API (vast-client 6.x)
+
 Tracker calls use optional chaining, so a misspelled or non-existent method is a silent no-op and the pixel never fires. Use only the real API: `trackImpression()`, `setDuration()`/`setProgress()` (these fire `start` and the quartiles), `complete()`, `click()` (ClickTracking from the InLine and every Wrapper), `skip()`, `track('pause'|'resume'|'mute'|'unmute')`, `trackURLs()`. There is no `trackClick`/`trackComplete`/`trackSkip`/`trackMute`/etc. The active tracker belongs to the linear creative, so companion/non-linear clicks pass their own `*ClickTrackingURLTemplates` to `trackURLs()`. `__tests__/mocks/vast-client.ts` must mirror the real surface; never add methods the library doesn't have.
 
 ### PluginBus
+
 `PluginBus<E>` is defined in `src/types.ts` (not imported from core — they serve different purposes). `csai.ts` uses it for the `bus: PluginBus<AdsEvent>` property that emits ad lifecycle events.
 
 ### Single-channel event model
@@ -52,21 +68,25 @@ All ad events (`ads:X`) are emitted on the **shared EventBus** (`ctx.events`) re
 
 - External consumers use `core.on('ads:X', cb)` for any delivery mode.
 - `adsPlugin.bus.on('ads:X', cb)` is equivalent (same underlying EventBus); it exists for backward compatibility.
-- All 20 `AdsEvent` entries are typed via **declaration merging** in `src/events.ts` (NOT in core). Core stays agnostic of ad events; `src/events.ts` augments core's `PlayerEventPayloadMap` interface and is side-effect-imported from `index.ts`. Never add `ads:*` keys to core directly.
+- All 21 `AdsEvent` entries are typed via **declaration merging** in `src/events.ts` (NOT in core). Core stays agnostic of ad events; `src/events.ts` augments core's `PlayerEventPayloadMap` interface and is side-effect-imported from `index.ts`. Never add `ads:*` keys to core directly.
 
 **Payload conventions:**
+
 - Events with a `break` property carry `{ id: string; kind: string }` as the break descriptor.
 - `ads:quartile` uses `{ breakId: string; quartile: 25|50|75|100 }` (no `break` property) — consistent across CSAI and SSAI.
 - SSAI break events use `kind: 'ssai'`; CSAI uses `'preroll'|'midroll'|'postroll'|'auto'|'manual'`.
 - No dot-notation `ads.*` events exist on the shared EventBus.
 
 ## Test patterns
+
 - Ads mocks in `__tests__/mocks/vmap.ts` and `vast-client.ts` — shared instances via `moduleNameMapper`
 - VAST XML fixtures in `__tests__/fixtures/ads/*.xml`
 - Never import `@dailymotion/vast-client` or `@dailymotion/vmap` directly in tests; always use the mock path
 
 ## SSAI notes
+
 `SsaiAdStrategy` binds to `media.textTracks` and listens for `cuechange` on metadata tracks. Three detection paths in `processCue()`:
+
 1. `DataCue` (ID3 ArrayBuffer via `enableID3MetadataCues`)
 2. `VTTCue` with `cue.value = { key: 'SCTE35-OUT'|'SCTE35-IN', data: ArrayBuffer }` (hls.js EXT-X-DATERANGE via `enableDateRangeMetadataCues`)
 3. Legacy direct-property path (`cue.scte35Out`, `cue.attr['SCTE35-OUT']`) for older hls.js builds

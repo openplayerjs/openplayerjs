@@ -82,6 +82,7 @@ export class AdsPlugin implements PlayerPlugin {
   private readonly rawConfig: AdsPluginConfig;
   private strategy?: AdSessionStrategy;
   private scteUnsub?: () => void;
+  private adBlockUnsub?: () => void;
 
   constructor(config: AdsPluginConfig = {}) {
     this.rawConfig = config;
@@ -101,6 +102,16 @@ export class AdsPlugin implements PlayerPlugin {
     }
 
     this.strategy.init(ctx, cfg);
+
+    // `adBlockerFallback: { mode: 'ssai' }`: swap strategies for the rest of the session.
+    this.adBlockUnsub = ctx.events.on('ads:adblocker:ssai_fallback', () => {
+      this.adBlockUnsub?.();
+      this.scteUnsub?.();
+      this.scteUnsub = undefined;
+      this.strategy?.destroy();
+      this.strategy = new SsaiAdStrategy();
+      this.strategy.init(ctx, cfg);
+    });
 
     // Install dispatch proxies so that scheduler-initiated calls go through
     // AdsPlugin's own methods — enabling jest.spyOn(plugin, 'startBreak') etc.
@@ -143,6 +154,7 @@ export class AdsPlugin implements PlayerPlugin {
   }
 
   destroy(): void {
+    this.adBlockUnsub?.();
     this.scteUnsub?.();
     this.scteUnsub = undefined;
     this.strategy?.destroy();

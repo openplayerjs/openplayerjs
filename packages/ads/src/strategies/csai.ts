@@ -3,12 +3,14 @@ import type { PluginContext } from '@openplayerjs/core';
 import { getOverlayManager } from '@openplayerjs/core';
 
 import { AdDomManager } from '../ad-dom';
+import { hasAdTagHooks, isNetworkError, resolveAdTagUrl } from '../ad-tag';
 import { CaptionManager } from '../caption-manager';
 import { NON_LINEAR_POLL_INTERVAL_MS, SIMID_UNLOAD_TIMEOUT_MS } from '../constants';
 import { OmidSession } from '../omid';
 import { AdScheduler, getBreakIdFn } from '../schedule';
 import { SimidSession } from '../simid';
 import type {
+  AdBlockerFallbackConfig,
   AdDeliveryMode,
   AdSessionStrategy,
   AdsBreakConfig,
@@ -16,6 +18,7 @@ import type {
   AdsPluginConfig,
   AdsSource,
   AdsSourceType,
+  BreakAt,
   CsaiAdConfig,
   PodAd,
   ScteSource,
@@ -99,6 +102,10 @@ export type NormalizedCsaiConfig = {
   eventSink?: AdsPluginConfig['eventSink'];
   scteSource?: ScteSource;
   resolveScteUrl?: AdsPluginConfig['resolveScteUrl'];
+  targeting?: AdsPluginConfig['targeting'];
+  userId?: AdsPluginConfig['userId'];
+  adTagResolver?: AdsPluginConfig['adTagResolver'];
+  adBlockerFallback?: AdBlockerFallbackConfig;
 };
 
 /** Merge flat top-level fields with the `csai` sub-config (sub-config wins). */
@@ -141,6 +148,10 @@ function normalizeCsaiConfig(config: AdsPluginConfig): NormalizedCsaiConfig {
     eventSink: merged.eventSink,
     scteSource: config.hybrid?.scteSource,
     resolveScteUrl: config.hybrid?.resolveScteUrl,
+    targeting: merged.targeting,
+    userId: merged.userId,
+    adTagResolver: merged.adTagResolver,
+    adBlockerFallback: merged.adBlockerFallback,
   };
 }
 
@@ -198,6 +209,9 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   private contentMedia?: HTMLMediaElement;
   private contentHadControls = false;
   private startingBreak = false;
+  private startingBreakAt?: BreakAt;
+  private houseAdsActive = false;
+  private clientAdsBlocked = false;
   private userPlayIntent = false;
   /** @internal */ forcedMuteUntilInteraction = false;
   private syncingVolume = false;
@@ -263,6 +277,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       ctx.events.on('source:set', () => {
         this.scheduler.reset();
         this.startingBreak = false;
+        this.houseAdsActive = false;
         this.clearSession();
         this.active = false;
         this.contentMedia = undefined;
@@ -516,7 +531,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     kind: 'preroll' | 'midroll' | 'postroll' | 'auto',
     opts?: { suppressResume?: boolean }
   ): Promise<void> {
-    if (this.active || this.startingBreak) return;
+    if (this.active || this.startingBreak || this.clientAdsBlocked) return;
     const id = this.scheduler.getBreakId(b);
     const once = b.once !== false;
     if (once && this.scheduler.playedBreaks.has(id)) return;
@@ -525,6 +540,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     if (waterfallSources && waterfallSources.length > 1) {
       if (once) this.scheduler.playedBreaks.add(id);
       this.startingBreak = true;
+      this.startingBreakAt = b.at;
       this.bus.emit('ads:break:start', { id, kind, at: b.at });
       try {
         for (let i = 0; i < waterfallSources.length; i++) {
@@ -551,6 +567,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     if (!input) return;
     if (once) this.scheduler.playedBreaks.add(id);
     this.startingBreak = true;
+    this.startingBreakAt = b.at;
     this.bus.emit('ads:break:start', { id, kind, at: b.at });
     try {
       await this._dispatchPlayBreakFromVast(
@@ -592,7 +609,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     meta: { kind: 'preroll' | 'midroll' | 'postroll' | 'auto' | 'manual'; id: string; sourceType?: AdsSourceType },
     opts?: { suppressResumeOnError?: boolean; suppressResumeOnSuccess?: boolean }
   ): Promise<boolean> {
-    if (this.active) return false;
+    if (this.active || this.clientAdsBlocked) return false;
 
     this.dom.ensureOverlayMounted(this.ctx.core.media);
     const { media } = this.ctx.core;
@@ -602,19 +619,41 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     this.log('requested', requestPayload, meta);
     this.resumeAfter = this.cfg.resumeContent !== false && meta.kind !== 'postroll';
 
+    // The tag actually requested, once the hooks have rewritten it.
+    let request = input;
+    let blocked = false;
     const raw = new RawVastDoc(
-      () => this._dispatchGetVastXmlText(input),
+      () => this._dispatchGetVastXmlText(request),
       (xmlText) => this._dispatchBuildParsedForNonLinear(xmlText)
     );
 
     try {
       let parsed: VastParsed;
       if (input.kind === 'url') {
+        let url = input.value;
+        // Only awaited when configured: the waterfall walks sources on microtask timing.
+        if (hasAdTagHooks(this.cfg)) {
+          const resolved = await resolveAdTagUrl(url, this.cfg, {
+            breakId: meta.id,
+            at: (this.startingBreak ? this.startingBreakAt : undefined) ?? 'preroll',
+            adType: meta.sourceType ?? 'VAST',
+            contentSrc: media?.currentSrc,
+          });
+          if (resolved === null) {
+            this.finishUnplayed(meta, opts?.suppressResumeOnError);
+            return false;
+          }
+          url = resolved;
+          request = { kind: 'url', value: url };
+        }
         try {
-          parsed = await this.vastClient.get(input.value);
+          parsed = await this.vastClient.get(url);
         } catch (e) {
           const doc = await raw.load();
-          if (!doc) throw e;
+          if (!doc) {
+            blocked = isNetworkError(e);
+            throw e;
+          }
           parsed = await this.vastClient.parseVAST(doc);
         }
       } else {
@@ -686,14 +725,66 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       });
       return true;
     } catch (err) {
+      const fallback = this.cfg.adBlockerFallback;
+      if (blocked && fallback && !this.houseAdsActive) return this.handleAdBlockerFallback(fallback, meta, opts);
       const message = err instanceof Error ? err.message : String(err);
       this.bus.emit('ads:error', { message, error: err });
-      this.finish({
-        resume: meta.kind !== 'postroll' && (this.userPlayIntent || this.resumeAfter),
-        suppressResume: opts?.suppressResumeOnError,
-      });
+      this.finishUnplayed(meta, opts?.suppressResumeOnError);
       return false;
     }
+  }
+
+  /** Ends a break that never started playing. */
+  private finishUnplayed(meta: BreakMeta, suppressResume?: boolean) {
+    this.finish({
+      resume: meta.kind !== 'postroll' && (this.userPlayIntent || this.resumeAfter),
+      suppressResume,
+    });
+  }
+
+  private async handleAdBlockerFallback(
+    fallback: AdBlockerFallbackConfig,
+    meta: BreakMeta,
+    opts?: { suppressResumeOnError?: boolean; suppressResumeOnSuccess?: boolean }
+  ): Promise<boolean> {
+    if (fallback.mode === 'skip') {
+      this.finishUnplayed(meta, opts?.suppressResumeOnError);
+      return false;
+    }
+
+    if (fallback.mode === 'ssai') {
+      // Resume first: AdsPlugin destroys this strategy while handling the event.
+      this.clientAdsBlocked = true;
+      this.scheduler.resolvedBreaks = [];
+      this.scheduler.pendingPercentBreaks = [];
+      this.finishUnplayed(meta);
+      this.bus.emit('ads:adblocker:ssai_fallback', { break: meta });
+      return false;
+    }
+
+    this.houseAdsActive = true;
+    this.scheduler.resolvedBreaks = [...fallback.breaks];
+    this.scheduler.pendingPercentBreaks = [];
+    const [first] = fallback.breaks;
+    const playable =
+      first &&
+      this.scheduler.getVastInputFromBreak(first).input &&
+      !(first.once !== false && this.scheduler.playedBreaks.has(this.scheduler.getBreakId(first)));
+    if (!playable) {
+      this.finishUnplayed(meta);
+      return false;
+    }
+    // The blocked break is over as far as `startBreak`'s re-entrancy guard is concerned.
+    const wasStarting = this.startingBreak;
+    this.startingBreak = false;
+    try {
+      await this._dispatchStartBreak(first, meta.kind === 'manual' ? 'auto' : meta.kind, {
+        suppressResume: opts?.suppressResumeOnSuccess,
+      });
+    } finally {
+      this.startingBreak = wasStarting;
+    }
+    return true;
   }
 
   private emitLoaded(meta: BreakMeta, count: number) {

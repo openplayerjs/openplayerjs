@@ -381,6 +381,10 @@ All fields are optional. When provided under `csai`, these override the flat equ
 | `omid`                    | `OmidConfig`                                                  | `{}`                               | OMID access mode (`'limited'` or `'domain'`)                                                                             |
 | `labels`                  | `{ skip?, advertisement?, adEnded? }`                         | —                                  | Custom text for the skip button and ad labels                                                                            |
 | `requestInterceptor`      | `(req: AdTagRequest) => AdTagRequest \| null \| Promise<...>` | —                                  | Called before every ad tag fetch; return `null` to suppress the request                                                  |
+| `targeting`               | `Record<string, string>`                                      | —                                  | Fills `{KEY}` macros in tag URLs; unmatched entries become query parameters                                              |
+| `userId`                  | `string \| (() => string \| Promise<string>)`                 | —                                  | Fills `{USER_ID}`, else appended as `ppid`                                                                               |
+| `adTagResolver`           | `(ctx: AdTagResolverContext) => string \| Promise<string>`    | —                                  | Returns the tag URL to fetch; `''` skips the request                                                                     |
+| `adBlockerFallback`       | `{ mode: 'skip' \| 'ssai' \| 'custom', breaks? }`             | —                                  | What to do when a VAST tag request cannot reach the server                                                               |
 | `eventSink`               | `(event: AdLifecycleEvent) => void`                           | —                                  | Receives structured lifecycle events (`request`, `impression`, `quartile`, `complete`, `skip`, `error`)                  |
 
 ### `SsaiAdConfig`
@@ -503,27 +507,28 @@ core.on('ads:error', ({ reason, error }) => {
 
 ### Event reference
 
-| Event                 | Payload                                                          | When it fires                            |
-| --------------------- | ---------------------------------------------------------------- | ---------------------------------------- |
-| `ads:requested`       | `string` (URL or `'[xml]'`)                                      | An ad tag request was sent               |
-| `ads:loaded`          | `{ break: { id, kind }, count }`                                 | VAST/VMAP parsed; ads are ready          |
-| `ads:break:start`     | `{ id, kind, at? }`                                              | An ad break is starting; content pauses  |
-| `ads:break:end`       | `{ id, kind, at? }`                                              | An ad break finished; content resumes    |
-| `ads:ad:start`        | `{ break: { id, kind }, index, sequence? }`                      | An individual ad started                 |
-| `ads:ad:end`          | `{ break: { id, kind }, index, sequence? }`                      | An individual ad finished                |
-| `ads:impression`      | `{ break: { id, kind }, index?, event? }`                        | Ad impression recorded                   |
-| `ads:quartile`        | `{ breakId, quartile: 25\|50\|75\|100 }`                         | Playback reached 25 / 50 / 75 / 100 %    |
-| `ads:timeupdate`      | `{ break: { id, kind }, currentTime, remainingTime?, duration }` | Ad time updated                          |
-| `ads:duration`        | `{ break: { id, kind }, duration }`                              | Ad total duration became known           |
-| `ads:skip`            | `{ break: { id, kind } \| null, reason }`                        | Ad was skipped                           |
-| `ads:clickthrough`    | `{ break: { id, kind }, url }`                                   | User clicked the ad                      |
-| `ads:pause`           | `{ break: { id, kind } }`                                        | Ad was paused                            |
-| `ads:resume`          | `{ break: { id, kind } }`                                        | Paused ad was resumed                    |
-| `ads:mute`            | `{ break: { id, kind } }`                                        | Ad was muted                             |
-| `ads:unmute`          | `{ break: { id, kind } }`                                        | Ad was unmuted                           |
-| `ads:volumeChange`    | `{ break: { id, kind }, volume, muted }`                         | Volume changed during ad                 |
-| `ads:allAdsCompleted` | `{ break: { id, kind } }`                                        | All scheduled breaks have finished       |
-| `ads:error`           | `{ reason?, error?, message?, owner? }`                          | Error during request, parse, or playback |
+| Event                         | Payload                                                          | When it fires                            |
+| ----------------------------- | ---------------------------------------------------------------- | ---------------------------------------- |
+| `ads:requested`               | `string` (URL or `'[xml]'`)                                      | An ad tag request was sent               |
+| `ads:loaded`                  | `{ break: { id, kind }, count }`                                 | VAST/VMAP parsed; ads are ready          |
+| `ads:break:start`             | `{ id, kind, at? }`                                              | An ad break is starting; content pauses  |
+| `ads:break:end`               | `{ id, kind, at? }`                                              | An ad break finished; content resumes    |
+| `ads:ad:start`                | `{ break: { id, kind }, index, sequence? }`                      | An individual ad started                 |
+| `ads:ad:end`                  | `{ break: { id, kind }, index, sequence? }`                      | An individual ad finished                |
+| `ads:impression`              | `{ break: { id, kind }, index?, event? }`                        | Ad impression recorded                   |
+| `ads:quartile`                | `{ breakId, quartile: 25\|50\|75\|100 }`                         | Playback reached 25 / 50 / 75 / 100 %    |
+| `ads:timeupdate`              | `{ break: { id, kind }, currentTime, remainingTime?, duration }` | Ad time updated                          |
+| `ads:duration`                | `{ break: { id, kind }, duration }`                              | Ad total duration became known           |
+| `ads:skip`                    | `{ break: { id, kind } \| null, reason }`                        | Ad was skipped                           |
+| `ads:clickthrough`            | `{ break: { id, kind }, url }`                                   | User clicked the ad                      |
+| `ads:pause`                   | `{ break: { id, kind } }`                                        | Ad was paused                            |
+| `ads:resume`                  | `{ break: { id, kind } }`                                        | Paused ad was resumed                    |
+| `ads:mute`                    | `{ break: { id, kind } }`                                        | Ad was muted                             |
+| `ads:unmute`                  | `{ break: { id, kind } }`                                        | Ad was unmuted                           |
+| `ads:volumeChange`            | `{ break: { id, kind }, volume, muted }`                         | Volume changed during ad                 |
+| `ads:allAdsCompleted`         | `{ break: { id, kind } }`                                        | All scheduled breaks have finished       |
+| `ads:adblocker:ssai_fallback` | `{ break: { id, kind } }`                                        | Client-side ads were blocked; now SSAI   |
+| `ads:error`                   | `{ reason?, error?, message?, owner? }`                          | Error during request, parse, or playback |
 
 `kind` is `'preroll' | 'midroll' | 'postroll' | 'auto' | 'manual'` for CSAI/Hybrid, or `'ssai'` for SSAI.
 
@@ -582,6 +587,30 @@ new AdsPlugin({
 ```
 
 ---
+
+## Targeting, header bidding and user ID
+
+Every VAST tag URL passes through `targeting`/`userId`, then `adTagResolver`, then `requestInterceptor`.
+The VMAP document request itself does not.
+
+```ts
+new AdsPlugin({
+  breaks: [{ at: 'preroll', source: { type: 'VAST', src: 'https://ads.example.com/vast?sec={section}' } }],
+  targeting: { section: 'sports' },
+  userId: () => getPublisherId(),
+  adTagResolver: async ({ url, at }) => (await runAuction(url, at)) ?? url,
+});
+```
+
+## Ad-blocker fallback
+
+`adBlockerFallback` applies when a VAST tag request fails at the network level (ad blocker, DNS block,
+offline). HTTP error responses, VAST parse errors and empty responses still emit `ads:error`, as does a
+failed VMAP request.
+
+- `{ mode: 'skip' }` skips the break without an error.
+- `{ mode: 'custom', breaks }` replaces the schedule and plays the first of `breaks` immediately.
+- `{ mode: 'ssai' }` stops client-side ads, emits `ads:adblocker:ssai_fallback` and watches for SSAI cues.
 
 ## `requestInterceptor` — modify or suppress ad tag requests
 
