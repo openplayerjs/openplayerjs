@@ -527,3 +527,23 @@ describe('AdScheduler.rebuild', () => {
     expect(sched.vmapPending).toBe(false);
   });
 });
+
+describe('parseVmapTimeOffsetFn – HH:MM:SS timecode edge cases', () => {
+  it('parses fractional seconds and multi-digit fields', () => {
+    expect(parseVmapTimeOffsetFn('00:00:07.250')).toEqual({ at: 7.25 });
+    expect(parseVmapTimeOffsetFn('100:00:00')).toEqual({ at: 360000 });
+  });
+
+  it('trims surrounding whitespace before matching', () => {
+    expect(parseVmapTimeOffsetFn('  00:01:30  ')).toEqual({ at: 90 });
+  });
+
+  it('a zero timecode is a valid offset of 0 (not preroll)', () => {
+    expect(parseVmapTimeOffsetFn('00:00:00')).toEqual({ at: 0 });
+  });
+
+  it('colon strings that are not HH:MM:SS fall back to preroll', () => {
+    expect(parseVmapTimeOffsetFn('01:30')).toEqual({ at: 'preroll' });
+    expect(parseVmapTimeOffsetFn('aa:bb:cc')).toEqual({ at: 'preroll' });
+  });
+});

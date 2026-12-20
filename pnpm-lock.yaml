@@ -311,18 +311,14 @@ importers:
   packages/ads:
     dependencies:
       '@dailymotion/vast-client':
-        specifier: 6.4.5
-        version: 6.4.5
+        specifier: 6.5.0
+        version: 6.5.0
       '@dailymotion/vmap':
         specifier: 3.3.3
         version: 3.3.3
       '@openplayerjs/core':
         specifier: workspace:^
         version: link:../core
-    devDependencies:
-      '@types/dailymotion__vast-client':
-        specifier: 6.4.1
-        version: 6.4.1
 
   packages/core: {}
 
@@ -332,7 +328,7 @@ importers:
         specifier: workspace:^
         version: link:../core
       hls.js:
-        specifier: '>=1.0.0'
+        specifier: ^1.7.0
         version: 1.7.5
 
   packages/player:
@@ -1091,8 +1087,8 @@ packages:
     peerDependencies:
       postcss: ^8.4
 
-  '@dailymotion/vast-client@6.4.5':
-    resolution: {integrity: sha512-mqWYNFf8lg7AxEEV8DwQyUbF90SEG2SMycf4c3PC2IZ7G9C8JRSu3e5XUesE72lrWw+mI+KOUd8GtrHBuHR1Zw==}
+  '@dailymotion/vast-client@6.5.0':
+    resolution: {integrity: sha512-vVt1DOUrbHAnDvxsuiuCSVWgHiESWCkEd6T+ASEhZDlCT3sTNZydjSBbzX+82HIqYiDTwbtIB0RwVdZhikdtdQ==}
     engines: {node: '>=12.22.1'}
 
   '@dailymotion/vmap@3.3.3':
@@ -1890,10 +1886,6 @@ packages:
 
   '@types/babel__traverse@7.28.0':
     resolution: {integrity: sha512-8PvcXf70gTDZBgt9ptxJ8elBeBjcLOAcOtoO/mPJjtji1+CdGbHgm77om1GrsPxsiE+uXIpNSK64UYaIwQXd4Q==}
-
-  '@types/dailymotion__vast-client@6.4.1':
-    resolution: {integrity: sha512-59S+ACBPym4xa70whr+bkOQmCsPSZTxsQEgXqbAc4eEz4PIp26CLLhstxwYhKsbE2eLvDjdKMxuXQN9E3UuSKw==}
-    deprecated: This is a stub types definition. @dailymotion/vast-client provides its own type definitions, so you do not need this installed.
 
   '@types/esrecurse@4.3.1':
     resolution: {integrity: sha512-xJBAbDifo5hpffDBuHl0Y8ywswbiAp/Wi7Y/GtAgSlZyIABppyurxVueOPE8LUQOxdlgi6Zqce7uoEpqNTeiUw==}
@@ -6274,7 +6266,7 @@ snapshots:
     dependencies:
       postcss: 8.5.33
 
-  '@dailymotion/vast-client@6.4.5':
+  '@dailymotion/vast-client@6.5.0':
     dependencies:
       '@xmldom/xmldom': 0.9.12
 
@@ -7081,10 +7073,6 @@ snapshots:
   '@types/babel__traverse@7.28.0':
     dependencies:
       '@babel/types': 7.29.8
-
-  '@types/dailymotion__vast-client@6.4.1':
-    dependencies:
-      '@dailymotion/vast-client': 6.4.5
 
   '@types/esrecurse@4.3.1': {}
 

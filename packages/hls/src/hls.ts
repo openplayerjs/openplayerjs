@@ -38,6 +38,11 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
   private HlsClass: typeof Hls;
   private hlsConfig: Partial<HlsConfig>;
   private seenCueIds = new Set<string>();
+  /** Bumped on detach so a deferred report from a previous source is dropped. */
+  private session = 0;
+  private airPlaySource: HTMLSourceElement | null = null;
+  /** The page's own `disableRemotePlayback`, held while attached. */
+  private remotePlaybackDisabled: boolean | null = null;
 
   constructor(config: HlsEngineConfig = {}) {
     super();
@@ -54,7 +59,9 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
 
   canPlay(source: MediaSource) {
     if (!this.HlsClass.isSupported()) return false;
-    if (source.type === 'application/x-mpegURL' || source.type === 'application/vnd.apple.mpegurl') return true;
+    // MIME types are case-insensitive.
+    const type = source.type?.toLowerCase();
+    if (type === 'application/x-mpegurl' || type === 'application/vnd.apple.mpegurl') return true;
     try {
       const u = new URL(source.src, window.location.href);
       return u.pathname.endsWith('.m3u8');
@@ -68,6 +75,8 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
     this.bindCommands(ctx);
 
     const autoStartLoad = ctx.media.autoplay || ctx.media.preload !== 'none';
+    // Read before hls.js touches it: it disables remote playback under ManagedMediaSource.
+    this.remotePlaybackDisabled = ctx.media.disableRemotePlayback;
 
     this.adapter = new this.HlsClass({
       autoStartLoad,
@@ -80,6 +89,9 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
       // any engine-specific event coupling.
       enableDateRangeMetadataCues: true,
       enableID3MetadataCues: true,
+      // hls.js would otherwise schedule in-stream interstitial ads on its own, outside the
+      // player's controls and ads plugin. Opt in through the engine config.
+      enableInterstitialPlayback: false,
       ...this.hlsConfig,
     });
     this.adapter.loadSource(ctx.activeSource?.src || '');
@@ -115,6 +127,7 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
 
     this.onAdapterEvent(this.HlsClass.Events.MANIFEST_PARSED, () => ctx.events.emit('loadedmetadata'));
     this.onAdapterEvent(this.HlsClass.Events.MEDIA_ATTACHED, () => {
+      this.addAirPlaySource(ctx.media, ctx.activeSource?.src);
       if (ctx.media.autoplay && this.canHandlePlayback(ctx)) {
         ctx.surface.muted = true;
         void ctx.surface.play();
@@ -156,31 +169,60 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
             if (!this.attemptedErrorRecovery || now - this.attemptedErrorRecovery > ERROR_RECOVERY_THROTTLE_MS) {
               this.attemptedErrorRecovery = now;
               this.adapter?.recoverMediaError();
+            } else if (
+              !this.recoverSwapAudioCodecTimestamp ||
+              now - this.recoverSwapAudioCodecTimestamp > ERROR_RECOVERY_THROTTLE_MS
+            ) {
+              this.recoverSwapAudioCodecTimestamp = now;
+              this.adapter?.swapAudioCodec();
+              this.adapter?.recoverMediaError();
             } else {
-              if (
-                !this.recoverSwapAudioCodecTimestamp ||
-                now - this.recoverSwapAudioCodecTimestamp > ERROR_RECOVERY_THROTTLE_MS
-              ) {
-                this.recoverSwapAudioCodecTimestamp = now;
-                this.adapter?.swapAudioCodec();
-                this.adapter?.recoverMediaError();
-              }
+              this.reportFailure(ctx);
             }
             break;
           }
           case this.HlsClass.ErrorTypes.NETWORK_ERROR:
-            // All retries and media options have been exhausted.
-            // Immediately trying to restart loading could cause loop loading.
-            // Consider modifying loading policies to best fit your asset and network
-            // conditions (manifestLoadPolicy, playlistLoadPolicy, fragLoadPolicy).
+            // hls.js has exhausted its retries (manifestLoadPolicy, playlistLoadPolicy,
+            // fragLoadPolicy). Restarting here could loop; report it and leave the adapter
+            // alive so an integrator can still call startLoad().
+            this.reportFailure(ctx);
             break;
           default:
             this.adapter?.destroy();
             this.adapter = null;
+            this.reportFailure(ctx);
             break;
         }
       }
     });
+  }
+
+  /**
+   * Surfaces an unrecoverable error as the player's `error` event, which drives the error
+   * state and source fallback. Deferred: fallback detaches this adapter, which must not
+   * happen while hls.js is still dispatching to its own listeners.
+   */
+  private reportFailure(ctx: MediaEngineContext): void {
+    const session = this.session;
+    queueMicrotask(() => {
+      if (session === this.session) ctx.events.emit('error', null);
+    });
+  }
+
+  /**
+   * AirPlay needs a URL the receiver can load, which a ManagedMediaSource object URL is not.
+   * WebKit's pattern is a second, native HLS `<source>`, which also lets remote playback be
+   * turned back on. Re-applied on every attach, because hls.js replaces the source children.
+   */
+  private addAirPlaySource(media: HTMLMediaElement, src: string | undefined): void {
+    if (!src || this.remotePlaybackDisabled || !media.disableRemotePlayback) return;
+    this.airPlaySource?.remove();
+    const source = document.createElement('source');
+    source.type = 'application/x-mpegURL';
+    source.src = src;
+    media.appendChild(source);
+    media.disableRemotePlayback = false;
+    this.airPlaySource = source;
   }
 
   private ensurePlaybackOwnership(ctx: MediaEngineContext): boolean {
@@ -210,7 +252,7 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
    * when the ad ends (or on any teardown path).
    */
   attachMedia(video: HTMLVideoElement, src: string): () => void {
-    const hls = new this.HlsClass({ autoStartLoad: true, ...this.hlsConfig });
+    const hls = new this.HlsClass({ autoStartLoad: true, enableInterstitialPlayback: false, ...this.hlsConfig });
     hls.loadSource(src);
     hls.attachMedia(video);
     return () => {
@@ -224,7 +266,7 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
     };
   }
 
-  detach(_ctx?: MediaEngineContext): void {
+  detach(ctx?: MediaEngineContext): void {
     this.unbindCommands();
     this.unbindMediaEvents();
     this.unbindAdapterEvents();
@@ -233,6 +275,16 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
     this.adapter = null;
     this.startedLoad = false;
     this.seenCueIds.clear();
+    this.airPlaySource?.remove();
+    this.airPlaySource = null;
+    // hls.js leaves this set, which the next attach would mistake for the page's choice.
+    if (ctx && this.remotePlaybackDisabled !== null) {
+      ctx.media.disableRemotePlayback = this.remotePlaybackDisabled;
+      this.remotePlaybackDisabled = null;
+    }
+    this.attemptedErrorRecovery = null;
+    this.recoverSwapAudioCodecTimestamp = null;
+    this.session++;
   }
 
   private onAdapterEvent(event: string, handler: HlsEventHandler) {

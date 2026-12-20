@@ -9,7 +9,7 @@ We appreciate the time you are spending to contribute to this project!
 ### Environment requirements
 
 - **pnpm 10+** — this repo uses `pnpm workspaces`; npm and yarn are not supported
-- **Node ≥ 24** — enforced in CI; use a version manager (e.g. `nvm`, `fnm`) to match
+- **Node 26** — `.nvmrc` holds the exact version CI uses (`nvm use` / `fnm use` pick it up)
 
 Install dependencies from the repo root:
 
@@ -262,7 +262,7 @@ automatically:
 
 | Hook          | What it does                                                          |
 | ------------- | --------------------------------------------------------------------- |
-| `pre-commit`  | Runs lint-staged (ESLint + Prettier + stylelint on changed files)     |
+| `pre-commit`  | lint-staged on staged files: Prettier, ESLint, and the Jest tests related to them (`--findRelatedTests`); stylelint for CSS |
 | `commit-msg`  | Runs commitlint to validate the commit message format                 |
 
 The commit will be aborted locally if either check fails, so you get feedback before pushing.

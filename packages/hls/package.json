@@ -12,8 +12,10 @@
   "types": "./dist/types/index.d.ts",
   "exports": {
     ".": {
-      "import": "./dist/index.js",
-      "types": "./dist/types/index.d.ts"
+      "import": {
+        "types": "./dist/types/index.d.ts",
+        "default": "./dist/index.js"
+      }
     }
   },
   "files": [
@@ -41,7 +43,7 @@
   },
   "peerDependencies": {
     "@openplayerjs/core": "workspace:^",
-    "hls.js": ">=1.0.0"
+    "hls.js": "^1.7.0"
   },
   "publishConfig": {
     "access": "public"

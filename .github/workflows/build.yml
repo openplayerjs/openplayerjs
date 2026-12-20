@@ -47,7 +47,7 @@ jobs:
           PATHSPECS=(
             '*.ts' '*.css' 'tsconfig*.json' 'rollup.config.mjs' 'postcss.config.cjs'
             'turbo.json' 'eslint.config.cjs' 'package.json' 'packages/*/package.json'
-            'pnpm-lock.yaml' 'pnpm-workspace.yaml'
+            'pnpm-lock.yaml' 'pnpm-workspace.yaml' 'scripts/*.cjs' 'scripts/__tests__/*.cjs' '.nvmrc'
           )
 
           if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BASE" 2>/dev/null; then
@@ -68,7 +68,7 @@ jobs:
         if: steps.changes.outputs.changed == 'true'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
-          node-version: 26.7.0
+          node-version-file: .nvmrc
           cache: pnpm
 
       - name: Install dependencies
@@ -82,6 +82,10 @@ jobs:
       - name: Lint (affected packages only)
         if: steps.changes.outputs.changed == 'true'
         run: pnpm exec turbo run lint --affected
+
+      - name: Script tests (node --test)
+        if: steps.changes.outputs.changed == 'true'
+        run: pnpm run test:scripts
 
       - name: Type check
         if: steps.changes.outputs.changed == 'true'

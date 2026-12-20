@@ -12,8 +12,10 @@
   "types": "./dist/types/index.d.ts",
   "exports": {
     ".": {
-      "import": "./dist/index.js",
-      "types": "./dist/types/index.d.ts"
+      "import": {
+        "types": "./dist/types/index.d.ts",
+        "default": "./dist/index.js"
+      }
     }
   },
   "files": [
@@ -45,14 +47,11 @@
     "watch": "rollup -c rollup.config.cjs --watch"
   },
   "dependencies": {
-    "@dailymotion/vast-client": "6.4.5",
+    "@dailymotion/vast-client": "6.5.0",
     "@dailymotion/vmap": "3.3.3"
   },
   "peerDependencies": {
     "@openplayerjs/core": "workspace:^"
-  },
-  "devDependencies": {
-    "@types/dailymotion__vast-client": "6.4.1"
   },
   "publishConfig": {
     "access": "public"

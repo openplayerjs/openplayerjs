@@ -2,7 +2,7 @@
  * @openplayerjs/hls
  *
  * HLS streaming engine for OpenPlayerJS, powered by hls.js.
- * Peer dependency: @openplayerjs/core, hls.js >=1.0
+ * Peer dependency: @openplayerjs/core, hls.js ^1.7
  *
  * ESM usage:
  *   import { HlsMediaEngine } from '@openplayerjs/hls';

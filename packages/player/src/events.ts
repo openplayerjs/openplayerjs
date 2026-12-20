@@ -77,9 +77,11 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
       case 'Enter':
       case ' ':
       case 'Spacebar': {
-        await togglePlayback(core);
+        // Cancel before toggling: the browser applies the default action (Space scrolls) and
+        // propagation once dispatch returns, so a preventDefault() after an await is too late.
         e.preventDefault();
         e.stopPropagation();
+        await togglePlayback(core);
         break;
       }
       // End key ends video
@@ -256,6 +258,10 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
     bindings?.showLoader(false);
     bindings?.showButton(true);
   });
+  const offError = core.events.on('error', () => {
+    // Core handles `error` first: it only reaches this state when there's no source left to try.
+    if (core.state.current === 'error') bindings?.showLoader(false);
+  });
 
   return () => {
     keyTarget.removeEventListener('click', onPointer);
@@ -276,5 +282,6 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
     offPause();
     offPlaying();
     offEnded();
+    offError();
   };
 }

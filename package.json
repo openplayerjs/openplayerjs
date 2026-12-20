@@ -16,8 +16,8 @@
   "scripts": {
     "prepare": "husky",
     "postinstall": "playwright install chromium",
-    "build": "pnpm run clean && pnpm run build:types && turbo run build:bundles build:css --force",
-    "build:types": "tsc -b tsconfig.references.json",
+    "build": "pnpm run clean && pnpm run build:types && turbo run build:bundles build:css",
+    "build:types": "tsc -b tsconfig.references.json && node scripts/add-dts-extensions.cjs",
     "build:bundles": "turbo run build:bundles",
     "build:bundles:affected": "turbo run build:bundles --affected",
     "build:css": "turbo run build:css",
@@ -91,7 +91,7 @@
   },
   "engines": {
     "pnpm": "12.4.1",
-    "node": "26.7.0"
+    "node": "^26.3.0"
   },
   "packageManager": "pnpm@12.4.1"
 }
