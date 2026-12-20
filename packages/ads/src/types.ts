@@ -114,7 +114,6 @@ export type OmidConfig = {
 
 // ─── Strategy sub-configs ─────────────────────────────────────────────────────
 
-/** Options specific to CSAI (client-side ad insertion) delivery. */
 export type AdTagResolverContext = {
   /** Tag URL with targeting macros applied, before `requestInterceptor`. */
   url: string;
@@ -133,6 +132,7 @@ export type AdBlockerFallbackConfig =
   /** Replace the break schedule, e.g. with house ads, and play the first break now. */
   | { mode: 'custom'; breaks: AdsBreakConfig[] };
 
+/** Options specific to CSAI (client-side ad insertion) delivery. */
 export type CsaiAdConfig = {
   breaks?: AdsBreakConfig[];
   interceptPlayForPreroll?: boolean;
