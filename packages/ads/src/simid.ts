@@ -35,22 +35,31 @@ export { SIMID_CREATIVE, SIMID_MEDIA, SIMID_PLAYER } from './simid-protocol';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
+// Player error codes used in `reject` replies (SIMID "Error Codes").
+const ERROR_UNSPECIFIED = 1200;
+const ERROR_DURATION = 1202;
+const ERROR_NAVIGATION = 1214;
+
 export type SimidCallbacks = {
-  onSkip: () => void;
+  /** Return `false` if the ad cannot be skipped now; the creative's request is rejected. */
+  onSkip: () => boolean | void;
   onStop: () => void;
   onPause: () => void;
   onPlay: () => void;
   onClickThrough: (url: string) => void;
-  onTrackingEvent: (event: string, data?: unknown) => void;
+  /** A click-through the creative already opened itself; only tracking is needed. */
+  onCreativeClickThrough?: (url: string) => void;
+  /** Return `false` if the trackers were not sent; the creative's request is rejected. */
+  onTrackingEvent: (event: string, data?: unknown) => boolean | void;
   onFatal: (errorCode: number, reason: string) => void;
   onLog?: (data: unknown) => void;
   /**
    * Called when the creative requests a duration change (SIMID:Creative:requestChangeAdDuration).
-   * The handler receives the requested delta in seconds and resolve/reject callbacks.
+   * The handler receives the new ad duration in seconds (-2 = unknown) and resolve/reject callbacks.
    * If omitted the player auto-rejects the request.
    */
   onRequestChangeAdDuration?: (
-    durationChange: number,
+    duration: number,
     resolve: () => void,
     reject: (errorCode: number, reason: string) => void
   ) => void;
@@ -62,6 +71,8 @@ export type SimidCreativeInfo = {
   adParameters?: string;
   /** VAST <ClickThrough> URL for the ad. */
   clickThruUri?: string;
+  /** The player shows its own skip control for this ad. */
+  skippable?: boolean;
 };
 
 // ─── SimidSession ─────────────────────────────────────────────────────────────
@@ -84,6 +95,11 @@ export class SimidSession extends SimidRpcChannel {
       if (!this.destroyed) this.handleMessage(data);
     });
     this.bindMediaEvents();
+  }
+
+  /** True once the handshake began, i.e. there is a creative to tell the ad ended. */
+  get initialized(): boolean {
+    return this.initSent;
   }
 
   // ─── Message dispatch ─────────────────────────────────────────────────────
@@ -113,37 +129,47 @@ export class SimidSession extends SimidRpcChannel {
       // ── Creative → Player commands ───────────────────────────────────────
 
       case SIMID_CREATIVE.REQUEST_SKIP:
-        this.callbacks.onSkip();
+        if (this.callbacks.onSkip() === false) this.sendReject(incomingId, ERROR_UNSPECIFIED, 'Ad cannot be skipped');
+        else this.sendResolve(incomingId);
         break;
 
       case SIMID_CREATIVE.REQUEST_STOP:
         this.callbacks.onStop();
+        this.sendResolve(incomingId);
         break;
 
       case SIMID_CREATIVE.REQUEST_PAUSE:
         this.callbacks.onPause();
+        this.sendResolve(incomingId);
         break;
 
       case SIMID_CREATIVE.REQUEST_PLAY:
         this.callbacks.onPlay();
+        this.sendResolve(incomingId);
         break;
 
-      case SIMID_CREATIVE.CLICK_THROUGH: {
-        const url = String(data.args?.url || data.args?.clickThroughUrl || '');
-        if (url) this.callbacks.onClickThrough(url);
+      case SIMID_CREATIVE.CLICK_THROUGH:
+      case 'SIMID:Creative:clickThrough': // pre-spec name
+        this.onClickThru(incomingId, data.args);
         break;
-      }
 
       case SIMID_CREATIVE.REPORT_TRACKING: {
         const trackingEvent = String(data.args?.event || data.args?.trackingEvent || '');
-        this.callbacks.onTrackingEvent(trackingEvent, data.args);
+        if (this.callbacks.onTrackingEvent(trackingEvent, data.args) === false) {
+          this.sendReject(incomingId, ERROR_UNSPECIFIED, 'Trackers were not sent');
+        } else {
+          this.sendResolve(incomingId);
+        }
         break;
       }
 
       case SIMID_CREATIVE.REQUEST_FULLSCREEN: {
         const container = (this.iframe.closest('.op-ads') as HTMLElement) ?? this.iframe.parentElement;
         if (container?.requestFullscreen) {
-          container.requestFullscreen().catch(() => this.sendReject(incomingId, 403, 'Fullscreen denied'));
+          container.requestFullscreen().then(
+            () => this.sendResolve(incomingId),
+            () => this.sendReject(incomingId, 403, 'Fullscreen denied')
+          );
         } else {
           this.sendReject(incomingId, 403, 'Fullscreen not supported');
         }
@@ -151,25 +177,30 @@ export class SimidSession extends SimidRpcChannel {
       }
 
       case SIMID_CREATIVE.REQUEST_RESIZE:
+        this.sendResolve(incomingId);
         void this.resize(this.iframe.offsetWidth || window.innerWidth, this.iframe.offsetHeight || window.innerHeight);
         break;
 
       case SIMID_CREATIVE.REQUEST_CHANGE_AD_DURATION: {
-        const durationChange = Number(data.args?.durationChange ?? data.args?.duration ?? 0);
+        const duration = Number(data.args?.duration ?? data.args?.durationChange ?? 0);
         if (this.callbacks.onRequestChangeAdDuration) {
           this.callbacks.onRequestChangeAdDuration(
-            durationChange,
+            duration,
             () => this.sendResolve(incomingId, {}),
             (errorCode, reason) => this.sendReject(incomingId, errorCode, reason)
           );
         } else {
-          this.sendReject(incomingId, 403, 'requestChangeAdDuration not supported');
+          this.sendReject(incomingId, ERROR_DURATION, 'requestChangeAdDuration not supported');
         }
         break;
       }
 
       case SIMID_CREATIVE.FATAL:
-        this.callbacks.onFatal(data.errorCode ?? 901, data.reason ?? 'Creative fatal error');
+      case 'SIMID:Creative:fatal': // pre-spec name
+        this.callbacks.onFatal(
+          Number(data.args?.errorCode ?? data.errorCode ?? 901),
+          String(data.args?.errorMessage ?? data.reason ?? 'Creative fatal error')
+        );
         break;
 
       case SIMID_CREATIVE.LOG:
@@ -178,6 +209,20 @@ export class SimidSession extends SimidRpcChannel {
 
       default:
         break;
+    }
+  }
+
+  /** `playerHandles: false` means the creative opens the landing page itself. */
+  private onClickThru(messageId: number, args: SimidMessage['args']): void {
+    const url = String(args?.url || args?.uri || args?.clickThroughUrl || '');
+    if (args?.playerHandles === false) {
+      this.callbacks.onCreativeClickThrough?.(url);
+      this.sendResolve(messageId);
+    } else if (url) {
+      this.sendResolve(messageId); // the spec wants the reply before navigating
+      this.callbacks.onClickThrough(url);
+    } else {
+      this.sendReject(messageId, ERROR_NAVIGATION, 'Invalid URI');
     }
   }
 
@@ -263,7 +308,7 @@ export class SimidSession extends SimidRpcChannel {
       fullscreen: !!document.fullscreenElement,
       fullscreenAllowed: true,
       variableDurationAllowed: typeof this.callbacks.onRequestChangeAdDuration === 'function',
-      skippableState: 'notSkippable',
+      skippableState: this.creativeInfo?.skippable ? 'playerHandles' : 'notSkippable',
       version: '1.2',
       // ── SIMID 1.2 optional fields ────────────────────────────────────────
       siteUrl: typeof window !== 'undefined' ? window.location.href : '',
@@ -362,19 +407,10 @@ export class SimidSession extends SimidRpcChannel {
     return this.send(SIMID_PLAYER.AD_STOPPED).catch(() => undefined);
   }
 
-  skip(): void {
-    if (this.destroyed) return;
-    try {
-      this.postMsg({
-        type: SIMID_PLAYER.AD_SKIPPED,
-        messageId: this.nextMsgId(),
-        sessionId: this.sessionId || undefined,
-        timestamp: Date.now(),
-        args: {},
-      });
-    } catch {
-      /* ignore */
-    }
+  /** Like `stop()`, for an ad the user skipped. Resolves once the creative replies. */
+  skip(): Promise<unknown> {
+    if (this.destroyed) return Promise.resolve();
+    return this.send(SIMID_PLAYER.AD_SKIPPED).catch(() => undefined);
   }
 
   volumeChange(volume: number, muted: boolean): void {

@@ -5,6 +5,10 @@ import { OmidSession } from '../src/omid';
 
 /** `window` view for stubbing the ambient OMID SDK global without `any`. */
 const winOmid = window as unknown as { OmidSessionClient?: unknown };
+/** The published client puts its API under `default`. */
+const install = (sdk: unknown) => {
+  winOmid.OmidSessionClient = { default: sdk };
+};
 
 function makeVideo(): HTMLVideoElement {
   const v = document.createElement('video');
@@ -18,12 +22,14 @@ function makeOmidSdk(overrides: Record<string, unknown> = {}) {
   const adSession = {
     start: jest.fn(),
     finish: jest.fn(),
-    triggerSessionStart: jest.fn(),
-    error: jest.fn(),
+    setCreativeType: jest.fn(),
+    setImpressionType: jest.fn(),
+    // Confirms the session straight away, so events are reported as they are made.
+    registerSessionObserver: jest.fn((observer: (event: { type: string }) => void) =>
+      observer({ type: 'sessionStart' })
+    ),
   };
-  const videoEvents = {
-    impressionOccurred: jest.fn(),
-    loaded: jest.fn(),
+  const mediaEvents = {
     start: jest.fn(),
     firstQuartile: jest.fn(),
     midpoint: jest.fn(),
@@ -40,24 +46,21 @@ function makeOmidSdk(overrides: Record<string, unknown> = {}) {
   };
   const adEvents = {
     impressionOccurred: jest.fn(),
+    loaded: jest.fn(),
   };
 
   const sdk = {
     Partner: jest.fn().mockImplementation(() => ({})),
     VerificationScriptResource: jest.fn().mockImplementation(() => ({})),
-    Context: jest.fn().mockImplementation(() => ({
-      setVideoElement: jest.fn(),
-      setAccessMode: jest.fn(),
-    })),
+    Context: jest.fn().mockImplementation(() => ({ setVideoElement: jest.fn() })),
     AdSession: jest.fn().mockImplementation(() => adSession),
-    VideoEvents: jest.fn().mockImplementation(() => videoEvents),
+    MediaEvents: jest.fn().mockImplementation(() => mediaEvents),
     AdEvents: jest.fn().mockImplementation(() => adEvents),
     VastProperties: jest.fn().mockImplementation(() => ({})),
-    AccessMode: { FULL: 'full', DOMAIN: 'domain', LIMITED: 'limited' },
     ...overrides,
   };
 
-  return { sdk, adSession, videoEvents, adEvents };
+  return { sdk, adSession, mediaEvents, adEvents };
 }
 
 describe('OmidSession', () => {
@@ -74,8 +77,8 @@ describe('OmidSession', () => {
     expect(OmidSession.isAvailable()).toBe(false);
   });
 
-  it('isAvailable() returns true when OmidSessionClient is on window', () => {
-    winOmid.OmidSessionClient = {};
+  it('isAvailable() returns true when the session client is on window', () => {
+    install(makeOmidSdk().sdk);
     expect(OmidSession.isAvailable()).toBe(true);
   });
 
@@ -105,7 +108,7 @@ describe('OmidSession', () => {
 
   it('creates AdSession and calls start() in constructor', () => {
     const { sdk, adSession } = makeOmidSdk();
-    winOmid.OmidSessionClient = sdk;
+    install(sdk);
 
     new OmidSession(makeVideo(), verifications);
 
@@ -113,18 +116,18 @@ describe('OmidSession', () => {
     expect(adSession.start).toHaveBeenCalledTimes(1);
   });
 
-  it('creates VideoEvents with the AdSession', () => {
+  it('creates MediaEvents with the AdSession', () => {
     const { sdk, adSession } = makeOmidSdk();
-    winOmid.OmidSessionClient = sdk;
+    install(sdk);
 
     new OmidSession(makeVideo(), verifications);
 
-    expect(sdk.VideoEvents).toHaveBeenCalledWith(expect.objectContaining(adSession));
+    expect(sdk.MediaEvents).toHaveBeenCalledWith(expect.objectContaining(adSession));
   });
 
   it('creates VerificationScriptResource for each verification', () => {
     const { sdk } = makeOmidSdk();
-    winOmid.OmidSessionClient = sdk;
+    install(sdk);
 
     new OmidSession(makeVideo(), [
       { vendor: 'a.com', scriptUrl: 'https://a.com/s.js', params: '' },
@@ -136,7 +139,7 @@ describe('OmidSession', () => {
 
   it('sets video element on context if method is available', () => {
     const { sdk } = makeOmidSdk();
-    winOmid.OmidSessionClient = sdk;
+    install(sdk);
     const video = makeVideo();
 
     new OmidSession(video, verifications);
@@ -148,125 +151,124 @@ describe('OmidSession', () => {
 
   // ─── impression() ────────────────────────────────────────────────────────────
 
-  it('impression() calls triggerSessionStart and adEvents.impressionOccurred', () => {
-    const { sdk, adSession, adEvents } = makeOmidSdk();
-    winOmid.OmidSessionClient = sdk;
+  it('impression() calls adEvents.impressionOccurred', () => {
+    const { sdk, adEvents } = makeOmidSdk();
+    install(sdk);
 
     const session = new OmidSession(makeVideo(), verifications);
     session.impression();
 
-    expect(adSession.triggerSessionStart).toHaveBeenCalledTimes(1);
     expect(adEvents.impressionOccurred).toHaveBeenCalledTimes(1);
   });
 
   // ─── Video tracking events ────────────────────────────────────────────────────
 
-  it('loaded() calls videoEvents.loaded with VastProperties', () => {
-    const { sdk, videoEvents } = makeOmidSdk();
-    winOmid.OmidSessionClient = sdk;
+  it('loaded() calls adEvents.loaded with VastProperties', () => {
+    const { sdk, adEvents } = makeOmidSdk();
+    install(sdk);
 
     const session = new OmidSession(makeVideo(), verifications);
     session.loaded(true, 5, false, 'preroll');
 
-    expect(videoEvents.loaded).toHaveBeenCalledTimes(1);
+    expect(adEvents.loaded).toHaveBeenCalledTimes(1);
     expect(sdk.VastProperties).toHaveBeenCalledWith(true, 5, false, 'preroll');
   });
 
-  it('start() calls videoEvents.start with duration and volume', () => {
-    const { sdk, videoEvents } = makeOmidSdk();
-    winOmid.OmidSessionClient = sdk;
+  it('start() calls mediaEvents.start with duration and volume', () => {
+    const { sdk, mediaEvents } = makeOmidSdk();
+    install(sdk);
 
     const session = new OmidSession(makeVideo(), verifications);
     session.start(30, 0.8);
 
-    expect(videoEvents.start).toHaveBeenCalledWith(30, 0.8);
+    expect(mediaEvents.start).toHaveBeenCalledWith(30, 0.8);
   });
 
-  it('firstQuartile() delegates to videoEvents', () => {
-    const { sdk, videoEvents } = makeOmidSdk();
-    winOmid.OmidSessionClient = sdk;
+  it('firstQuartile() delegates to mediaEvents', () => {
+    const { sdk, mediaEvents } = makeOmidSdk();
+    install(sdk);
     const session = new OmidSession(makeVideo(), verifications);
     session.firstQuartile();
-    expect(videoEvents.firstQuartile).toHaveBeenCalledTimes(1);
+    expect(mediaEvents.firstQuartile).toHaveBeenCalledTimes(1);
   });
 
-  it('midpoint() delegates to videoEvents', () => {
-    const { sdk, videoEvents } = makeOmidSdk();
-    winOmid.OmidSessionClient = sdk;
+  it('midpoint() delegates to mediaEvents', () => {
+    const { sdk, mediaEvents } = makeOmidSdk();
+    install(sdk);
     const session = new OmidSession(makeVideo(), verifications);
     session.midpoint();
-    expect(videoEvents.midpoint).toHaveBeenCalledTimes(1);
+    expect(mediaEvents.midpoint).toHaveBeenCalledTimes(1);
   });
 
-  it('thirdQuartile() delegates to videoEvents', () => {
-    const { sdk, videoEvents } = makeOmidSdk();
-    winOmid.OmidSessionClient = sdk;
+  it('thirdQuartile() delegates to mediaEvents', () => {
+    const { sdk, mediaEvents } = makeOmidSdk();
+    install(sdk);
     const session = new OmidSession(makeVideo(), verifications);
     session.thirdQuartile();
-    expect(videoEvents.thirdQuartile).toHaveBeenCalledTimes(1);
+    expect(mediaEvents.thirdQuartile).toHaveBeenCalledTimes(1);
   });
 
-  it('complete() delegates to videoEvents', () => {
-    const { sdk, videoEvents } = makeOmidSdk();
-    winOmid.OmidSessionClient = sdk;
+  it('complete() delegates to mediaEvents', () => {
+    const { sdk, mediaEvents } = makeOmidSdk();
+    install(sdk);
     const session = new OmidSession(makeVideo(), verifications);
     session.complete();
-    expect(videoEvents.complete).toHaveBeenCalledTimes(1);
+    expect(mediaEvents.complete).toHaveBeenCalledTimes(1);
   });
 
-  it('pause() delegates to videoEvents', () => {
-    const { sdk, videoEvents } = makeOmidSdk();
-    winOmid.OmidSessionClient = sdk;
+  it('pause() delegates to mediaEvents', () => {
+    const { sdk, mediaEvents } = makeOmidSdk();
+    install(sdk);
     const session = new OmidSession(makeVideo(), verifications);
     session.pause();
-    expect(videoEvents.pause).toHaveBeenCalledTimes(1);
+    expect(mediaEvents.pause).toHaveBeenCalledTimes(1);
   });
 
-  it('resume() delegates to videoEvents', () => {
-    const { sdk, videoEvents } = makeOmidSdk();
-    winOmid.OmidSessionClient = sdk;
+  it('resume() delegates to mediaEvents', () => {
+    const { sdk, mediaEvents } = makeOmidSdk();
+    install(sdk);
     const session = new OmidSession(makeVideo(), verifications);
     session.resume();
-    expect(videoEvents.resume).toHaveBeenCalledTimes(1);
+    expect(mediaEvents.resume).toHaveBeenCalledTimes(1);
   });
 
-  it('skipped() delegates to videoEvents', () => {
-    const { sdk, videoEvents } = makeOmidSdk();
-    winOmid.OmidSessionClient = sdk;
+  it('skipped() delegates to mediaEvents', () => {
+    const { sdk, mediaEvents } = makeOmidSdk();
+    install(sdk);
     const session = new OmidSession(makeVideo(), verifications);
     session.skipped();
-    expect(videoEvents.skipped).toHaveBeenCalledTimes(1);
+    expect(mediaEvents.skipped).toHaveBeenCalledTimes(1);
   });
 
-  it('volumeChange() passes volume to videoEvents', () => {
-    const { sdk, videoEvents } = makeOmidSdk();
-    winOmid.OmidSessionClient = sdk;
+  it('volumeChange() passes volume to mediaEvents', () => {
+    const { sdk, mediaEvents } = makeOmidSdk();
+    install(sdk);
     const session = new OmidSession(makeVideo(), verifications);
     session.volumeChange(0.4);
-    expect(videoEvents.volumeChange).toHaveBeenCalledWith(0.4);
+    expect(mediaEvents.volumeChange).toHaveBeenCalledWith(0.4);
   });
 
-  it('playerStateChange() passes state to videoEvents', () => {
-    const { sdk, videoEvents } = makeOmidSdk();
-    winOmid.OmidSessionClient = sdk;
+  it('playerStateChange() passes state to mediaEvents', () => {
+    const { sdk, mediaEvents } = makeOmidSdk();
+    install(sdk);
     const session = new OmidSession(makeVideo(), verifications);
     session.playerStateChange('fullscreen');
-    expect(videoEvents.playerStateChange).toHaveBeenCalledWith('fullscreen');
+    expect(mediaEvents.playerStateChange).toHaveBeenCalledWith('fullscreen');
   });
 
-  it('adUserInteraction() passes type to videoEvents', () => {
-    const { sdk, videoEvents } = makeOmidSdk();
-    winOmid.OmidSessionClient = sdk;
+  it('adUserInteraction() passes type to mediaEvents', () => {
+    const { sdk, mediaEvents } = makeOmidSdk();
+    install(sdk);
     const session = new OmidSession(makeVideo(), verifications);
     session.adUserInteraction('click');
-    expect(videoEvents.adUserInteraction).toHaveBeenCalledWith('click');
+    expect(mediaEvents.adUserInteraction).toHaveBeenCalledWith('click');
   });
 
   // ─── destroy() ────────────────────────────────────────────────────────────────
 
   it('destroy() calls adSession.finish()', () => {
     const { sdk, adSession } = makeOmidSdk();
-    winOmid.OmidSessionClient = sdk;
+    install(sdk);
     const session = new OmidSession(makeVideo(), verifications);
     session.destroy();
     expect(adSession.finish).toHaveBeenCalledTimes(1);
@@ -274,7 +276,7 @@ describe('OmidSession', () => {
 
   it('destroy() is idempotent', () => {
     const { sdk, adSession } = makeOmidSdk();
-    winOmid.OmidSessionClient = sdk;
+    install(sdk);
     const session = new OmidSession(makeVideo(), verifications);
     session.destroy();
     session.destroy();
@@ -282,16 +284,16 @@ describe('OmidSession', () => {
   });
 
   it('methods are no-ops after destroy()', () => {
-    const { sdk, videoEvents } = makeOmidSdk();
-    winOmid.OmidSessionClient = sdk;
+    const { sdk, mediaEvents } = makeOmidSdk();
+    install(sdk);
     const session = new OmidSession(makeVideo(), verifications);
     session.destroy();
     session.start(30, 1);
     session.firstQuartile();
     session.pause();
-    expect(videoEvents.start).not.toHaveBeenCalled();
-    expect(videoEvents.firstQuartile).not.toHaveBeenCalled();
-    expect(videoEvents.pause).not.toHaveBeenCalled();
+    expect(mediaEvents.start).not.toHaveBeenCalled();
+    expect(mediaEvents.firstQuartile).not.toHaveBeenCalled();
+    expect(mediaEvents.pause).not.toHaveBeenCalled();
   });
 
   // ─── injectVerificationScript() ──────────────────────────────────────────────
@@ -309,20 +311,21 @@ describe('OmidSession', () => {
 
   // ─── accessMode ──────────────────────────────────────────────────────────────
 
-  it('passes limited access mode to context by default', () => {
+  it.each([
+    [undefined, 'limited'],
+    ['domain' as const, 'domain'],
+  ])('passes access mode %s to each verification resource as %s', (mode, expected) => {
     const { sdk } = makeOmidSdk();
-    winOmid.OmidSessionClient = sdk;
-    new OmidSession(makeVideo(), verifications); // default 'limited'
-    const ctxInstance = sdk.Context.mock.results[0].value;
-    expect(ctxInstance.setAccessMode).toHaveBeenCalledWith('limited');
-  });
+    install(sdk);
 
-  it('passes domain access mode when specified', () => {
-    const { sdk } = makeOmidSdk();
-    winOmid.OmidSessionClient = sdk;
-    new OmidSession(makeVideo(), verifications, 'domain');
-    const ctxInstance = sdk.Context.mock.results[0].value;
-    expect(ctxInstance.setAccessMode).toHaveBeenCalledWith('domain');
+    new OmidSession(makeVideo(), verifications, mode);
+
+    expect(sdk.VerificationScriptResource).toHaveBeenCalledWith(
+      'https://test.com/omid.js',
+      'test.com-omid',
+      'ctx=1',
+      expected
+    );
   });
 
   // ─── SDK constructor errors ───────────────────────────────────────────────────
@@ -333,7 +336,7 @@ describe('OmidSession', () => {
         throw new Error('SDK init failed');
       }),
     });
-    winOmid.OmidSessionClient = sdk;
+    install(sdk);
 
     let session: OmidSession | undefined;
     expect(() => {
@@ -345,20 +348,20 @@ describe('OmidSession', () => {
 
   // ─── bufferStart / bufferFinish ───────────────────────────────────────────────
 
-  it('bufferStart() delegates to videoEvents', () => {
-    const { sdk, videoEvents } = makeOmidSdk();
-    winOmid.OmidSessionClient = sdk;
+  it('bufferStart() delegates to mediaEvents', () => {
+    const { sdk, mediaEvents } = makeOmidSdk();
+    install(sdk);
     const session = new OmidSession(makeVideo(), verifications);
     session.bufferStart();
-    expect(videoEvents.bufferStart).toHaveBeenCalledTimes(1);
+    expect(mediaEvents.bufferStart).toHaveBeenCalledTimes(1);
   });
 
-  it('bufferFinish() delegates to videoEvents', () => {
-    const { sdk, videoEvents } = makeOmidSdk();
-    winOmid.OmidSessionClient = sdk;
+  it('bufferFinish() delegates to mediaEvents', () => {
+    const { sdk, mediaEvents } = makeOmidSdk();
+    install(sdk);
     const session = new OmidSession(makeVideo(), verifications);
     session.bufferFinish();
-    expect(videoEvents.bufferFinish).toHaveBeenCalledTimes(1);
+    expect(mediaEvents.bufferFinish).toHaveBeenCalledTimes(1);
   });
 
   it('bufferStart() is a no-op when SDK absent', () => {
@@ -371,30 +374,5 @@ describe('OmidSession', () => {
     delete winOmid.OmidSessionClient;
     const session = new OmidSession(makeVideo(), verifications);
     expect(() => session.bufferFinish()).not.toThrow();
-  });
-
-  // ─── impression() adSession.start() fallback ─────────────────────────────────
-
-  it('impression() falls back to adSession.start() when triggerSessionStart is not a function', () => {
-    const startFn = jest.fn();
-    const { sdk, adEvents } = makeOmidSdk({
-      AdSession: jest.fn().mockImplementation(() => ({
-        start: startFn,
-        finish: jest.fn(),
-        error: jest.fn(),
-        // triggerSessionStart intentionally absent (not a function)
-      })),
-    });
-    winOmid.OmidSessionClient = sdk;
-
-    const session = new OmidSession(makeVideo(), verifications);
-    // Clear calls made during constructor (adSession.start is called once on init)
-    startFn.mockClear();
-
-    session.impression();
-
-    // impression() called start() via fallback (no triggerSessionStart)
-    expect(startFn).toHaveBeenCalledTimes(1);
-    expect(adEvents.impressionOccurred).toHaveBeenCalledTimes(1);
   });
 });

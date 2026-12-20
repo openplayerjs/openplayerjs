@@ -4,7 +4,7 @@ import { getOverlayManager } from '@openplayerjs/core';
 
 import { AdDomManager } from '../ad-dom';
 import { CaptionManager } from '../caption-manager';
-import { NON_LINEAR_POLL_INTERVAL_MS } from '../constants';
+import { NON_LINEAR_POLL_INTERVAL_MS, SIMID_UNLOAD_TIMEOUT_MS } from '../constants';
 import { OmidSession } from '../omid';
 import { AdScheduler, getBreakIdFn } from '../schedule';
 import { SimidSession } from '../simid';
@@ -31,6 +31,7 @@ import {
   computeSkipAtSeconds,
   extractAdVerifications,
   extractSimidUrl,
+  findAdElement,
   getVastXmlText,
   toXmlDocument,
 } from '../vast-parser';
@@ -230,6 +231,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   _dispatchStartAdPlayback!: () => void;
 
   private simidSession?: SimidSession;
+  private simidAdSkipped = false;
   private omidSession?: OmidSession;
 
   // ─── AdSessionStrategy ────────────────────────────────────────────────────
@@ -333,15 +335,15 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     return this.scheduler.getDueMidrollBreak(currentTime);
   }
 
-  requestSkip(reason: 'button' | 'close' | 'api' = 'api'): void {
-    this.dom.requestSkip(
+  requestSkip(reason: 'button' | 'close' | 'api' = 'api'): boolean {
+    return this.dom.requestSkip(
       reason,
       this.adVideo,
       this.currentBreakMeta,
       (data) => {
         this.bus.emit('ads:skip', data);
         this.omidSession?.skipped();
-        this.simidSession?.skip();
+        this.simidAdSkipped = true;
       },
       this.log.bind(this)
     );
@@ -669,8 +671,6 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       if (!this.pauseContentAndAcquireLease(media)) return false;
       this.active = true;
 
-      this.startOmidSession(parsed, raw.doc, media);
-
       for (let i = 0; i < pod.length; i++) {
         await this.startPodItem(pod[i], i, media, raw.doc, meta);
         this.bus.emit('ads:ad:end', { break: meta, index: i, sequence: pod[i].sequence });
@@ -731,13 +731,18 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     return this.playNonLinearOnlyBreakFromXml(items, meta);
   }
 
-  private startOmidSession(parsed: VastParsed, rawDoc: XMLDocument | null, media: HTMLMediaElement) {
-    const verifications = extractAdVerifications(parsed, rawDoc);
-    if (!OmidSession.isAvailable() || !verifications.length) return;
-    verifications.forEach((v) => {
-      if (v.scriptUrl) OmidSession.injectVerificationScript(v.scriptUrl, v.params);
+  /** One OMID session per ad, with that ad's own verifications, measuring the ad video. */
+  private startOmidSession(item: PodAd, rawDoc: XMLDocument | null) {
+    if (!this.adVideo || !OmidSession.isAvailable()) return;
+    const adDoc = rawDoc ? findAdElement(rawDoc, item.creative) : null;
+    const verifications = extractAdVerifications({ ads: [item.ad] }, adDoc);
+    if (!verifications.length) return;
+    const session = new OmidSession(this.adVideo, verifications, this.cfg.omid?.accessMode);
+    this.omidSession = session;
+    this.sessionUnsubs.push(() => {
+      session.destroy();
+      this.omidSession = undefined;
     });
-    this.omidSession = new OmidSession(media as HTMLVideoElement, verifications, this.cfg.omid?.accessMode);
   }
 
   /** Mounts and starts one ad of the pod; resolves when that ad ends. */
@@ -767,22 +772,39 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     this.dom.mountCompanions(item.creative);
     this.dom.mountNonLinear(item.creative);
 
+    this.startOmidSession(item, rawDoc);
+
     const simidUrl = extractSimidUrl(item.creative, rawDoc);
-    if (simidUrl && this.adVideo) this.mountSimidSession(simidUrl, this.adVideo, item, meta);
+    const simid = simidUrl && this.adVideo ? this.mountSimidSession(simidUrl, this.adVideo, item, meta) : undefined;
 
     if (!this.cfg.allowNativeControls) this.bindAdSurfaceCommands();
 
     this.tracker?.trackImpression?.();
-    this.omidSession?.impression();
     this.bus.emit('ads:impression', { break: meta, index });
 
     this.bindTrackerAndTelemetry({ kind: meta.kind, id: meta.id });
     this._dispatchStartAdPlayback();
-    return endPromise;
+    return simid ? endPromise.finally(() => this.closeSimidSession(simid.session, simid.iframe)) : endPromise;
+  }
+
+  /**
+   * Tells the creative how the ad ended and gives it a moment to reply before its iframe
+   * goes away. A creative that never started the handshake isn't waited for.
+   */
+  private async closeSimidSession(session: SimidSession, iframe: HTMLIFrameElement): Promise<void> {
+    if (this.simidSession !== session || !session.initialized) return;
+    iframe.style.display = 'none';
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      this.simidAdSkipped ? session.skip() : session.stop(),
+      new Promise((resolve) => (timer = setTimeout(resolve, SIMID_UNLOAD_TIMEOUT_MS))),
+    ]);
+    clearTimeout(timer);
   }
 
   private mountSimidSession(simidUrl: string, adVideo: HTMLVideoElement, item: PodAd, meta: BreakMeta) {
     const iframe = this.dom.mountSimidIframe(simidUrl);
+    this.simidAdSkipped = false;
     const clickThruRaw =
       item.creative?.videoClickThroughURLTemplate?.url ??
       item.creative?.videoClickThroughURLTemplate ??
@@ -791,8 +813,9 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     const simidCreativeInfo = {
       adParameters: String(item.creative?.linear?.adParameters?.value ?? item.creative?.adParameters?.value ?? ''),
       clickThruUri: typeof clickThruRaw === 'string' ? clickThruRaw : String(clickThruRaw || ''),
+      skippable: this.dom.skipAtSeconds != null,
     };
-    this.simidSession = new SimidSession(
+    const session = new SimidSession(
       iframe,
       adVideo,
       {
@@ -811,34 +834,40 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         onPlay: () => this.ctx.events.emit('cmd:play'),
         onClickThrough: (url) => {
           this.dom.safeWindowOpen(url);
-          try {
-            this.tracker?.click?.();
-          } catch {
-            /* ignore */
-          }
-          this.bus.emit('ads:clickthrough', { break: meta, url });
+          this.trackSimidClick(url, meta);
         },
-        onTrackingEvent: (event, _data) => {
-          this.bus.emit('ads:impression', { break: meta, event });
+        onCreativeClickThrough: (url) => this.trackSimidClick(url, meta),
+        onTrackingEvent: (_event, data) => {
+          const urls = (data as { trackingUrls?: unknown } | undefined)?.trackingUrls;
+          if (!Array.isArray(urls) || !urls.length || !this.tracker) return false;
+          this.tracker.trackURLs(urls.map(String));
+          return true;
         },
-        onFatal: (_code, _reason) => {
+        onFatal: (code, _reason) => {
+          this.tracker?.errorWithCode?.(String(code));
           this.simidSession?.destroy();
           this.simidSession = undefined;
+          iframe.remove();
         },
-        onRequestChangeAdDuration: (durationChange, resolve, _reject) => {
-          resolve();
-          const v = this.adVideo;
-          if (v && Number.isFinite(v.duration)) {
-            this.simidSession?.adDurationChange(v.duration + durationChange);
-          }
-        },
+        // No onRequestChangeAdDuration: the ad ends with its media, so extensions are rejected.
       },
       simidCreativeInfo
     );
+    this.simidSession = session;
     this.sessionUnsubs.push(() => {
       this.simidSession?.destroy();
       this.simidSession = undefined;
     });
+    return { session, iframe };
+  }
+
+  private trackSimidClick(url: string, meta: BreakMeta) {
+    try {
+      this.tracker?.click?.();
+    } catch {
+      /* ignore */
+    }
+    this.bus.emit('ads:clickthrough', { break: meta, url });
   }
 
   // ─── Non-linear playback ──────────────────────────────────────────────────
@@ -1199,7 +1228,10 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         emitDuration();
         const dur = v.duration;
         const vol = v.muted ? 0 : Number.isFinite(v.volume) ? v.volume : 1;
-        this.omidSession?.loaded();
+        const skipAt = this.dom.skipAtSeconds;
+        const position = ['preroll', 'midroll', 'postroll'].includes(meta.kind) ? meta.kind : 'standalone';
+        this.omidSession?.loaded(skipAt != null, skipAt ?? 0, false, position);
+        this.omidSession?.impression();
         this.omidSession?.start(Number.isFinite(dur) ? dur : 0, vol);
         this.simidSession?.progress(v.currentTime, Number.isFinite(dur) ? dur : 0);
       } else if (lastPaused) {
@@ -1213,13 +1245,16 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     };
 
     const onPause = () => {
-      if (started) {
-        this.tracker?.track?.('pause');
-        this.omidSession?.pause();
-        this.simidSession?.pause();
-      }
       lastPaused = true;
-      this.bus.emit('ads:pause', { break: meta });
+      // Media that plays to its end fires `pause` before `ended`; nobody paused it.
+      if (!v.ended) {
+        if (started) {
+          this.tracker?.track?.('pause');
+          this.omidSession?.pause();
+          this.simidSession?.pause();
+        }
+        this.bus.emit('ads:pause', { break: meta });
+      }
       this.ctx.events.emit('pause');
     };
 
@@ -1406,9 +1441,6 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     } catch {
       /* ignore */
     }
-
-    this.omidSession?.destroy();
-    this.omidSession = undefined;
 
     if (!opts.suppressResume) {
       if (shouldResume) events.emit('cmd:play');

@@ -70,3 +70,16 @@ All ad events (`ads:X`) are emitted on the **shared EventBus** (`ctx.events`) re
 1. `DataCue` (ID3 ArrayBuffer via `enableID3MetadataCues`)
 2. `VTTCue` with `cue.value = { key: 'SCTE35-OUT'|'SCTE35-IN', data: ArrayBuffer }` (hls.js EXT-X-DATERANGE via `enableDateRangeMetadataCues`)
 3. Legacy direct-property path (`cue.scte35Out`, `cue.attr['SCTE35-OUT']`) for older hls.js builds
+
+## SIMID and OMID
+
+Check behaviour against the IAB sources, not against existing fakes: the SIMID spec (`InteractiveAdvertisingBureau/SIMID`, `index.bs`) and `Open-Measurement-JSClients`. A hand-written fake once mirrored the wrong SDK shape and hid that OMID did nothing.
+
+- The OMID client is `OmidSessionClient.default` (or a version key), never flat. `MediaEvents` carries playback events; `AdEvents` carries `loaded`/`impression`. Events sent before `sessionStart` throw, so `OmidSession` queues them.
+- Access mode is the 4th argument of `VerificationScriptResource` (SDK default: full). Never inject verification scripts into the page.
+- One `OmidSession` per ad, on the ad video (not content), torn down with that ad's session.
+- `SimidRpcChannel` accepts messages only from the creative iframe's `contentWindow`. Keep it that way: any frame can `postMessage` the page.
+- Creative requests get `resolve`/`reject`. An ad with an initialized creative waits up to `SIMID_UNLOAD_TIMEOUT_MS` for the reply to `adStopped`/`adSkipped` before unloading.
+- Raw-XML fallbacks must be scoped with `findAdElement()`; a pod document holds several ads.
+- A `pause` with `video.ended` true is the end of the ad, not a pause.
+

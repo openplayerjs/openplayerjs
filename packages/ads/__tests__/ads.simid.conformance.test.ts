@@ -5,7 +5,6 @@ import type { SimidCallbacks } from '../src/simid';
 import { extractSimidUrl } from '../src/vast-parser';
 
 // SimidSession against the IAB SIMID spec (github.com/InteractiveAdvertisingBureau/SIMID).
-// `test.failing` marks a confirmed defect: it flips to a failure once fixed, so turn it into `test`.
 
 const CREATIVE_URL = 'https://creative.example/simid.html';
 
@@ -32,7 +31,9 @@ function setup() {
   const session = new SimidSession(iframe, video, callbacks);
 
   const receive = (type: string, args: Record<string, unknown> = {}, init: MessageEventInit = {}) =>
-    window.dispatchEvent(new MessageEvent('message', { data: { type, messageId: 7, args }, ...init }));
+    window.dispatchEvent(
+      new MessageEvent('message', { data: { type, messageId: 7, args }, source: creativeWindow, ...init })
+    );
   const posted = () => post.mock.calls.map(([message]) => message as Posted);
   const resolvedIds = () =>
     posted()
@@ -48,8 +49,8 @@ afterEach(() => {
 });
 
 describe('SIMID: who is allowed to talk to the player', () => {
-  // Any frame on the page can postMessage the player. Today it is obeyed as if it were the creative.
-  test.failing('ignores requests sent by a window other than the creative iframe', () => {
+  // Any frame on the page can postMessage the player.
+  test('ignores requests sent by a window other than the creative iframe', () => {
     const { callbacks, receive } = setup();
     const other = document.createElement('iframe');
     document.body.appendChild(other);
@@ -62,11 +63,11 @@ describe('SIMID: who is allowed to talk to the player', () => {
     expect(callbacks.onClickThrough).not.toHaveBeenCalled();
   });
 
-  // The first message of any kind pins the reply origin, so an unrelated widget cuts the creative off.
-  test.failing('keeps replying to the creative after an unrelated message from another origin', () => {
+  // Only the creative may pin the reply origin.
+  test('keeps replying to the creative after an unrelated message from another origin', () => {
     const { session, post, receive } = setup();
 
-    receive('some-widget:ready', {}, { origin: 'https://unrelated.example' });
+    receive('some-widget:ready', {}, { origin: 'https://unrelated.example', source: window });
     session.progress(1, 10);
 
     expect(post.mock.calls[0][1]).toBe('https://creative.example');
@@ -82,7 +83,7 @@ describe('SIMID: message names and replies from the spec', () => {
     expect(posted()[0]).toMatchObject({ type: 'resolve', args: { messageId: 7, value: { paused: true } } });
   });
 
-  test.failing('handles SIMID:Creative:clickThru', () => {
+  test('handles SIMID:Creative:clickThru', () => {
     const { callbacks, receive } = setup();
 
     receive('SIMID:Creative:clickThru', { url: 'https://advertiser.example', playerHandles: true });
@@ -90,7 +91,7 @@ describe('SIMID: message names and replies from the spec', () => {
     expect(callbacks.onClickThrough).toHaveBeenCalledWith('https://advertiser.example');
   });
 
-  test.failing('handles SIMID:Creative:fatalError with its errorCode argument', () => {
+  test('handles SIMID:Creative:fatalError with its errorCode argument', () => {
     const { callbacks, receive } = setup();
 
     receive('SIMID:Creative:fatalError', { errorCode: 1100, errorMessage: 'boom' });
@@ -105,7 +106,7 @@ describe('SIMID: message names and replies from the spec', () => {
     SIMID_CREATIVE.REQUEST_SKIP,
     SIMID_CREATIVE.REQUEST_STOP,
   ]) {
-    test.failing(`replies to ${type}`, () => {
+    test(`replies to ${type}`, () => {
       const { receive, resolvedIds } = setup();
 
       receive(type);
@@ -113,6 +114,53 @@ describe('SIMID: message names and replies from the spec', () => {
       expect(resolvedIds()).toContain(7);
     });
   }
+});
+
+describe('SIMID: replies carry the outcome', () => {
+  test('ignores a message that names no sender', () => {
+    const { callbacks, receive } = setup();
+
+    receive(SIMID_CREATIVE.REQUEST_SKIP, {}, { source: null });
+
+    expect(callbacks.onSkip).not.toHaveBeenCalled();
+  });
+
+  test('rejects a skip the player cannot do', () => {
+    const { callbacks, receive, posted } = setup();
+    jest.mocked(callbacks.onSkip).mockReturnValue(false);
+
+    receive(SIMID_CREATIVE.REQUEST_SKIP);
+
+    expect(posted()[0]).toMatchObject({ type: 'reject', args: { messageId: 7 } });
+  });
+
+  test('rejects a clickThru with nowhere to go', () => {
+    const { callbacks, receive, posted } = setup();
+
+    receive(SIMID_CREATIVE.CLICK_THROUGH, { playerHandles: true });
+
+    expect(posted()[0]).toMatchObject({ type: 'reject', args: { value: { errorCode: 1214 } } });
+    expect(callbacks.onClickThrough).not.toHaveBeenCalled();
+  });
+
+  test('does not open a page the creative says it opened itself', () => {
+    const { callbacks, receive, resolvedIds } = setup();
+
+    receive(SIMID_CREATIVE.CLICK_THROUGH, { playerHandles: false, url: 'https://advertiser.example' });
+
+    expect(callbacks.onClickThrough).not.toHaveBeenCalled();
+    expect(resolvedIds()).toContain(7);
+  });
+
+  test('still accepts the message names used before the spec ones', () => {
+    const { callbacks, receive } = setup();
+
+    receive('SIMID:Creative:clickThrough', { url: 'https://advertiser.example' });
+    receive('SIMID:Creative:fatal');
+
+    expect(callbacks.onClickThrough).toHaveBeenCalledWith('https://advertiser.example');
+    expect(callbacks.onFatal).toHaveBeenCalledWith(901, 'Creative fatal error');
+  });
 });
 
 describe('SIMID: creative detection in an ad pod', () => {
@@ -128,7 +176,22 @@ describe('SIMID: creative detection in an ad pod', () => {
     'text/xml'
   );
 
-  test.failing("does not give one ad's interactive creative to another ad", () => {
+  test('gives an ad in a pod its own interactive creative', () => {
+    const interactive = { mediaFiles: [{ fileURL: 'https://ads.example/interactive.mp4' }] };
+    const withOwnMedia = new DOMParser().parseFromString(
+      new XMLSerializer()
+        .serializeToString(doc)
+        .replace(
+          '<InteractiveCreativeFile',
+          '<MediaFile>https://ads.example/interactive.mp4</MediaFile><InteractiveCreativeFile'
+        ),
+      'text/xml'
+    );
+
+    expect(extractSimidUrl(interactive, withOwnMedia)).toBe(CREATIVE_URL);
+  });
+
+  test("does not give one ad's interactive creative to another ad", () => {
     const plainCreative = { mediaFiles: [{ fileURL: 'https://ads.example/plain.mp4' }] };
 
     expect(extractSimidUrl(plainCreative, doc)).toBeUndefined();

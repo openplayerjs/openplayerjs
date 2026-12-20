@@ -7,7 +7,6 @@ import { SIMID_CREATIVE, SIMID_PLAYER } from '../src/simid';
 import { vastGetMock } from './mocks/vast-client';
 
 // The wiring between a playing ad and its SIMID creative / OMID session.
-// `test.failing` marks a confirmed defect: it flips to a failure once fixed, so turn it into `test`.
 
 type Posted = { type: string; args: Record<string, unknown> };
 
@@ -38,6 +37,13 @@ function makeCtx() {
   return { ctx, bus };
 }
 
+const tracker = (plugin: AdsPlugin) =>
+  (
+    plugin as unknown as {
+      strategy: { tracker: { trackURLs(urls: string[]): void; errorWithCode(code: string): void } };
+    }
+  ).strategy.tracker;
+
 const flush = async () => {
   for (let i = 0; i < 40; i++) await Promise.resolve();
 };
@@ -63,7 +69,8 @@ async function playAd(ads: unknown[] = [{ creatives: [simidCreative], adVerifica
     jest.spyOn(frame.contentWindow, 'postMessage').mockImplementation((m: unknown) => void posted.push(m as Posted));
   }
   const fromCreative = async (type: string, args: Record<string, unknown> = {}) => {
-    window.dispatchEvent(new MessageEvent('message', { data: { type, messageId: 7, args } }));
+    const source = frame?.contentWindow;
+    window.dispatchEvent(new MessageEvent('message', { data: { type, messageId: 7, args }, source }));
     await flush();
   };
   const fire = (type: string) => video.dispatchEvent(new Event(type));
@@ -77,7 +84,7 @@ async function playAd(ads: unknown[] = [{ creatives: [simidCreative], adVerifica
     await flush();
   };
 
-  return { video, iframe, posted, seen, fromCreative, fire, playTo, end };
+  return { plugin, video, iframe, posted, seen, fromCreative, fire, playTo, end };
 }
 
 beforeEach(() => {
@@ -147,17 +154,72 @@ describe('SIMID during ad playback', () => {
     );
   });
 
-  // requestChangeAdDuration carries the new duration, not a change to add to the current one.
-  test.failing('reports the duration the creative asked for', async () => {
+  test('rejects a duration change, since the ad ends with its media', async () => {
     const ad = await playAd();
+    await ad.fromCreative('createSession');
+    ad.posted.length = 0;
 
     await ad.fromCreative(SIMID_CREATIVE.REQUEST_CHANGE_AD_DURATION, { duration: 45 });
 
-    const change = ad.posted.find((m) => m.type === SIMID_PLAYER.AD_DURATION_CHANGE);
-    expect(change?.args.duration).toBe(45);
+    expect(ad.posted[0]).toMatchObject({ type: 'reject', args: { messageId: 7 } });
   });
 
-  test.failing('does not count a reportTracking request as an ad impression', async () => {
+  test('sends the trackers a reportTracking request names', async () => {
+    const ad = await playAd();
+    const sent = jest.spyOn(tracker(ad.plugin), 'trackURLs');
+
+    await ad.fromCreative(SIMID_CREATIVE.REPORT_TRACKING, { trackingUrls: ['https://metrics.example/x'] });
+
+    expect(sent).toHaveBeenCalledWith(['https://metrics.example/x']);
+    expect(ad.posted[0]).toMatchObject({ type: 'resolve', args: { messageId: 7 } });
+  });
+
+  test('reports a creative fatal error to the VAST error tracker and unloads the creative', async () => {
+    const ad = await playAd();
+    const reported = jest.spyOn(tracker(ad.plugin), 'errorWithCode');
+
+    await ad.fromCreative(SIMID_CREATIVE.FATAL, { errorCode: 1101 });
+
+    expect(reported).toHaveBeenCalledWith('1101');
+    expect(ad.iframe()).toBeNull();
+  });
+
+  test('tracks a click-through the creative opened itself without opening another page', async () => {
+    const ad = await playAd();
+
+    await ad.fromCreative(SIMID_CREATIVE.CLICK_THROUGH, { playerHandles: false });
+
+    expect(ad.seen).toContain('ads:clickthrough');
+    expect(window.open).not.toHaveBeenCalled();
+  });
+
+  test('sends adSkipped, not adStopped, when the creative skips the ad', async () => {
+    const ad = await playAd();
+    await ad.fromCreative('createSession');
+
+    await ad.fromCreative(SIMID_CREATIVE.REQUEST_SKIP);
+
+    const types = ad.posted.map((m) => m.type);
+    expect(types).toContain(SIMID_PLAYER.AD_SKIPPED);
+    expect(types).not.toContain(SIMID_PLAYER.AD_STOPPED);
+    // The reply to the request comes first.
+    expect(types.lastIndexOf('resolve')).toBeLessThan(types.indexOf(SIMID_PLAYER.AD_SKIPPED));
+  });
+
+  test('unloads the creative as soon as it acknowledges the end of the ad', async () => {
+    const ad = await playAd();
+    await ad.fromCreative('createSession');
+    ad.fire('ended');
+    await flush();
+    expect(ad.iframe()?.style.display).toBe('none');
+    const stopped = ad.posted.find((m) => m.type === SIMID_PLAYER.AD_STOPPED) as Posted & { messageId: number };
+
+    await ad.fromCreative('resolve', { messageId: stopped.messageId });
+
+    expect(ad.iframe()).toBeNull();
+  });
+
+  test('does not count a reportTracking request as an ad impression', async () => {
     const ad = await playAd();
     ad.seen.length = 0;
 
@@ -166,7 +228,7 @@ describe('SIMID during ad playback', () => {
     expect(ad.seen).not.toContain('ads:impression');
   });
 
-  test.failing('tells the creative the ad stopped', async () => {
+  test('tells the creative the ad stopped', async () => {
     const ad = await playAd();
     await ad.fromCreative('createSession');
 
@@ -175,7 +237,7 @@ describe('SIMID during ad playback', () => {
     expect(ad.posted.map((m) => m.type)).toContain(SIMID_PLAYER.AD_STOPPED);
   });
 
-  test.failing('tells the creative the player handles skipping for a skippable ad', async () => {
+  test('tells the creative the player handles skipping for a skippable ad', async () => {
     const ad = await playAd([{ creatives: [{ ...simidCreative, skipDelay: 5 }] }]);
 
     await ad.fromCreative('createSession');
@@ -188,7 +250,6 @@ describe('SIMID during ad playback', () => {
 describe('OMID during ad playback', () => {
   function installSdk() {
     const events = {
-      loaded: jest.fn(),
       start: jest.fn(),
       firstQuartile: jest.fn(),
       midpoint: jest.fn(),
@@ -197,19 +258,36 @@ describe('OMID during ad playback', () => {
       pause: jest.fn(),
       volumeChange: jest.fn(),
     };
-    const sessions = { start: jest.fn(), finish: jest.fn() };
-    const AdSession = jest.fn(() => sessions);
-    (window as unknown as { OmidSessionClient: unknown }).OmidSessionClient = {
-      Partner: jest.fn(),
-      VerificationScriptResource: jest.fn(),
-      Context: jest.fn(() => ({})),
-      AdSession,
-      VideoEvents: jest.fn(() => events),
-      AdEvents: jest.fn(() => ({ impressionOccurred: jest.fn() })),
-      VastProperties: jest.fn(),
+    const sessions = {
+      start: jest.fn(),
+      finish: jest.fn(),
+      setCreativeType: jest.fn(),
+      setImpressionType: jest.fn(),
+      registerSessionObserver: (observer: (event: { type: string }) => void) => observer({ type: 'sessionStart' }),
     };
-    return { events, sessions, AdSession };
+    const AdSession = jest.fn(() => sessions);
+    const setVideoElement = jest.fn();
+    (window as unknown as { OmidSessionClient: unknown }).OmidSessionClient = {
+      default: {
+        Partner: jest.fn(),
+        VerificationScriptResource: jest.fn(),
+        Context: jest.fn(() => ({ setVideoElement })),
+        AdSession,
+        MediaEvents: jest.fn(() => events),
+        AdEvents: jest.fn(() => ({ impressionOccurred: jest.fn(), loaded: jest.fn() })),
+        VastProperties: jest.fn(),
+      },
+    };
+    return { events, sessions, AdSession, setVideoElement };
   }
+
+  test('measures the ad video, not the content video', async () => {
+    const sdk = installSdk();
+
+    const ad = await playAd();
+
+    expect(sdk.setVideoElement).toHaveBeenCalledWith(ad.video);
+  });
 
   test('reports playback progress and closes the session with the break', async () => {
     const sdk = installSdk();
@@ -231,7 +309,7 @@ describe('OMID during ad playback', () => {
   });
 
   // The SDK loads these itself, in the sandbox the access mode asks for.
-  test.failing('does not run verification scripts directly in the publisher page', async () => {
+  test('does not run verification scripts directly in the publisher page', async () => {
     installSdk();
 
     await playAd();
@@ -239,7 +317,7 @@ describe('OMID during ad playback', () => {
     expect(document.head.querySelector('script[src="https://verify.example/omid.js"]')).toBeNull();
   });
 
-  test.failing('measures each ad of a pod in its own session', async () => {
+  test('measures each ad of a pod in its own session', async () => {
     const sdk = installSdk();
     const ad = await playAd([
       { sequence: '1', creatives: [linearCreative()], adVerifications },
@@ -253,7 +331,7 @@ describe('OMID during ad playback', () => {
   });
 
   // Browsers fire `pause` just before `ended` when media plays to its end.
-  test.failing('does not report a pause when the ad finishes on its own', async () => {
+  test('does not report a pause when the ad finishes on its own', async () => {
     const sdk = installSdk();
     const ad = await playAd();
     ad.fire('playing');

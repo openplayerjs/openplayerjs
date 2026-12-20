@@ -244,12 +244,12 @@ export class AdDomManager {
     currentBreakMeta: { kind: string; id: string } | undefined,
     emitSkip: (meta: { break: { id: string; kind: string } | null; reason: string }) => void,
     log: (...a: unknown[]) => void
-  ) {
+  ): boolean {
     if (this.skipOffsetRaw && this.skipAtSeconds != null && adVideo) {
       const cur = adVideo.currentTime || 0;
       if (cur + 0.01 < this.skipAtSeconds) {
         log('skip requested too early', { cur, skipAt: this.skipAtSeconds, reason });
-        return;
+        return false;
       }
     }
 
@@ -272,6 +272,7 @@ export class AdDomManager {
         /* ignore */
       }
     }
+    return true;
   }
 
   // ─── Overlay cleanup ──────────────────────────────────────────────────────────

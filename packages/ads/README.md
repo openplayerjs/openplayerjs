@@ -619,7 +619,9 @@ When a VAST response includes `<InteractiveCreativeFile apiFramework="SIMID">`, 
 1. Mounts the creative URL in a sandboxed `<iframe>` over the ad video.
 2. Completes the SIMID 1.2 handshake (`createSession` → `SIMID:Player:init` → `SIMID:Player:startCreative`).
 3. Keeps the creative in sync with playback (progress, pause, resume, volume, skip, stop).
-4. Handles creative-initiated actions: skip, stop, click-through, fullscreen, tracking events.
+4. Handles creative-initiated actions, replying to each one: play, pause, skip, stop, click-through, fullscreen, resize and tracking URLs.
+
+Requests to change the ad's duration are rejected: a linear ad ends when its media does. Only messages sent by the creative's own iframe are accepted.
 
 No configuration is required — SIMID is detected and managed automatically.
 
@@ -646,17 +648,18 @@ new AdsPlugin({
 
 ### Setup
 
-Load the IAB OMID Session Client SDK before the player:
+Download the OM SDK for web from [IAB Tech Lab](https://iabtechlab.com/standards/open-measurement-sdk/), host it, and load both of its scripts before the player:
 
 ```html
-<script src="https://iab-mm-omid.com/omweb-v1.js"></script>
+<script src="/omid/omweb-v1.js"></script>
+<script src="/omid/omid-session-client-v1.js"></script>
 ```
 
-The plugin detects `window.OmidSessionClient` at runtime. If absent, OMID silently no-ops.
+The plugin reads `window.OmidSessionClient` at runtime. If it is absent, OMID silently does nothing.
 
 ### How it works
 
-When the VAST response contains `<AdVerifications>`, the plugin injects the verification scripts and fires the required OMID lifecycle events automatically (`impression`, `loaded`, `start`, `firstQuartile`, `midpoint`, `thirdQuartile`, `complete`, `pause`, `resume`, `skipped`, `volumeChange`, `playerStateChange`).
+Each ad with `<AdVerifications>` gets its own session, registered on the ad video. The verification scripts are handed to the OM SDK, which loads them; the player never adds them to your page. The plugin reports `loaded`, `impression`, `start`, `firstQuartile`, `midpoint`, `thirdQuartile`, `complete`, `pause`, `resume`, `skipped` and `volumeChange`, once the SDK has confirmed the session.
 
 ### Access mode
 
@@ -668,6 +671,8 @@ new AdsPlugin({
   sources: [{ type: 'VAST', src: '...' }],
 });
 ```
+
+The mode applies to every verification script. Current OM SDK versions no longer support `domain` and treat it as `limited`.
 
 ---
 

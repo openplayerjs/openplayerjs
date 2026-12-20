@@ -151,6 +151,24 @@ export function extractSkipOffsetFromCreative(creative: VastParsed): string | un
 // ─── SIMID detection ──────────────────────────────────────────────────────────
 
 /**
+ * The part of a raw VAST document that belongs to `creative`, so that raw-XML
+ * fallbacks don't read a neighbouring ad's elements. A single-ad document is returned
+ * whole; `null` means the creative's ad cannot be identified.
+ */
+export function findAdElement(rawDoc: XMLDocument, creative: VastParsed): XMLDocument | Element | null {
+  const ads = Array.from(rawDoc.getElementsByTagName('Ad'));
+  if (ads.length <= 1) return rawDoc;
+
+  const mediaFiles: VastParsed[] = creative?.mediaFiles || creative?.linear?.mediaFiles || [];
+  const urls = new Set(mediaFiles.map((mf) => String(mf?.fileURL || mf?.url || '').trim()).filter(Boolean));
+  return (
+    ads.find((ad) =>
+      Array.from(ad.getElementsByTagName('MediaFile')).some((el) => urls.has((el.textContent || '').trim()))
+    ) ?? null
+  );
+}
+
+/**
  * Looks for a SIMID MediaFile in a VAST creative or raw XMLDocument.
  * SIMID MediaFiles have `apiFramework="SIMID"` and `type="text/html"`.
  * Returns the URL of the first SIMID creative found, or undefined.
@@ -183,9 +201,10 @@ export function extractSimidUrl(creative: VastParsed, rawDoc?: XMLDocument | nul
   // Path 2: raw XML doc fallback
   // Real-world SIMID ads use <InteractiveCreativeFile apiFramework="SIMID"> (VAST 4.x),
   // but some older implementations may use <MediaFile apiFramework="SIMID">.
-  if (rawDoc) {
+  const adDoc = rawDoc ? findAdElement(rawDoc, creative) : null;
+  if (adDoc) {
     for (const tagName of ['InteractiveCreativeFile', 'MediaFile']) {
-      const els = Array.from(rawDoc.getElementsByTagName(tagName));
+      const els = Array.from(adDoc.getElementsByTagName(tagName));
       for (const el of els) {
         const framework = (el.getAttribute('apiFramework') || '').toLowerCase();
         if (framework === 'simid') {
@@ -205,7 +224,7 @@ export function extractSimidUrl(creative: VastParsed, rawDoc?: XMLDocument | nul
  * Extracts AdVerification entries from a parsed VAST response or raw XMLDocument.
  * Returns an array of verification resources usable by OmidSession.
  */
-export function extractAdVerifications(parsed: VastParsed, rawDoc?: XMLDocument | null): AdVerification[] {
+export function extractAdVerifications(parsed: VastParsed, rawDoc?: XMLDocument | Element | null): AdVerification[] {
   const out: AdVerification[] = [];
 
   // Path 1: library-parsed object

@@ -12,6 +12,7 @@ export class VASTTracker {
   trackImpression = jest.fn();
   track = jest.fn();
   trackURLs = jest.fn();
+  errorWithCode = jest.fn();
   click = jest.fn();
   complete = jest.fn();
   skip = jest.fn();

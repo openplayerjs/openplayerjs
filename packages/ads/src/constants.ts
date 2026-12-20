@@ -28,3 +28,6 @@ export const SIMID_DEFAULT_WIDTH_PX = 640;
 
 /** Default iframe height (px) used as fallback when DOM layout is unavailable. */
 export const SIMID_DEFAULT_HEIGHT_PX = 360;
+
+/** How long a finished ad waits for its SIMID creative to acknowledge before unloading it. */
+export const SIMID_UNLOAD_TIMEOUT_MS = 500;
