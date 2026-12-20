@@ -135,6 +135,27 @@ Beyond forwarding the raw hls.js events, the engine drives the player only throu
 
 ---
 
+## Errors
+
+When hls.js can't recover (network retries exhausted, or a media error that survives both recovery
+attempts), the player emits its `error` event, so source fallback moves on to the next `<source>`.
+The raw hls.js details arrive on `hlsError`. After a network error the hls.js instance stays
+attached, so you can still retry it with `getAdapter()?.startLoad()` when no fallback source exists.
+
+## HLS Interstitials
+
+In-stream interstitials (`EXT-X-DATERANGE` with `CLASS="com.apple.hls.interstitial"`) are **off** by
+default, because hls.js schedules them outside the player's controls and ads plugin. Turn them on
+with `new HlsMediaEngine({ enableInterstitialPlayback: true })`.
+
+## AirPlay
+
+Where hls.js has to use `ManagedMediaSource` (iPhone), the engine adds the stream URL as a second,
+native `<source>` so AirPlay stays available. The receiver loads that URL directly, so custom
+loaders and request headers configured on hls.js do not apply to it.
+
+---
+
 ## Reading timed metadata (ID3)
 
 The engine turns on hls.js's native metadata cues (`enableID3MetadataCues`), so **ID3 timed metadata is exposed through the standard HTML5 `TextTrack` API** — there is no custom player event for it. hls.js attaches a `kind: 'metadata'` text track to your `<video>` element and adds each ID3 frame as a cue at its presentation time. Read it with the native `cuechange` event, exactly as you would with Safari's built-in HLS:
@@ -193,7 +214,7 @@ You can then use `extendControls` + `addControl` from `@openplayerjs/player` to 
 | Package              | Required version |
 | -------------------- | ---------------- |
 | `@openplayerjs/core` | `>=3.0.0`        |
-| `hls.js`             | `>=1.0.0`        |
+| `hls.js`             | `^1.7.0`         |
 
 ---
 
