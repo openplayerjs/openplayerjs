@@ -37,12 +37,13 @@ function makeCtx() {
   return { ctx, bus };
 }
 
-const tracker = (plugin: AdsPlugin) =>
-  (
-    plugin as unknown as {
-      strategy: { tracker: { trackURLs(urls: string[]): void; errorWithCode(code: string): void } };
-    }
-  ).strategy.tracker;
+type Tracker = {
+  track(event: string): void;
+  trackURLs(urls: string[]): void;
+  errorWithCode(code: string): void;
+};
+
+const tracker = (plugin: AdsPlugin) => (plugin as unknown as { strategy: { tracker: Tracker } }).strategy.tracker;
 
 const flush = async () => {
   for (let i = 0; i < 40; i++) await Promise.resolve();
@@ -331,6 +332,20 @@ describe('OMID during ad playback', () => {
   });
 
   // Browsers fire `pause` just before `ended` when media plays to its end.
+  test('sends the VAST pause tracker for a real pause, not for the end of the ad', async () => {
+    const ad = await playAd();
+    ad.fire('playing');
+    const tracked = jest.spyOn(tracker(ad.plugin), 'track');
+
+    ad.fire('pause');
+    expect(tracked.mock.calls).toEqual([['pause']]);
+
+    tracked.mockClear();
+    Object.defineProperty(ad.video, 'ended', { value: true, configurable: true });
+    ad.fire('pause');
+    expect(tracked).not.toHaveBeenCalled();
+  });
+
   test('does not report a pause when the ad finishes on its own', async () => {
     const sdk = installSdk();
     const ad = await playAd();
