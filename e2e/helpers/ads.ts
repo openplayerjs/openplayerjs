@@ -92,6 +92,33 @@ export const nonLinearVast = () => `<VAST version="4.1"><Ad id="overlay"><InLine
   <Creatives><Creative><NonLinearAds><NonLinear width="160" height="60" minSuggestedDuration="00:00:04">${banner}${clicks('NonLinear', 'overlay')}</NonLinear></NonLinearAds></Creative></Creatives>
 </InLine></Ad></VAST>`;
 
+/** A non-linear ad whose creative is SIMID, with expand/collapse trackers. */
+export const simidNonLinearVast = (creative: string, seconds = 20) => `<VAST version="4.1"><Ad id="interactive"><InLine>
+  <AdSystem>e2e</AdSystem><AdTitle>interactive</AdTitle>
+  <Impression>${track('interactive/impression')}</Impression>
+  <Creatives><Creative><NonLinearAds>
+    <NonLinear width="300" height="60" minSuggestedDuration="00:00:${String(seconds).padStart(2, '0')}" apiFramework="SIMID">
+      <IFrameResource><![CDATA[${creative}]]></IFrameResource>
+      <AdParameters><![CDATA[{"e2e":true}]]></AdParameters>
+      <NonLinearClickThrough><![CDATA[https://advertiser.test/interactive]]></NonLinearClickThrough>
+      <NonLinearClickTracking>${track('interactive/click')}</NonLinearClickTracking>
+    </NonLinear>
+    <TrackingEvents>
+      <Tracking event="expand">${track('interactive/expand')}</Tracking>
+      <Tracking event="collapse">${track('interactive/collapse')}</Tracking>
+    </TrackingEvents>
+  </NonLinearAds></Creative></Creatives>
+</InLine></Ad></VAST>`;
+
+/** A non-linear ad shown in an iframe (not SIMID). */
+export const iframeNonLinearVast = (url: string) => `<VAST version="4.1"><Ad id="framed"><InLine>
+  <AdSystem>e2e</AdSystem><AdTitle>framed</AdTitle>
+  <Impression>${track('framed/impression')}</Impression>
+  <Creatives><Creative><NonLinearAds><NonLinear width="300" height="60" minSuggestedDuration="00:00:05">
+    <IFrameResource><![CDATA[${url}]]></IFrameResource>
+  </NonLinear></NonLinearAds></Creative></Creatives>
+</InLine></Ad></VAST>`;
+
 export const vmap = (breaks: { id: string; offset: string; tag: string }[]) =>
   `<vmap:VMAP xmlns:vmap="http://www.iab.net/videosuite/vmap" version="1.0">${breaks
     .map(

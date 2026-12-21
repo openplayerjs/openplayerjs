@@ -40,7 +40,7 @@ both read SCTE-35 cues, which come from an HLS stream.
 
 - **VAST 2.0 / 3.0 / 4.x** linear ads
 - **VMAP** ad break scheduling (pre-roll, mid-roll, post-roll)
-- Non-linear (overlay) ads, shown for the tag's `minSuggestedDuration` (10 s when absent) and never longer than 30 s
+- Non-linear (overlay) ads — static, HTML, iframe or SIMID — shown for the tag's `minSuggestedDuration` (10 s when absent) and never longer than 30 s
 - Companion ads
 - Skip countdown and customisable skip button
 - Click-through tracking
@@ -666,6 +666,21 @@ When a VAST response includes `<InteractiveCreativeFile apiFramework="SIMID">`, 
 
 Requests to change the ad's duration are rejected: a linear ad ends when its media does. `requestNavigation` is rejected with error 1214, because the player reports `navigationSupport: 'adHandles'` and the creative opens its own landing page; use `clickThru` to have the player open it. A `requestFullscreen` while already in fullscreen, and a `requestExitFullscreen` while not, are rejected. A `fatalError` removes the creative, reports the VAST error and ends the ad, media included. Only messages sent by the creative's own iframe are accepted.
 
+### Non-linear SIMID ads
+
+A `<NonLinear apiFramework="SIMID">` whose `<IFrameResource>` is the creative runs over the playing content at the
+`<NonLinear>` size, with the same handshake. `SIMID:Player:init` tells it how long it stays (`nonlinearDuration`, the
+same 30-second cap) and that it draws its own close control (`closeButtonSupport: 'adHandles'`).
+
+- `expandNonlinear` pauses the content, enlarges the creative to the video's size and replies with its position and
+  size. It fires the VAST `expand` tracker.
+- `collapseNonlinear` puts it back and resumes the content (VAST `collapse` tracker). If the viewer resumes the content
+  while the ad is expanded, the player collapses it, sending `SIMID:Player:collapseNonlinear` first.
+- An expanded ad is not taken down when its time runs out: the time restarts when it collapses.
+- In a `nonLinearContainer` / `nonLinearSelector` outside the player, expansion is refused.
+- `requestStop` removes the ad after the creative is sent `adStopped`; a non-linear ad cannot be skipped. Clicks fire
+  the `<NonLinearClickTracking>` URLs.
+
 No configuration is required — SIMID is detected and managed automatically.
 
 The iframe is sandboxed with `allow-scripts allow-same-origin allow-forms allow-popups`.
@@ -704,7 +719,11 @@ The plugin reads `window.OmidSessionClient` at runtime. If it is absent, OMID si
 
 Each ad with `<AdVerifications>` gets its own session, registered on the ad video. The verification scripts are handed to the OM SDK, which loads them; the player never adds them to your page. The plugin reports `loaded`, `impression`, `start`, `firstQuartile`, `midpoint`, `thirdQuartile`, `complete`, `pause`, `resume`, `skipped`, `volumeChange`, `bufferStart`/`bufferFinish` (the ad video stalls and recovers), `playerStateChange` (`fullscreen`/`normal`), `adUserInteraction` (`click` on the ad video, or on a SIMID click-through) and a `media` session error when the ad video fails, once the SDK has confirmed the session.
 
-Friendly obstructions (player controls drawn over the ad) are not registered, so measurement vendors may count the player UI as an obstruction.
+When the Session Client is on the page but cannot reach the service script, no session is started.
+
+Not passed to the SDK: a content URL, the ad's `UniversalAdId`, or custom reference data. The partner is reported as
+`OpenPlayerJS`, version `3.0.0`, not an IAB-registered partner name. Friendly obstructions (player controls drawn over
+the ad) are not registered, so measurement vendors may count the player UI as an obstruction.
 
 ### Access mode
 
@@ -717,7 +736,9 @@ new AdsPlugin({
 });
 ```
 
-The mode applies to every verification script. Current OM SDK versions no longer support `domain` and treat it as `limited`.
+The mode applies to every verification script. Current OM SDK versions no longer support `domain` and treat it as `limited`
+(IAB's access-mode guide still describes it; the Session Client source marks it removed). `full` access, which gives
+verification scripts the whole page, is not offered.
 
 ---
 
@@ -752,11 +773,11 @@ All public methods on `AdsPlugin` delegate to the active strategy, so you can sw
 
 ## Dependencies
 
-| Package                    | Type    | Required version |
-| -------------------------- | ------- | ---------------- |
-| `@openplayerjs/core`       | peer    | `>=3.0.0`        |
-| `@dailymotion/vast-client` | dep     | `6.5.0`          |
-| `@dailymotion/vmap`        | dep     | `3.3.3`          |
+| Package                    | Type | Required version |
+| -------------------------- | ---- | ---------------- |
+| `@openplayerjs/core`       | peer | `>=3.0.0`        |
+| `@dailymotion/vast-client` | dep  | `6.5.0`          |
+| `@dailymotion/vmap`        | dep  | `3.3.3`          |
 
 ---
 

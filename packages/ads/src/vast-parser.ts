@@ -410,6 +410,21 @@ export function collectPodAdsFromXml(doc: XMLDocument, preferredMediaTypes: stri
 
 // ─── Non-linear collection ────────────────────────────────────────────────────
 
+/**
+ * The SIMID creative of a non-linear ad: a `<NonLinear apiFramework="SIMID">` whose
+ * `<IFrameResource>` is the creative's URL. Undefined for any other non-linear.
+ */
+export function extractSimidNonLinear(nl: VastParsed): { url: string; adParameters: string } | undefined {
+  if (String(nl?.apiFramework ?? '').toLowerCase() !== 'simid') return undefined;
+  const resource = nl?.iframeResource ?? nl?.iFrameResource ?? nl?.IFrameResource;
+  const url = String(
+    (typeof resource === 'object' ? (resource?.value ?? resource?.url ?? resource?.uri) : resource) ?? ''
+  ).trim();
+  if (!url) return undefined;
+  const params = nl?.adParameters;
+  return { url, adParameters: String((typeof params === 'object' ? params?.value : params) ?? '') };
+}
+
 export function collectNonLinearCreatives(
   parsed: VastParsed
 ): { ad: VastParsed; creative: VastParsed; nonLinear: VastParsed; sequence?: number }[] {
@@ -504,8 +519,11 @@ export function collectNonLinearFromXml(doc: XMLDocument): XmlNonLinearItem[] {
     const iframeRes = firstChildText(nl, 'IFrameResource');
     const htmlRes = firstChildText(nl, 'HTMLResource');
     const click = firstChildText(nl, 'NonLinearClickThrough');
+    const adParameters = firstChildText(nl, 'AdParameters');
 
     const nonLinear: VastParsed = {
+      apiFramework: nl.getAttribute('apiFramework') || undefined,
+      adParameters: adParameters || undefined,
       width: w || undefined,
       height: h || undefined,
       minSuggestedDuration,

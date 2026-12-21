@@ -105,6 +105,10 @@ Check behaviour against the IAB sources, not against existing fakes: the SIMID s
 - A `pause` before the ad's first frame is not reported: the next `playing` is the ad start, so no `resume` would follow.
 - A creative `fatalError` also ends the ad's media. `requestNavigation` is rejected (the creative opens its own page, `navigationSupport: 'adHandles'`).
 - `e2e/ads-omid.spec.ts` runs IAB's real Session Client (vendored, unmodified, in `e2e/fixtures/ads/omid`) against a stand-in service, so a call the real client rejects fails the test. The real service script is not available; the stand-in cannot prove verification scripts receive the events.
+- SIMID non-linear ads (`<NonLinear apiFramework="SIMID">` + `<IFrameResource>`) get a `SimidSession` on the content media, mounted by `AdDom.mountSimidNonLinear()`. Expanded, the wrap sets `bottom: 0 !important` inline: the player stylesheet lifts `.op-ads__nonlinear` over the controls with `!important`, which otherwise cuts the creative short and changes its size when the controls hide. `dismissNonLinear` restarts the clock while an ad is expanded, and awaits only when it has SIMID creatives to unload (no extra microtask for other non-linears). `requestStop` sends `adStopped` before removing the iframe. Non-linear clicks fire `nonlinearClickTrackingURLTemplates` through `trackURLs()`; `tracker.click()` fires the linear ad's trackers.
+- vast-client names a non-linear's iframe `iframeResource` (lower-case f); the XML fallback uses `iFrameResource`. Read both.
+- `SIMID:Player:resize` carries `videoDimensions`, `creativeDimensions` and `fullscreen` (spec), plus `width`/`height` for older creatives.
+- OMID: no session when `adSession.isSupported()` is false (the client found no service script).
 - OMID reports `bufferStart`/`bufferFinish`, `playerStateChange`, `adUserInteraction` and `error` from `bindTrackerAndTelemetry`/`trackSimidClick`; no friendly obstructions are registered.
 
 ## Testing against the real library

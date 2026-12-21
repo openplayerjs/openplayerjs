@@ -441,7 +441,9 @@ export class AdDomManager {
 
     const pickFirst = (v: VastParsed) => (Array.isArray(v) ? v[0] : v);
     const staticRes = pickFirst(nl?.staticResource ?? nl?.StaticResource ?? nl?.staticResources ?? nl?.StaticResources);
-    const iframeRes = pickFirst(nl?.iFrameResource ?? nl?.IFrameResource ?? nl?.iFrameResources ?? nl?.IFrameResources);
+    const iframeRes = pickFirst(
+      nl?.iframeResource ?? nl?.iFrameResource ?? nl?.IFrameResource ?? nl?.iFrameResources ?? nl?.IFrameResources
+    );
     const htmlRes = pickFirst(nl?.htmlResource ?? nl?.HTMLResource ?? nl?.htmlResources ?? nl?.HTMLResources);
 
     let node: HTMLElement | null = null;
@@ -520,16 +522,73 @@ export class AdDomManager {
       wrap.innerHTML = '';
     }
 
+    const iframe = this.createSimidIframe(url);
+    iframe.style.width = '100%';
+    iframe.style.height = '100%';
+    wrap.appendChild(iframe);
+    return iframe;
+  }
+
+  /**
+   * A SIMID non-linear creative in the non-linear area, at its VAST size. `expand()` makes it cover
+   * the player (false where it is mounted in a custom container, outside the player); `collapse()`
+   * puts it back.
+   */
+  mountSimidNonLinear(url: string, nl: VastParsed) {
+    this.ensureNonLinearDom();
+    const wrap = this.nonLinearWrap!;
+    const item = document.createElement('div');
+    item.className = 'op-ads__nonlinear-item op-ads__simid-nonlinear';
+    item.style.position = 'relative';
+    item.style.maxWidth = '100%';
+    const iframe = this.createSimidIframe(url);
+    const width = Number(nl?.width) || 0;
+    const height = Number(nl?.height) || 0;
+    const collapsedSize = () => {
+      iframe.style.width = width ? `${width}px` : '100%';
+      iframe.style.height = height ? `${height}px` : '';
+      iframe.style.maxWidth = '100%';
+    };
+    collapsedSize();
+    item.appendChild(iframe);
+    wrap.appendChild(item);
+
+    const collapsedWrap = { top: wrap.style.top, left: wrap.style.left, right: wrap.style.right, bottom: wrap.style.bottom };
+    return {
+      item,
+      iframe,
+      expand: (): boolean => {
+        if (this.getNonLinearContainer()) return false;
+        Object.assign(wrap.style, { top: '0', left: '0', right: '0' });
+        // The player stylesheet lifts the non-linear area over the controls with !important;
+        // expanded, the creative takes the whole video, whether or not the controls show.
+        wrap.style.setProperty('bottom', '0', 'important');
+        wrap.classList.add('op-ads__nonlinear--expanded');
+        item.style.width = '100%';
+        item.style.height = '100%';
+        iframe.style.width = '100%';
+        iframe.style.height = '100%';
+        return true;
+      },
+      collapse: () => {
+        wrap.style.removeProperty('bottom');
+        Object.assign(wrap.style, collapsedWrap);
+        wrap.classList.remove('op-ads__nonlinear--expanded');
+        item.style.width = '';
+        item.style.height = '';
+        collapsedSize();
+      },
+    };
+  }
+
+  private createSimidIframe(url: string): HTMLIFrameElement {
     const iframe = document.createElement('iframe');
     iframe.src = url;
     iframe.setAttribute('title', 'SIMID');
     iframe.setAttribute('loading', 'lazy');
     iframe.setAttribute('referrerpolicy', 'no-referrer');
     iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-popups');
-    iframe.style.width = '100%';
-    iframe.style.height = '100%';
     iframe.style.border = '0';
-    wrap.appendChild(iframe);
     return iframe;
   }
 }

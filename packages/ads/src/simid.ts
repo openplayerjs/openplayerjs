@@ -40,6 +40,9 @@ const ERROR_UNSPECIFIED = 1200;
 const ERROR_DURATION = 1202;
 const ERROR_NAVIGATION = 1214;
 
+/** Position and size of an element, in the viewport's coordinates. */
+export type SimidDimensions = { x: number; y: number; width: number; height: number };
+
 export type SimidCallbacks = {
   /** Return `false` if the ad cannot be skipped now; the creative's request is rejected. */
   onSkip: () => boolean | void;
@@ -55,6 +58,13 @@ export type SimidCallbacks = {
   /** Apply the volume the creative asked for; return `false` if it was not applied. */
   onChangeVolume?: (volume: number, muted: boolean) => boolean | void;
   onLog?: (data: unknown) => void;
+  /**
+   * Non-linear ads: the creative asked to expand. Pause the content, enlarge the creative, and
+   * return where it now is; return `false` to refuse. Without this callback every request is refused.
+   */
+  onExpandNonlinear?: () => SimidDimensions | false;
+  /** Non-linear ads: the creative asked to collapse. Restore its size and resume the content. */
+  onCollapseNonlinear?: () => void;
   /**
    * Called when the creative requests a duration change (SIMID:Creative:requestChangeAdDuration).
    * The handler receives the new ad duration in seconds (-2 = unknown) and resolve/reject callbacks.
@@ -75,6 +85,8 @@ export type SimidCreativeInfo = {
   clickThruUri?: string;
   /** The player shows its own skip control for this ad. */
   skippable?: boolean;
+  /** Set for a non-linear ad: how long, in seconds, the player intends to show it. */
+  nonlinearDuration?: number;
 };
 
 // ─── SimidSession ─────────────────────────────────────────────────────────────
@@ -215,6 +227,22 @@ export class SimidSession extends SimidRpcChannel {
         void this.resize(this.iframe.offsetWidth || window.innerWidth, this.iframe.offsetHeight || window.innerHeight);
         break;
 
+      case SIMID_CREATIVE.EXPAND_NONLINEAR: {
+        const dimensions = this.callbacks.onExpandNonlinear?.();
+        if (dimensions) this.sendResolve(incomingId, { creativeDimensions: dimensions });
+        else this.sendReject(incomingId, ERROR_UNSPECIFIED, 'The ad cannot be expanded');
+        break;
+      }
+
+      case SIMID_CREATIVE.COLLAPSE_NONLINEAR:
+        if (this.callbacks.onCollapseNonlinear) {
+          this.callbacks.onCollapseNonlinear();
+          this.sendResolve(incomingId);
+        } else {
+          this.sendReject(incomingId, ERROR_UNSPECIFIED, 'The ad is not expanded');
+        }
+        break;
+
       case SIMID_CREATIVE.REQUEST_CHANGE_AD_DURATION: {
         const duration = Number(data.args?.duration ?? data.args?.durationChange ?? 0);
         if (this.callbacks.onRequestChangeAdDuration) {
@@ -345,6 +373,10 @@ export class SimidSession extends SimidRpcChannel {
       variableDurationAllowed: typeof this.callbacks.onRequestChangeAdDuration === 'function',
       skippableState: this.creativeInfo?.skippable ? 'playerHandles' : 'notSkippable',
       version: '1.2',
+      // A non-linear ad has no close control from the player: the creative draws its own.
+      ...(this.creativeInfo?.nonlinearDuration === undefined
+        ? {}
+        : { nonlinearDuration: this.creativeInfo.nonlinearDuration, closeButtonSupport: 'adHandles' }),
       // ── SIMID 1.2 optional fields ────────────────────────────────────────
       siteUrl: typeof window !== 'undefined' ? window.location.href : '',
       muted: v.muted,
@@ -478,8 +510,32 @@ export class SimidSession extends SimidRpcChannel {
     }
   }
 
+  /** Tells the creative the ad's components changed size. `width`/`height` are kept for older creatives. */
   resize(width: number, height: number): Promise<unknown> {
-    return this.send(SIMID_PLAYER.RESIZE, { width, height });
+    const { videoDimensions, creativeDimensions } = this.buildEnvironmentData();
+    return this.send(SIMID_PLAYER.RESIZE, {
+      videoDimensions,
+      creativeDimensions,
+      fullscreen: !!document.fullscreenElement,
+      width,
+      height,
+    });
+  }
+
+  /** Non-linear ads: the player collapsed the ad itself. Sent before the iframe is resized. */
+  collapseNonlinear(): void {
+    if (this.destroyed) return;
+    try {
+      this.postMsg({
+        type: SIMID_PLAYER.COLLAPSE_NONLINEAR,
+        messageId: this.nextMsgId(),
+        sessionId: this.sessionId || undefined,
+        timestamp: Date.now(),
+        args: {},
+      });
+    } catch {
+      /* ignore */
+    }
   }
 
   fatal(errorCode: number, reason: string): void {

@@ -33,6 +33,7 @@ import {
   collectPodAdsFromXml,
   computeSkipAtSeconds,
   extractAdVerifications,
+  extractSimidNonLinear,
   extractSimidUrl,
   findAdElement,
   getVastXmlText,
@@ -251,6 +252,10 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
   private simidSession?: SimidSession;
   private simidAdSkipped = false;
+  /** SIMID creatives of the non-linear ads on screen; told the ad stopped before they are removed. */
+  private nonLinearSimid: { session: SimidSession; iframe: HTMLIFrameElement }[] = [];
+  /** Set while a non-linear ad is expanded; collapses it, telling the creative. */
+  private nonLinearExpanded?: () => void;
   private omidSession?: OmidSession;
 
   // ─── AdSessionStrategy ────────────────────────────────────────────────────
@@ -891,11 +896,16 @@ export class CsaiAdStrategy implements AdSessionStrategy {
    * goes away. A creative that never started the handshake isn't waited for.
    */
   private async closeSimidSession(session: SimidSession, iframe: HTMLIFrameElement): Promise<void> {
-    if (this.simidSession !== session || !session.initialized) return;
+    if (this.simidSession !== session) return;
+    await this.unloadSimid(session, iframe, this.simidAdSkipped);
+  }
+
+  private async unloadSimid(session: SimidSession, iframe: HTMLIFrameElement, skipped: boolean): Promise<void> {
+    if (!session.initialized) return;
     iframe.style.display = 'none';
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
-      this.simidAdSkipped ? session.skip() : session.stop(),
+      skipped ? session.skip() : session.stop(),
       new Promise((resolve) => (timer = setTimeout(resolve, SIMID_UNLOAD_TIMEOUT_MS))),
     ]);
     clearTimeout(timer);
@@ -976,6 +986,119 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     return { session, iframe };
   }
 
+  /** One non-linear ad: its SIMID creative when it has one, else its static, HTML or iframe resource. */
+  private showNonLinear(nl: VastParsed, meta: BreakMeta): void {
+    const simid = extractSimidNonLinear(nl);
+    if (simid) {
+      const duration = Math.min(this.dom.nonLinearSuggestedDurationSeconds(nl), NON_LINEAR_DISMISS_MAX_WAIT_S);
+      this.mountSimidNonLinear(simid.url, simid.adParameters, nl, meta, duration);
+      return;
+    }
+    this.dom.ensureNonLinearDom();
+    const el = this.dom.renderNonLinear(nl);
+    if (el) this.dom.nonLinearWrap!.appendChild(el);
+  }
+
+  /**
+   * A SIMID non-linear creative over the playing content. It can expand (content pauses, the creative
+   * covers the player) and collapse (content resumes); resuming the content collapses it too.
+   */
+  private mountSimidNonLinear(url: string, adParameters: string, nl: VastParsed, meta: BreakMeta, duration: number) {
+    const view = this.dom.mountSimidNonLinear(url, nl);
+    const media = this.ctx.core.media as HTMLVideoElement;
+    const tracker = this.tracker;
+    let expanded = false;
+
+    const collapse = () => {
+      if (!expanded) return;
+      expanded = false;
+      this.nonLinearExpanded = undefined;
+      view.collapse();
+      tracker?.setExpand?.(false);
+      this.ctx.events.emit('cmd:play');
+    };
+    const remove = () => {
+      collapse();
+      view.item.remove();
+    };
+    // The creative asked to stop: it is told the ad stopped (and may reply) before its iframe goes.
+    const stop = () => {
+      collapse();
+      const index = this.nonLinearSimid.findIndex((c) => c.session === session);
+      if (index >= 0) this.nonLinearSimid.splice(index, 1);
+      void this.unloadSimid(session, view.iframe, false).then(() => view.item.remove());
+    };
+    const trackClick = (target: string) => {
+      const urls = nl?.nonlinearClickTrackingURLTemplates;
+      if (Array.isArray(urls) && urls.length) tracker?.trackURLs?.(urls);
+      this.bus.emit('ads:clickthrough', { break: meta, url: target });
+    };
+    const dimensions = () => {
+      const r = view.iframe.getBoundingClientRect();
+      return { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
+    };
+
+    const clickThrough = nl?.nonlinearClickThroughURLTemplate ?? nl?.nonLinearClickThrough ?? '';
+    const session = new SimidSession(
+      view.iframe,
+      media,
+      {
+        onSkip: () => false,
+        onStop: stop,
+        onPause: () => this.ctx.events.emit('cmd:pause'),
+        onPlay: () => this.ctx.events.emit('cmd:play'),
+        // A non-linear's clicks have their own trackers; `tracker.click()` fires the linear ones.
+        onClickThrough: (target) => {
+          this.dom.safeWindowOpen(target);
+          trackClick(target);
+        },
+        onCreativeClickThrough: trackClick,
+        onTrackingEvent: (_event, data) => {
+          const urls = (data as { trackingUrls?: unknown } | undefined)?.trackingUrls;
+          if (!Array.isArray(urls) || !urls.length || !tracker) return false;
+          tracker.trackURLs(urls.map(String));
+          return true;
+        },
+        onFatal: (code) => {
+          tracker?.errorWithCode?.(String(code));
+          session.destroy();
+          remove();
+        },
+        onExpandNonlinear: () => {
+          if (expanded) return dimensions();
+          // The spec has the content pause before the creative grows.
+          this.ctx.events.emit('cmd:pause');
+          if (!view.expand()) {
+            this.ctx.events.emit('cmd:play');
+            return false;
+          }
+          expanded = true;
+          this.nonLinearExpanded = () => {
+            session.collapseNonlinear();
+            collapse();
+          };
+          tracker?.setExpand?.(true);
+          return dimensions();
+        },
+        onCollapseNonlinear: collapse,
+      },
+      {
+        adParameters,
+        clickThruUri: typeof clickThrough === 'string' ? clickThrough : String(clickThrough?.url ?? ''),
+        skippable: false,
+        nonlinearDuration: duration,
+      }
+    );
+    this.nonLinearSimid.push({ session, iframe: view.iframe });
+    // The viewer resuming the content collapses an expanded ad; the creative is told first.
+    const offPlay = this.ctx.events.on('play', () => this.nonLinearExpanded?.());
+    this.sessionUnsubs.push(() => {
+      offPlay();
+      session.destroy();
+      this.nonLinearExpanded = undefined;
+    });
+  }
+
   private trackSimidClick(url: string, meta: BreakMeta) {
     this.omidSession?.adUserInteraction('click');
     try {
@@ -1030,9 +1153,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       this._lastCreative = item.creative;
 
       this.dom.mountCompanions(companionCreativeOf(item.ad) ?? item.creative);
-      this.dom.ensureNonLinearDom();
-      const el = this.dom.renderNonLinear(item.nonLinear);
-      if (el) this.dom.nonLinearWrap!.appendChild(el);
+      this.showNonLinear(item.nonLinear, meta);
 
       try {
         this.tracker?.trackImpression?.();
@@ -1064,9 +1185,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       const it = items[i];
       if (it.companions?.length)
         this.dom.mountCompanions({ companions: it.companions, companionAds: { companions: it.companions } });
-      this.dom.ensureNonLinearDom();
-      const el = this.dom.renderNonLinear(it.nonLinear);
-      if (el) this.dom.nonLinearWrap!.appendChild(el);
+      this.showNonLinear(it.nonLinear, meta);
       maxDuration = Math.max(maxDuration, this.dom.nonLinearSuggestedDurationSeconds(it.nonLinear));
       this.bus.emit('ads:impression', { break: meta, index: i });
       this.bus.emit('ads:ad:start', { break: meta, index: i });
@@ -1078,10 +1197,16 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   }
 
   private async dismissNonLinear(items: VastParsed[], meta: VastParsed, maxDuration: number) {
-    const start = Date.now();
+    let start = Date.now();
     const limit = Math.min(maxDuration, NON_LINEAR_DISMISS_MAX_WAIT_S);
     await new Promise<void>((resolve) => {
       const tick = () => {
+        // An expanded ad has the viewer's attention and the content paused: its time restarts on collapse.
+        if (this.nonLinearExpanded) {
+          start = Date.now();
+          setTimeout(tick, NON_LINEAR_POLL_INTERVAL_MS);
+          return;
+        }
         const elapsed = (Date.now() - start) / 1000;
         const anyLeft = !!this.dom.nonLinearWrap?.querySelector('.op-ads__nonlinear-item');
         if (!anyLeft || elapsed >= limit) {
@@ -1092,6 +1217,11 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       };
       tick();
     });
+    // Awaited only with creatives to unload: other non-linear ads are taken down without a microtask hop.
+    const creatives = this.nonLinearSimid.splice(0);
+    if (creatives.length) {
+      await Promise.all(creatives.map(({ session, iframe }) => this.unloadSimid(session, iframe, false)));
+    }
     for (let i = 0; i < items.length; i++) this.bus.emit('ads:ad:end', { break: meta, index: i });
     this.clearSession();
     this.overlay.style.display = 'none';

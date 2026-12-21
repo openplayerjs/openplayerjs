@@ -18,6 +18,7 @@ export class VASTTracker {
   skip = jest.fn();
   setDuration = jest.fn();
   setProgress = jest.fn();
+  setExpand = jest.fn();
   constructor() {
     trackerCtorMock();
   }
