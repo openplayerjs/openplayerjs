@@ -149,7 +149,7 @@ export type CsaiAdConfig = {
   breakTolerance?: number;
   adSourcesMode?: 'waterfall' | 'playlist';
   omid?: OmidConfig;
-  labels?: { skip?: string; advertisement?: string; adEnded?: string };
+  labels?: { skip?: string; advertisement?: string; adEnded?: string; closeAd?: string };
   requestInterceptor?: (req: AdTagRequest) => AdTagRequest | null | Promise<AdTagRequest | null>;
   /** Replaces `{KEY}` macros in tag URLs; other entries are appended as query parameters. */
   targeting?: Record<string, string>;
@@ -227,7 +227,7 @@ export type AdsPluginConfig = {
   breakTolerance?: number;
   adSourcesMode?: 'waterfall' | 'playlist';
   omid?: OmidConfig;
-  labels?: { skip?: string; advertisement?: string; adEnded?: string };
+  labels?: { skip?: string; advertisement?: string; adEnded?: string; closeAd?: string };
 
   /** Optional interceptor called before every ad tag fetch. */
   requestInterceptor?: (req: AdTagRequest) => AdTagRequest | null | Promise<AdTagRequest | null>;

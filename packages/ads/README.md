@@ -40,10 +40,13 @@ both read SCTE-35 cues, which come from an HLS stream.
 
 - **VAST 2.0 / 3.0 / 4.x** linear ads
 - **VMAP** ad break scheduling (pre-roll, mid-roll, post-roll)
-- Non-linear (overlay) ads — static, HTML, iframe or SIMID — shown for the tag's `minSuggestedDuration` (10 s when absent) and never longer than 30 s
+- Non-linear (overlay) ads — static, HTML, iframe or SIMID — shown for the tag's `minSuggestedDuration` (10 s when absent) and never longer than 30 s; the viewer can close static, HTML and iframe overlays
 - Companion ads
 - Skip countdown and customisable skip button
-- Click-through tracking
+- VAST tracking: impression, quartiles, pause/resume, mute/unmute, skip, click-through, fullscreen
+  (`fullscreen`/`exitFullscreen` and VAST 4's `playerExpand`/`playerCollapse`), `creativeView` for companions and
+  non-linear ads, `close` for non-linear ads, and `<Error>` codes 403 (no media file the player can play: VPAID,
+  JavaScript and Flash files are never loaded) and 405 (the ad video failed to play)
 - Waterfall and playlist ad source modes
 - Preload-aware VMAP fetching (respects `preload="none"`)
 - **SSAI** — server-side ad stitching via SCTE-35 TextTrack cues
@@ -315,6 +318,7 @@ const core = new Core(video, {
           skip: 'Skip ad',
           advertisement: 'Advertisement',
           adEnded: 'Ad finished',
+          closeAd: 'Close ad', // close button on non-linear overlays
         },
         resumeContent: true, // resume content after every non-postroll break (default)
         breakTolerance: 0.5, // seconds of tolerance for midroll cue matching
@@ -391,7 +395,7 @@ All fields are optional. When provided under `csai`, these override the flat equ
 | `breakTolerance`          | `number`                                                      | `0.25`                             | Seconds of tolerance when matching a midroll cue point to the current time                                               |
 | `adSourcesMode`           | `'waterfall' \| 'playlist'`                                   | `'waterfall'`                      | How multiple sources in a break are handled. See below                                                                   |
 | `omid`                    | `OmidConfig`                                                  | `{}`                               | OMID access mode (`'limited'` or `'domain'`)                                                                             |
-| `labels`                  | `{ skip?, advertisement?, adEnded? }`                         | —                                  | Custom text for the skip button and ad labels                                                                            |
+| `labels`                  | `{ skip?, advertisement?, adEnded?, closeAd? }`               | —                                  | Custom text for the skip button, ad labels and the non-linear close button                                               |
 | `requestInterceptor`      | `(req: AdTagRequest) => AdTagRequest \| null \| Promise<...>` | —                                  | Called before every ad tag fetch; return `null` to suppress the request                                                  |
 | `targeting`               | `Record<string, string>`                                      | —                                  | Fills `{KEY}` macros in tag URLs; unmatched entries become query parameters                                              |
 | `userId`                  | `string \| (() => string \| Promise<string>)`                 | —                                  | Fills `{USER_ID}`, else appended as `ppid`                                                                               |

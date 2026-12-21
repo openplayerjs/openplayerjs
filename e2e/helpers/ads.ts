@@ -22,6 +22,10 @@ const TRACKING_EVENTS = [
   'mute',
   'unmute',
   'skip',
+  'fullscreen',
+  'exitFullscreen',
+  'playerExpand',
+  'playerCollapse',
 ];
 
 export type LinearAd = {
@@ -37,6 +41,8 @@ export type LinearAd = {
   sequence?: number;
   /** An OMID verification script for the ad. */
   verification?: { vendor: string; script: string; params?: string };
+  /** Replaces the default WebM `<MediaFile>`. */
+  mediaFiles?: string;
 };
 
 const track = (path: string) => `<![CDATA[${TRACK}/${path}]]>`;
@@ -46,6 +52,7 @@ function linearAd(ad: LinearAd): string {
   return `<Ad id="${ad.id}"${ad.sequence ? ` sequence="${ad.sequence}"` : ''}><InLine>
     <AdSystem>e2e</AdSystem><AdTitle>${ad.id}</AdTitle>
     <Impression>${track(`${ad.id}/impression`)}</Impression>
+    <Error>${track(`${ad.id}/error/[ERRORCODE]`)}</Error>
     <Creatives><Creative><Linear${ad.skipOffset ? ` skipoffset="${ad.skipOffset}"` : ''}>
       <Duration>00:00:0${media === LONG_AD_CLIP ? 5 : 2}</Duration>
       <TrackingEvents>${TRACKING_EVENTS.map((e) => `<Tracking event="${e}">${track(`${ad.id}/${e}`)}</Tracking>`).join('')}</TrackingEvents>
@@ -55,7 +62,7 @@ function linearAd(ad: LinearAd): string {
           : ''
       }
       <MediaFiles>
-        <MediaFile delivery="progressive" type="video/webm" width="160" height="90"><![CDATA[${media}]]></MediaFile>
+        ${ad.mediaFiles ?? `<MediaFile delivery="progressive" type="video/webm" width="160" height="90"><![CDATA[${media}]]></MediaFile>`}
         ${ad.simid ? `<InteractiveCreativeFile apiFramework="SIMID" type="text/html"><![CDATA[${ad.simid}]]></InteractiveCreativeFile>` : ''}
         ${ad.captions ? `<ClosedCaptionFiles><ClosedCaptionFile type="text/vtt" language="en"><![CDATA[${ad.captions}]]></ClosedCaptionFile></ClosedCaptionFiles>` : ''}
       </MediaFiles>
@@ -84,12 +91,20 @@ const banner = `<StaticResource creativeType="image/png"><![CDATA[${ADS}/banner.
 const clicks = (element: string, id: string) =>
   `<${element}ClickThrough><![CDATA[https://advertiser.test/${id}]]></${element}ClickThrough><${element}ClickTracking>${track(`${id}/click`)}</${element}ClickTracking>`;
 
-export const companionCreative = `<Creative><CompanionAds><Companion width="160" height="60">${banner}${clicks('Companion', 'companion')}</Companion></CompanionAds></Creative>`;
+export const companionCreative = `<Creative><CompanionAds><Companion width="160" height="60">${banner}${clicks('Companion', 'companion')}
+  <TrackingEvents><Tracking event="creativeView">${track('companion/view')}</Tracking></TrackingEvents>
+</Companion></CompanionAds></Creative>`;
 
 export const nonLinearVast = () => `<VAST version="4.1"><Ad id="overlay"><InLine>
   <AdSystem>e2e</AdSystem><AdTitle>overlay</AdTitle>
   <Impression>${track('overlay/impression')}</Impression>
-  <Creatives><Creative><NonLinearAds><NonLinear width="160" height="60" minSuggestedDuration="00:00:04">${banner}${clicks('NonLinear', 'overlay')}</NonLinear></NonLinearAds></Creative></Creatives>
+  <Creatives><Creative><NonLinearAds>
+    <NonLinear width="160" height="60" minSuggestedDuration="00:00:04">${banner}${clicks('NonLinear', 'overlay')}</NonLinear>
+    <TrackingEvents>
+      <Tracking event="creativeView">${track('overlay/view')}</Tracking>
+      <Tracking event="close">${track('overlay/close')}</Tracking>
+    </TrackingEvents>
+  </NonLinearAds></Creative></Creatives>
 </InLine></Ad></VAST>`;
 
 /** A non-linear ad whose creative is SIMID, with expand/collapse trackers. */

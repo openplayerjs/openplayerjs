@@ -31,6 +31,7 @@ import {
   collectNonLinearFromXml,
   collectPodAds,
   collectPodAdsFromXml,
+  collectUnplayableLinearAds,
   computeSkipAtSeconds,
   extractAdVerifications,
   extractSimidNonLinear,
@@ -692,6 +693,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
       let pod = collectPodAds(parsed, this.cfg.preferredMediaTypes);
       this.log('linear pod items', pod.length);
+      this.reportUnplayableAds(parsed);
 
       if (!pod.length) {
         const nonLinear = this.playParsedNonLinear(parsed, meta);
@@ -849,6 +851,17 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     });
   }
 
+  /** VAST error 403 for each ad that lists media files but none the player can play. */
+  private reportUnplayableAds(parsed: VastParsed): void {
+    for (const { ad, creative } of collectUnplayableLinearAds(parsed, this.cfg.preferredMediaTypes)) {
+      try {
+        new VASTTracker(this.vastClient, ad, creative).error({ ERRORCODE: '403' });
+      } catch {
+        /* a malformed ad must not stop the break */
+      }
+    }
+  }
+
   /** Mounts and starts one ad of the pod; resolves when that ad ends. */
   private startPodItem(
     item: PodAd,
@@ -987,7 +1000,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   }
 
   /** One non-linear ad: its SIMID creative when it has one, else its static, HTML or iframe resource. */
-  private showNonLinear(nl: VastParsed, meta: BreakMeta): void {
+  private showNonLinear(nl: VastParsed, meta: BreakMeta, tracker?: VastParsed): void {
     const simid = extractSimidNonLinear(nl);
     if (simid) {
       const duration = Math.min(this.dom.nonLinearSuggestedDurationSeconds(nl), NON_LINEAR_DISMISS_MAX_WAIT_S);
@@ -995,7 +1008,8 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       return;
     }
     this.dom.ensureNonLinearDom();
-    const el = this.dom.renderNonLinear(nl);
+    // The viewer can close it: VAST `close` (a non-linear tracker never sends `closeLinear`).
+    const el = this.dom.renderNonLinear(nl, () => tracker?.close?.());
     if (el) this.dom.nonLinearWrap!.appendChild(el);
   }
 
@@ -1153,7 +1167,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       this._lastCreative = item.creative;
 
       this.dom.mountCompanions(companionCreativeOf(item.ad) ?? item.creative);
-      this.showNonLinear(item.nonLinear, meta);
+      this.showNonLinear(item.nonLinear, meta, this.tracker);
 
       try {
         this.tracker?.trackImpression?.();
@@ -1295,6 +1309,8 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         resolve();
       };
       const onError = () => {
+        // VAST 405: the media file was found but could not be played.
+        this.tracker?.error?.({ ERRORCODE: '405' });
         this.omidSession?.error(v.error?.message || 'Ad media failed');
         cleanup();
         resolve();
@@ -1601,6 +1617,10 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       const next = fullscreenState();
       if (next === playerState) return;
       playerState = next;
+      // VAST 2/3 report fullscreen/exitFullscreen; VAST 4 renamed them playerExpand/playerCollapse.
+      const fullscreen = next === 'fullscreen';
+      this.tracker?.setFullscreen?.(fullscreen);
+      this.tracker?.track?.(fullscreen ? 'playerExpand' : 'playerCollapse');
       if (started) this.omidSession?.playerStateChange(next);
     };
 

@@ -54,9 +54,12 @@ Waterfall mode walks sources on microtask timing, and tests flush a fixed number
 
 `adSourcesMode = 'waterfall'` — `startBreak()` iterates `break.sources[]`, stops on first success. Intermediate failures use `suppressResumeOnError: true` so content doesn't resume between attempts.
 
+### VAST `<Error>` codes the player owns
+vast-client fires 303 (no ads) and parsing/wrapper errors itself. The player fires 405 when the ad `<video>` errors, and 403 (`collectUnplayableLinearAds`, on a throwaway tracker per ad) when an ad's linear media files are all unplayable. `pickBestMediaFile` drops VPAID, JavaScript and Flash files, which a `<video>` cannot play. Both are locked by `e2e/ads-vast-tracking.spec.ts`.
+
 ### VASTTracker API (vast-client 6.x)
 
-Tracker calls use optional chaining, so a misspelled or non-existent method is a silent no-op and the pixel never fires. Use only the real API: `trackImpression()`, `setDuration()`/`setProgress()` (these fire `start` and the quartiles), `complete()`, `click()` (ClickTracking from the InLine and every Wrapper), `skip()`, `track('pause'|'resume'|'mute'|'unmute')`, `trackURLs()`. There is no `trackClick`/`trackComplete`/`trackSkip`/`trackMute`/etc. The active tracker belongs to the linear creative, so companion/non-linear clicks pass their own `*ClickTrackingURLTemplates` to `trackURLs()`. `__tests__/mocks/vast-client.ts` must mirror the real surface; never add methods the library doesn't have.
+Tracker calls use optional chaining, so a misspelled or non-existent method is a silent no-op and the pixel never fires. Use only the real API: `trackImpression()`, `setDuration()`/`setProgress()` (these fire `start` and the quartiles), `complete()`, `click()` (ClickTracking from the InLine and every Wrapper), `skip()`, `track('pause'|'resume'|'mute'|'unmute'|'playerExpand'|'playerCollapse')`, `setFullscreen()`, `setExpand()`, `close()` (fires `close` for a non-linear creative, `closeLinear` for a linear one), `error({ ERRORCODE })` (`errorWithCode()` is deprecated; the SIMID paths still use it), `trackURLs()`. There is no `trackClick`/`trackComplete`/`trackSkip`/`trackMute`/etc. The active tracker belongs to the linear creative, so companion/non-linear clicks pass their own `*ClickTrackingURLTemplates` to `trackURLs()`, and a companion's `creativeView` passes `companion.trackingEvents.creativeView` (a non-linear ad's `creativeView` comes from its own tracker's `trackImpression()`). `__tests__/mocks/vast-client.ts` must mirror the real surface; never add methods the library doesn't have.
 
 ### PluginBus
 

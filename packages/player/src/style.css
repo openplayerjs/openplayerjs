@@ -650,6 +650,25 @@
     text-align: center;
     width: auto;
 }
+.op-ads__nonlinear-close {
+    align-items: center;
+    background: rgba(0, 0, 0, .8);
+    border: 1px solid rgba(255, 255, 255, .5);
+    border-radius: 50%;
+    color: #fff;
+    cursor: pointer;
+    display: flex;
+    font-size: 16px;
+    height: 24px;
+    justify-content: center;
+    line-height: 1;
+    padding: 0;
+    position: absolute;
+    right: -10px;
+    top: -10px;
+    width: 24px;
+    z-index: 1;
+}
 /* Non-linear ads: lift above the control bar when it is visible */
 .op-player__video:not(.op-controls--hidden) .op-ads__nonlinear {
     bottom: calc(var(--op-controls-height, 48px) + 12px) !important;
@@ -780,6 +799,7 @@
 .op-controls button,
 .op-controls [role="button"],
 .op-ads__skip-btn,
+.op-ads__nonlinear-close,
 .op-player__unmute {
   min-block-size: 24px;
   min-inline-size: 24px;
@@ -790,6 +810,7 @@
   .op-controls button,
   .op-controls [role="button"],
   .op-ads__skip-btn,
+  .op-ads__nonlinear-close,
   .op-player__unmute {
     min-block-size: 44px;
     min-inline-size: 44px;
@@ -805,6 +826,7 @@
 .op-controls input[type="range"]:focus-visible,
 .op-player__unmute:focus-visible,
 .op-ads__skip-btn:focus-visible,
+.op-ads__nonlinear-close:focus-visible,
 .op-media:focus-visible {
   border-radius: 2px;
   box-shadow: 0 0 0 5px rgba(0, 0, 0, 0.8);
@@ -816,7 +838,8 @@
 .op-controls button:focus:not(:focus-visible),
 .op-controls input[type="range"]:focus:not(:focus-visible),
 .op-player__unmute:focus:not(:focus-visible),
-.op-ads__skip-btn:focus:not(:focus-visible) {
+.op-ads__skip-btn:focus:not(:focus-visible),
+.op-ads__nonlinear-close:focus:not(:focus-visible) {
   outline: none;
 }
 
@@ -839,6 +862,7 @@
   .op-controls button,
   .op-controls [role="button"],
   .op-ads__skip-btn,
+  .op-ads__nonlinear-close,
   .op-player__unmute {
     background: ButtonFace;
     border: 1px solid ButtonText;

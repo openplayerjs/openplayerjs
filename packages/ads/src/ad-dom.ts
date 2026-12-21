@@ -309,15 +309,24 @@ export class AdDomManager {
     wrap.style.maxWidth = '40%';
     wrap.style.pointerEvents = 'auto';
 
+    const shown: VastParsed[] = [];
     for (const c of companions) {
       const el = this.renderCompanion(c);
-      if (el) wrap.appendChild(el);
+      if (el) {
+        wrap.appendChild(el);
+        shown.push(c);
+      }
     }
 
     if (!wrap.childElementCount) return;
     container.appendChild(wrap);
     this.companionWrap = wrap;
     this.sessionUnsubs.push(() => wrap.remove());
+    // A companion's creativeView is its own tracker: the active tracker belongs to the linear creative.
+    for (const c of shown) {
+      const urls = c?.trackingEvents?.creativeView;
+      if (Array.isArray(urls) && urls.length) this.getTracker()?.trackURLs?.(urls);
+    }
   }
 
   renderCompanion(companion: VastParsed): HTMLElement | null {
@@ -425,7 +434,8 @@ export class AdDomManager {
     this.sessionUnsubs.push(() => wrap.remove());
   }
 
-  renderNonLinear(nl: VastParsed): HTMLElement | null {
+  /** `onClose`, when given, adds a close button that removes the ad and then calls it. */
+  renderNonLinear(nl: VastParsed, onClose?: () => void): HTMLElement | null {
     const click =
       nl?.nonlinearClickThroughURLTemplate ||
       nl?.nonLinearClickThroughURLTemplate ||
@@ -468,6 +478,23 @@ export class AdDomManager {
 
     if (!node) return null;
     container.appendChild(node);
+
+    if (onClose) {
+      const close = document.createElement('button');
+      close.type = 'button';
+      close.className = 'op-ads__nonlinear-close';
+      close.setAttribute('aria-label', this.cfg.labels?.closeAd || 'Close ad');
+      close.textContent = '\u00d7';
+      const onCloseClick = (e: MouseEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        container.remove();
+        onClose();
+      };
+      close.addEventListener('click', onCloseClick);
+      this.sessionUnsubs.push(() => close.removeEventListener('click', onCloseClick));
+      container.appendChild(close);
+    }
 
     if (click) {
       const onClick = (e: PointerEvent) => {
@@ -553,7 +580,12 @@ export class AdDomManager {
     item.appendChild(iframe);
     wrap.appendChild(item);
 
-    const collapsedWrap = { top: wrap.style.top, left: wrap.style.left, right: wrap.style.right, bottom: wrap.style.bottom };
+    const collapsedWrap = {
+      top: wrap.style.top,
+      left: wrap.style.left,
+      right: wrap.style.right,
+      bottom: wrap.style.bottom,
+    };
     return {
       item,
       iframe,

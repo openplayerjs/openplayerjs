@@ -76,10 +76,19 @@ export function computeSkipAtSeconds(skipOffset: string | undefined, duration: n
 
 // ─── Media file selection ─────────────────────────────────────────────────────
 
+/** VPAID, JavaScript and Flash "media files" are code, which a `<video>` element cannot play. */
+const NOT_VIDEO_TYPE = /^(application\/(x-)?javascript|text\/javascript|application\/x-shockwave-flash)$/i;
+
+function isPlayableMediaFile(m: VastParsed): boolean {
+  if (String(m?.apiFramework || '').toUpperCase() === 'VPAID') return false;
+  return !NOT_VIDEO_TYPE.test(String(m?.mimeType || m?.type || '').trim());
+}
+
 export function pickBestMediaFile(mediaFiles: VastParsed[], preferredMediaTypes: string[]): NormalizedMediaFile | null {
   if (!Array.isArray(mediaFiles) || mediaFiles.length === 0) return null;
 
   const normalized = mediaFiles
+    .filter(isPlayableMediaFile)
     .map((m) => ({
       type: String(m?.mimeType || m?.type || ''),
       fileURL: String(m?.fileURL || m?.url || m?.src || ''),
@@ -305,6 +314,30 @@ export function extractAdsFromParsed(parsed: VastParsed): VastParsed[] {
   if (Array.isArray(singleAds) && singleAds.length) return singleAds;
 
   return [];
+}
+
+/**
+ * Ads with a linear creative that lists media files, none of which the player can play (VAST error 403).
+ * One entry per ad, for its first such creative; an ad with any playable creative is not listed.
+ */
+export function collectUnplayableLinearAds(
+  parsed: VastParsed,
+  preferredMediaTypes: string[]
+): { ad: VastParsed; creative: VastParsed }[] {
+  const out: { ad: VastParsed; creative: VastParsed }[] = [];
+  for (const ad of extractAdsFromParsed(parsed)) {
+    const creatives: VastParsed[] = ad?.creatives || ad?.Creatives || [];
+    let unplayable: VastParsed | undefined;
+    let playable = false;
+    for (const creative of creatives) {
+      const mediaFiles = creative?.mediaFiles || creative?.linear?.mediaFiles;
+      if (!Array.isArray(mediaFiles) || mediaFiles.length === 0) continue;
+      if (pickBestMediaFile(mediaFiles, preferredMediaTypes)) playable = true;
+      else unplayable ??= creative;
+    }
+    if (unplayable && !playable) out.push({ ad, creative: unplayable });
+  }
+  return out;
 }
 
 export function collectPodAds(parsed: VastParsed, preferredMediaTypes: string[]): PodAd[] {
