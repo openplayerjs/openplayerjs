@@ -40,6 +40,17 @@ const ERROR_UNSPECIFIED = 1200;
 const ERROR_DURATION = 1202;
 const ERROR_NAVIGATION = 1214;
 
+/** `SIMID:Player:adStopped` codes (SIMID "StopCode"). */
+export const SIMID_STOP_CODE = {
+  UNSPECIFIED: 0,
+  USER_INITIATED: 1,
+  MEDIA_PLAYBACK_COMPLETE: 2,
+  PLAYER_INITIATED: 3,
+  CREATIVE_INITIATED: 4,
+  NON_LINEAR_DURATION_COMPLETE: 5,
+} as const;
+export type SimidStopCode = (typeof SIMID_STOP_CODE)[keyof typeof SIMID_STOP_CODE];
+
 /** Position and size of an element, in the viewport's coordinates. */
 export type SimidDimensions = { x: number; y: number; width: number; height: number };
 
@@ -67,8 +78,10 @@ export type SimidCallbacks = {
   onCollapseNonlinear?: () => void;
   /**
    * Called when the creative requests a duration change (SIMID:Creative:requestChangeAdDuration).
-   * The handler receives the new ad duration in seconds (-2 = unknown) and resolve/reject callbacks.
-   * If omitted the player auto-rejects the request.
+   * The handler receives the new ad duration in seconds (-2 = unknown: the ad lasts until the
+   * creative's `requestStop`) and resolve/reject callbacks. Providing it advertises
+   * `variableDurationAllowed: true`, under which the player must also honour pause, play and stop
+   * requests. If omitted the player auto-rejects the request.
    */
   onRequestChangeAdDuration?: (
     duration: number,
@@ -244,8 +257,11 @@ export class SimidSession extends SimidRpcChannel {
         break;
 
       case SIMID_CREATIVE.REQUEST_CHANGE_AD_DURATION: {
+        // Seconds, or -2 for an unknown duration.
         const duration = Number(data.args?.duration ?? data.args?.durationChange ?? 0);
-        if (this.callbacks.onRequestChangeAdDuration) {
+        if (duration !== -2 && !(Number.isFinite(duration) && duration > 0)) {
+          this.sendReject(incomingId, ERROR_DURATION, 'Invalid ad duration');
+        } else if (this.callbacks.onRequestChangeAdDuration) {
           this.callbacks.onRequestChangeAdDuration(
             duration,
             () => this.sendResolve(incomingId, {}),
@@ -469,9 +485,14 @@ export class SimidSession extends SimidRpcChannel {
     }
   }
 
-  stop(): Promise<unknown> {
+  /**
+   * Tells the creative the ad stopped. Resolves once the creative replies. `code` is the spec's
+   * stop reason: 0 unspecified, 1 user close, 2 the ad ran its course, 3 player-initiated close,
+   * 4 the creative asked to stop, 5 non-linear duration complete.
+   */
+  stop(code: SimidStopCode = SIMID_STOP_CODE.UNSPECIFIED): Promise<unknown> {
     if (this.destroyed) return Promise.resolve();
-    return this.send(SIMID_PLAYER.AD_STOPPED).catch(() => undefined);
+    return this.send(SIMID_PLAYER.AD_STOPPED, { code }).catch(() => undefined);
   }
 
   /** Like `stop()`, for an ad the user skipped. Resolves once the creative replies. */

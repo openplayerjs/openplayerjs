@@ -39,3 +39,6 @@ export const SIMID_UNLOAD_TIMEOUT_MS = 500;
 export const AD_REQUEST_TIMEOUT_MS = 8000;
 /** Default wait for an ad's media file to load (`mediaLoadTimeout`, VAST error 402). */
 export const MEDIA_LOAD_TIMEOUT_MS = 8000;
+
+/** How often the countdown updates while a SIMID creative keeps the ad up after its media ended. */
+export const AD_DURATION_TICK_MS = 250;

@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
 import type { Core, PluginContext } from '@openplayerjs/core';
-import { DisposableStore, EventBus, Lease, StateManager } from '@openplayerjs/core';
+import { DisposableStore, EventBus, getOverlayManager, Lease, StateManager } from '@openplayerjs/core';
 import { AdsPlugin } from '../src/ads';
 import { SIMID_CREATIVE, SIMID_PLAYER } from '../src/simid';
 import { vastGetMock } from './mocks/vast-client';
@@ -57,6 +57,10 @@ async function playAd(ads: unknown[] = [{ creatives: [simidCreative], adVerifica
   for (const e of ['ads:impression', 'ads:skip', 'ads:clickthrough', 'ads:allAdsCompleted', 'cmd:play', 'cmd:pause']) {
     bus.on(e as 'cmd:play', () => seen.push(e));
   }
+  const durations: number[] = [];
+  const quartiles: number[] = [];
+  bus.on('ads:duration', ({ duration }) => durations.push(duration));
+  bus.on('ads:quartile', ({ quartile }) => quartiles.push(quartile));
   vastGetMock.mockResolvedValue({ ads });
   const done = plugin.playAds('https://ads.example/vast.xml');
   await flush();
@@ -85,7 +89,9 @@ async function playAd(ads: unknown[] = [{ creatives: [simidCreative], adVerifica
     await flush();
   };
 
-  return { plugin, video, iframe, posted, seen, fromCreative, fire, playTo, end };
+  const overlay = () => getOverlayManager(ctx.core).active;
+
+  return { plugin, video, iframe, posted, seen, durations, quartiles, overlay, fromCreative, fire, playTo, end };
 }
 
 beforeEach(() => {
@@ -178,16 +184,6 @@ describe('SIMID during ad playback', () => {
     expect(ad.iframe()).toBeNull();
     expect(ad.seen).toContain('ads:allAdsCompleted');
     expect(document.querySelector('video.op-ads__media')).toBeNull();
-  });
-
-  test('rejects a duration change, since the ad ends with its media', async () => {
-    const ad = await playAd();
-    await ad.fromCreative('createSession');
-    ad.posted.length = 0;
-
-    await ad.fromCreative(SIMID_CREATIVE.REQUEST_CHANGE_AD_DURATION, { duration: 45 });
-
-    expect(ad.posted[0]).toMatchObject({ type: 'reject', args: { messageId: 7 } });
   });
 
   test('sends the trackers a reportTracking request names', async () => {
@@ -467,5 +463,163 @@ describe('OMID during ad playback', () => {
     ad.fire('pause');
 
     expect(sdk.events.pause).not.toHaveBeenCalled();
+  });
+});
+
+describe('SIMID: the creative changes the ad duration', () => {
+  // The video is 30 s long (see playAd).
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  const stopCodes = (ad: { posted: Posted[] }) =>
+    ad.posted.filter((m) => m.type === SIMID_PLAYER.AD_STOPPED).map((m) => m.args.code);
+
+  /** Plays the ad's media through to its end. */
+  const playMedia = async (ad: Awaited<ReturnType<typeof playAd>>) => {
+    ad.fire('playing');
+    ad.playTo(30);
+    ad.fire('ended');
+    await flush();
+  };
+
+  async function extendedAd(duration: number) {
+    const ad = await playAd();
+    await ad.fromCreative('createSession');
+    await ad.fromCreative(SIMID_CREATIVE.REQUEST_CHANGE_AD_DURATION, { duration });
+    return ad;
+  }
+
+  test('tells the creative the player allows a variable duration', async () => {
+    const ad = await playAd();
+
+    await ad.fromCreative('createSession');
+
+    const init = ad.posted.find((m) => m.type === SIMID_PLAYER.INIT);
+    expect(init?.args.environmentData).toMatchObject({ variableDurationAllowed: true });
+  });
+
+  test('resolves the request and reports the new duration', async () => {
+    const ad = await extendedAd(35);
+
+    expect(ad.posted.find((m) => m.type === 'resolve' && m.args.messageId === 7)).toBeTruthy();
+    expect(ad.durations).toContain(35);
+    ad.fire('playing');
+    ad.playTo(10);
+    expect(ad.durations[ad.durations.length - 1]).toBe(35);
+    expect(ad.overlay()).toMatchObject({ mode: 'countdown', duration: 35, value: 25 });
+  });
+
+  test('keeps the ad up after its media ends until the new duration runs out', async () => {
+    const ad = await extendedAd(35);
+
+    await playMedia(ad);
+    jest.advanceTimersByTime(4000);
+    await flush();
+
+    expect(ad.seen).not.toContain('ads:allAdsCompleted');
+    expect(ad.iframe()?.style.display).not.toBe('none');
+    expect(ad.overlay()).toMatchObject({ mode: 'countdown', duration: 35 });
+    expect(ad.overlay()?.value).toBeCloseTo(1, 0);
+
+    jest.advanceTimersByTime(1000);
+    await flush();
+    jest.advanceTimersByTime(500); // the creative has this long to acknowledge adStopped
+    await flush();
+
+    expect(stopCodes(ad)).toEqual([2]);
+    expect(ad.seen).toContain('ads:allAdsCompleted');
+    expect(ad.iframe()).toBeNull();
+  });
+
+  test('keeps the quartiles and complete tied to the media', async () => {
+    const ad = await extendedAd(35);
+    const complete = jest.spyOn(tracker(ad.plugin), 'complete' as never);
+
+    await playMedia(ad);
+
+    expect(ad.quartiles).toEqual([0, 25, 50, 75, 100]);
+    expect(complete).toHaveBeenCalledTimes(1);
+    jest.advanceTimersByTime(3000);
+    await flush();
+    expect(ad.quartiles).toEqual([0, 25, 50, 75, 100]);
+  });
+
+  test('with an unknown duration, keeps the ad up until the creative asks to stop', async () => {
+    const ad = await extendedAd(-2);
+
+    await playMedia(ad);
+    jest.advanceTimersByTime(60_000);
+    await flush();
+
+    expect(ad.seen).not.toContain('ads:allAdsCompleted');
+    expect(ad.durations).not.toContain(-2);
+    expect(ad.overlay()).toMatchObject({ mode: 'normal', duration: 0 });
+
+    await ad.fromCreative(SIMID_CREATIVE.REQUEST_STOP);
+    jest.advanceTimersByTime(500);
+    await flush();
+
+    expect(stopCodes(ad)).toEqual([4]);
+    expect(ad.seen).toContain('ads:allAdsCompleted');
+  });
+
+  test('ends the ad early when the new duration is shorter than its media', async () => {
+    const ad = await extendedAd(12);
+
+    ad.fire('playing');
+    ad.playTo(11);
+    await flush();
+    expect(ad.seen).not.toContain('ads:allAdsCompleted');
+
+    ad.playTo(12);
+    await flush();
+    jest.advanceTimersByTime(500);
+    await flush();
+
+    expect(ad.seen).toContain('ads:allAdsCompleted');
+    expect(ad.quartiles).not.toContain(100);
+  });
+
+  test('lets the user skip the ad while it outlasts its media', async () => {
+    const ad = await playAd([{ creatives: [{ ...simidCreative, skipDelay: 5 }] }]);
+    await ad.fromCreative('createSession');
+    await ad.fromCreative(SIMID_CREATIVE.REQUEST_CHANGE_AD_DURATION, { duration: -2 });
+    await playMedia(ad);
+
+    // The skip seeks to the end of the media first.
+    Object.defineProperty(ad.video, 'currentTime', { value: 30, writable: true, configurable: true });
+    ad.plugin.requestSkip('button');
+    await flush();
+    jest.advanceTimersByTime(500);
+    await flush();
+
+    expect(ad.seen).toContain('ads:allAdsCompleted');
+    expect(ad.posted.map((m) => m.type)).toContain(SIMID_PLAYER.AD_SKIPPED);
+  });
+
+  test('rejects a duration that is neither positive nor -2', async () => {
+    const ad = await playAd();
+    await ad.fromCreative('createSession');
+    ad.posted.length = 0;
+
+    await ad.fromCreative(SIMID_CREATIVE.REQUEST_CHANGE_AD_DURATION, { duration: -1 });
+
+    expect(ad.posted[0]).toMatchObject({ type: 'reject', args: { messageId: 7 } });
+    await playMedia(ad);
+    jest.advanceTimersByTime(500);
+    await flush();
+    expect(ad.seen).toContain('ads:allAdsCompleted');
+  });
+
+  test('without a duration change the ad still ends with its media', async () => {
+    const ad = await playAd();
+    await ad.fromCreative('createSession');
+
+    await playMedia(ad);
+    jest.advanceTimersByTime(500);
+    await flush();
+
+    expect(stopCodes(ad)).toEqual([2]);
+    expect(ad.seen).toContain('ads:allAdsCompleted');
   });
 });
