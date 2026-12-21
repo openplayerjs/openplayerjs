@@ -24,6 +24,7 @@ import { DisposableStore, EventBus, StateManager } from '@openplayerjs/core';
 import { AdsPlugin } from '../src/ads';
 import { SsaiAdStrategy } from '../src/strategies/ssai';
 import type { AdLifecycleEvent } from '../src/types';
+import { spliceInsert } from './mocks/scte35';
 
 /** Non-standard SCTE-35 fields hls.js attaches to metadata cues (DataCue / VTTCue / legacy). */
 type RawCue = TextTrackCue & {
@@ -77,25 +78,11 @@ function makeCtx(video?: HTMLVideoElement) {
 }
 
 /**
- * Build a minimal SCTE-35 splice_insert ArrayBuffer.
- * outOfNetwork=true → splice-out (ad starting), false → splice-in (ad ending).
+ * A SCTE-35 splice_insert as an ArrayBuffer (spec layout, `mocks/scte35.ts`).
+ * outOfNetwork=true → splice-out (ad starting), false → splice-in (ad ending); both carry event id 1.
  */
 function makeSpliceInsertBuffer(outOfNetwork: boolean, durationTicks?: number): ArrayBuffer {
-  const buf = new Uint8Array(32);
-  buf[0] = 0xfc;
-  buf[13] = 0x05;
-  let flags = outOfNetwork ? 0x80 : 0x00;
-  if (durationTicks !== undefined) flags |= 0x02;
-  buf[14] = flags;
-  if (durationTicks !== undefined) {
-    const lo = durationTicks >>> 0;
-    buf[19] = 0x80; // autoReturn=true
-    buf[20] = (lo >>> 24) & 0xff;
-    buf[21] = (lo >>> 16) & 0xff;
-    buf[22] = (lo >>> 8) & 0xff;
-    buf[23] = lo & 0xff;
-  }
-  return buf.buffer;
+  return spliceInsert({ outOfNetwork, durationTicks, autoReturn: true }).slice().buffer;
 }
 
 /** Create a fake TextTrack (jsdom's TextTrack is minimal but sufficient). */

@@ -280,8 +280,8 @@ describe('AdsPlugin – adSourcesMode: waterfall', () => {
     plugin.setup(ctx);
 
     ctx.events.emit('cmd:play');
-    // Flush all promises for 3 sources
-    for (let i = 0; i < 10; i++) await Promise.resolve();
+    // Flush all promises for 3 sources (each request is raced against adRequestTimeout)
+    for (let i = 0; i < 15; i++) await Promise.resolve();
 
     expect(vastGetMock).toHaveBeenCalledWith('https://ad1.example.com/vast');
     expect(vastGetMock).toHaveBeenCalledWith('https://ad2.example.com/vast');

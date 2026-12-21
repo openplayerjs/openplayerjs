@@ -45,7 +45,7 @@ export { SIMID_CREATIVE, SIMID_PLAYER, SimidSession } from './simid';
 export { CsaiAdStrategy } from './strategies/csai';
 export { HybridAdStrategy } from './strategies/hybrid';
 export { decodeSplice } from './strategies/scte35';
-export type { SpliceCommand } from './strategies/scte35';
+export type { SegmentationDescriptor, SpliceCommand } from './strategies/scte35';
 export { SsaiAdStrategy } from './strategies/ssai';
 export type {
   AdDeliveryMode,

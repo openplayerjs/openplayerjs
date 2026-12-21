@@ -65,3 +65,36 @@ export function isNetworkError(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
   return /failed to fetch|network request failed|networkerror|load failed/i.test(err.message);
 }
+
+/**
+ * After a request failed at the network level: true when something on the client blocked it.
+ * Offline is not blocking. A `no-cors` probe of the same URL tells an ad blocker (the probe fails
+ * too) from a server without CORS headers (the probe gets an opaque response).
+ */
+export async function isBlockedRequest(url: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  if (!url || typeof fetch !== 'function') return true;
+  try {
+    await fetch(url, { mode: 'no-cors', credentials: 'omit', cache: 'no-store' });
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/** The ad server did not answer within `adRequestTimeout`. */
+export class AdRequestTimeoutError extends Error {
+  constructor(ms: number) {
+    super(`Ad request timed out after ${ms} ms`);
+    this.name = 'AdRequestTimeoutError';
+  }
+}
+
+/** Rejects with `AdRequestTimeoutError` if `p` has not settled within `ms` (0 or less: no limit). */
+export function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  if (!(ms > 0)) return p;
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new AdRequestTimeoutError(ms)), ms);
+    void p.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}

@@ -20,7 +20,19 @@ Ad delivery plugin supporting CSAI (client-side), SSAI (server-side), and Hybrid
 
 ### Ad tag hooks and ad-blocker fallback
 
-`ad-tag.ts` rewrites VAST tag URLs; it is only awaited when a hook is configured. Only the request stage may trigger `adBlockerFallback`, and vast-client re-wraps fetch's `TypeError` in a plain `Error`, so detection matches each browser's message. In a waterfall it waits for the last source. `custom` must clear `startingBreak` before starting the house break; `ssai` must finish the break before emitting, because `AdsPlugin` destroys the strategy synchronously.
+`ad-tag.ts` rewrites VAST tag URLs; it is only awaited when a hook is configured. Only the request stage may trigger `adBlockerFallback`, and vast-client re-wraps fetch's `TypeError` in a plain `Error`, so detection matches each browser's message. A network failure is only a block once `isBlockedRequest()` agrees: offline is not, and a `no-cors` probe that gets an answer means the server lacks CORS headers. The probe is awaited only on that failure path. In a waterfall it waits for the last source; in a mid-roll group, `custom` drops the rest of the group (`startBreakGroup`). `custom` must clear `startingBreak` before starting the house break; `ssai` must finish the break before emitting, because `AdsPlugin` destroys the strategy synchronously. A blocked VMAP request goes through `onVmapError` (awaited inside `loadVmapAndMerge`, so the preroll sees the fallback schedule).
+
+### Timeouts
+
+`adRequestTimeout` races the whole `vastClient.get()` (wrapper chain included) and the VMAP fetch through `withTimeout()`, not vast-client's own `timeout` option: that one throws an uncaught error from inside its timer. The race adds one microtask on the URL path (waterfall tests flush accordingly). A timed-out tag is not fetched again for the raw-XML fallback. `mediaLoadTimeout` fires VAST 402 unless the ad video reaches `loadeddata`/`playing`; autoplay being refused is not a load failure, so such an ad waits for the viewer.
+
+### Impression timing
+
+The linear VAST impression and `ads:impression` fire on the ad video's first `playing` (IAB/MRC: the first frame), inside `bindTrackerAndTelemetry`, not when the ad is mounted. An ad that errors, times out or never autoplays is not an impression.
+
+### Media file choice
+
+`pickBestMediaFile(files, preferredTypes, env)`: `env.canPlay` (from `mediaFileEnv()`: `canPlayType`, or the HLS engine for `mpegurl`) drops types the browser can't play, so they lead to 403 rather than 405; `env.targetWidth` (player width × devicePixelRatio) picks the narrowest rendition at least that wide. Without `env` it keeps the old order (preferred type, then bitrate).
 
 ### resumeContent default
 
@@ -56,11 +68,11 @@ Waterfall mode walks sources on microtask timing, and tests flush a fixed number
 
 ### VAST `<Error>` codes the player owns
 
-vast-client fires 303 (no ads) and parsing/wrapper errors itself. The player fires 405 when the ad `<video>` errors, and 403 (`collectUnplayableLinearAds`, on a throwaway tracker per ad) when an ad's linear media files are all unplayable. `pickBestMediaFile` drops VPAID, JavaScript and Flash files, which a `<video>` cannot play. Both are locked by `e2e/ads-vast-tracking.spec.ts`.
+vast-client fires 303 (no ads) and parsing/wrapper errors itself. The player fires 405 when the ad `<video>` errors, 402 when it does not load within `mediaLoadTimeout`, and 403 (`collectUnplayableLinearAds`, on a throwaway tracker per ad) when an ad's linear media files are all unplayable. `pickBestMediaFile` drops VPAID, JavaScript and Flash files, which a `<video>` cannot play. Both are locked by `e2e/ads-vast-tracking.spec.ts`.
 
 ### VASTTracker API (vast-client 6.x)
 
-Tracker calls use optional chaining, so a misspelled or non-existent method is a silent no-op and the pixel never fires. Use only the real API: `trackImpression()`, `setDuration()`/`setProgress()` (these fire `start` and the quartiles), `complete()`, `click()` (ClickTracking from the InLine and every Wrapper), `skip()`, `track('pause'|'resume'|'mute'|'unmute'|'playerExpand'|'playerCollapse')`, `setFullscreen()`, `setExpand()`, `close()` (fires `close` for a non-linear creative, `closeLinear` for a linear one), `error({ ERRORCODE })` (`errorWithCode()` is deprecated; the SIMID paths still use it), `trackURLs()`. There is no `trackClick`/`trackComplete`/`trackSkip`/`trackMute`/etc. The active tracker belongs to the linear creative, so companion/non-linear clicks pass their own `*ClickTrackingURLTemplates` to `trackURLs()`, and a companion's `creativeView` passes `companion.trackingEvents.creativeView` (a non-linear ad's `creativeView` comes from its own tracker's `trackImpression()`). `__tests__/mocks/vast-client.ts` must mirror the real surface; never add methods the library doesn't have.
+Tracker calls use optional chaining, so a misspelled or non-existent method is a silent no-op and the pixel never fires. Use only the real API: `trackImpression()`, `setDuration()`/`setProgress()` (these fire `start` and the quartiles), `complete()`, `click()` (ClickTracking from the InLine and every Wrapper), `skip()`, `track('pause'|'resume'|'mute'|'unmute'|'playerExpand'|'playerCollapse')`, `setFullscreen()`, `setExpand()`, `close()` (fires `close` for a non-linear creative, `closeLinear` for a linear one), `error({ ERRORCODE })` (never the deprecated `errorWithCode()`), `trackURLs()`. There is no `trackClick`/`trackComplete`/`trackSkip`/`trackMute`/etc. The active tracker belongs to the linear creative, so companion/non-linear clicks pass their own `*ClickTrackingURLTemplates` to `trackURLs()`, and a companion's `creativeView` passes `companion.trackingEvents.creativeView` (a non-linear ad's `creativeView` comes from its own tracker's `trackImpression()`). `__tests__/mocks/vast-client.ts` must mirror the real surface; never add methods the library doesn't have.
 
 ### PluginBus
 
@@ -89,11 +101,24 @@ All ad events (`ads:X`) are emitted on the **shared EventBus** (`ctx.events`) re
 
 ## SSAI notes
 
-`SsaiAdStrategy` binds to `media.textTracks` and listens for `cuechange` on metadata tracks. Three detection paths in `processCue()`:
+`SsaiAdStrategy` binds to `media.textTracks` and listens for `cuechange` on metadata tracks. Detection paths in `processCue()`:
 
 1. `DataCue` (ID3 ArrayBuffer via `enableID3MetadataCues`)
-2. `VTTCue` with `cue.value = { key: 'SCTE35-OUT'|'SCTE35-IN', data: ArrayBuffer }` (hls.js EXT-X-DATERANGE via `enableDateRangeMetadataCues`)
-3. Legacy direct-property path (`cue.scte35Out`, `cue.attr['SCTE35-OUT']`) for older hls.js builds
+2. `VTTCue` with `cue.value = { key: 'SCTE35-OUT'|'SCTE35-IN'|'SCTE35-CMD', data }` (hls.js EXT-X-DATERANGE via `enableDateRangeMetadataCues`)
+3. Legacy direct-property path (`cue.scte35Out`/`In`/`Cmd`, `cue.attr['SCTE35-*']`) for older hls.js builds
+4. Raw `cue.value` (dash.js / shaka style)
+
+- `decodeSplice` follows ANSI/SCTE 35 §9 byte for byte. Its tests build sections with `__tests__/mocks/scte35.ts` and check the standard's own §14 samples: an earlier decoder and its tests shared a made-up layout, so every real OUT decoded as an IN. Never write section bytes by hand in a test. `0x…` strings are hex (DATERANGE attributes), anything else base64.
+- A DATERANGE `SCTE35-OUT` opens a break whatever command it carries (time_signals are common there), unless it decodes to a splice_insert that isn't an OUT.
+- Breaks are matched by event id first (splice_event_id / segmentation_event_id), then cue id (`-in` suffix), then segmentation type (end = start + 1). Cancelled event ids are remembered so a later OUT for them is ignored.
+- Provider/distributor advertisement segments (0x30–0x33) inside an open break are its ads (`ads:ad:start`/`ads:impression`/`ads:ad:end`); a splice_insert break, or a 0x30 break on its own, is one ad.
+- Finished break ids are remembered: re-entering a cue (seek back, cue re-activation) is not a new impression. `seeked` outside a break ends it as `skip`; inside, the quartiles jumped over are marked fired without being reported.
+- `source:set` ends open breaks (`skip`, reason `source`) and forgets finished/cancelled ids.
+- The overlay (`ads-ssai`, `canSeek: false`, countdown) is what disables the seek bar; it is removed when the last break ends and on `destroy()`.
+
+## Hybrid notes
+
+`ScteBridge` (`src/scte-bridge.ts`) owns `engine.onCue` for `AdsPlugin`. Engines announce cues when the playlist lists them, so a cue with `startTime` waits for the playhead (checked on content `timeupdate`/`seeked`), one the playhead is past by more than its `plannedDuration` is dropped, and cues due during an ad wait for it. The break is played through `playBreakFromVast` as `{ kind: 'midroll', id: cue.id }` (not `playAds`, whose `manual` break kind analytics can't use). After an ad that played, the content seeks to `startTime + plannedDuration`, clamped to the seekable end. The HLS engine supplies `startTime` and also reports `EXT-X-CUE-OUT` from segment `tagList`s (see `packages/hls/CLAUDE.md`).
 
 ## SIMID and OMID
 

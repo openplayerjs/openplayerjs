@@ -53,9 +53,13 @@ export type CaptionResource = {
 /** A SCTE-35 splice-out cue surfaced by an HLS (or DASH) engine. */
 export type ScteOutCue = {
   id: string;
+  /** The splice_info_section (hex or base64); empty for a bare `EXT-X-CUE-OUT`. */
   scte35Out: string;
+  /** Seconds the break lasts; the content skips this far ahead after the ad. */
   plannedDuration?: number;
   startDate?: Date;
+  /** Where the break starts on the media timeline. Without it the ad plays as soon as the cue arrives. */
+  startTime?: number;
 };
 
 /**
@@ -170,6 +174,17 @@ export type CsaiAdConfig = {
   /** Returns the tag URL to fetch (e.g. after header bidding); `''` skips the request. */
   adTagResolver?: (ctx: AdTagResolverContext) => string | Promise<string>;
   adBlockerFallback?: AdBlockerFallbackConfig;
+  /** Milliseconds to wait for the ad server's VAST response before giving up on the source (default 8000; 0: no limit). */
+  adRequestTimeout?: number;
+  /** Milliseconds for an ad's media file to load before it is abandoned with VAST error 402 (default 8000; 0: no limit). */
+  mediaLoadTimeout?: number;
+  /**
+   * Mid-rolls the viewer seeks (or starts) past: `'all'` (default) plays every one, back to back;
+   * `'last'` plays only the latest and marks the others played.
+   */
+  seekPastMidrolls?: 'all' | 'last';
+  /** Longest a non-linear ad stays up when the tag suggests longer, in seconds (default 30). */
+  nonLinearMaxDuration?: number;
   eventSink?: (event: AdLifecycleEvent) => void;
 };
 
@@ -250,6 +265,17 @@ export type AdsPluginConfig = {
   /** Returns the tag URL to fetch (e.g. after header bidding); `''` skips the request. */
   adTagResolver?: (ctx: AdTagResolverContext) => string | Promise<string>;
   adBlockerFallback?: AdBlockerFallbackConfig;
+  /** Milliseconds to wait for the ad server's VAST response before giving up on the source (default 8000; 0: no limit). */
+  adRequestTimeout?: number;
+  /** Milliseconds for an ad's media file to load before it is abandoned with VAST error 402 (default 8000; 0: no limit). */
+  mediaLoadTimeout?: number;
+  /**
+   * Mid-rolls the viewer seeks (or starts) past: `'all'` (default) plays every one, back to back;
+   * `'last'` plays only the latest and marks the others played.
+   */
+  seekPastMidrolls?: 'all' | 'last';
+  /** Longest a non-linear ad stays up when the tag suggests longer, in seconds (default 30). */
+  nonLinearMaxDuration?: number;
 
   /** Optional sink for structured ad lifecycle events. */
   eventSink?: (event: AdLifecycleEvent) => void;

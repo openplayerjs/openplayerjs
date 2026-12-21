@@ -11,7 +11,7 @@ import { vastGetMock } from './mocks/vast-client';
 // SIMID non-linear ads: SIMID 1.2, "Nonlinear Ads" and the expand/collapse messages.
 
 type Posted = { type: string; args: Record<string, unknown> };
-type Tracker = { setExpand: jest.Mock; trackURLs: jest.Mock; errorWithCode: jest.Mock };
+type Tracker = { setExpand: jest.Mock; trackURLs: jest.Mock; error: jest.Mock };
 
 const CREATIVE = 'https://creative.example/nonlinear.html';
 
@@ -362,11 +362,11 @@ describe('AdsPlugin: SIMID non-linear ads', () => {
   test('a fatal error reports the code, resumes the content and removes the ad', async () => {
     const { send, tracker, commands } = await showOverlay();
     send(SIMID_CREATIVE.EXPAND_NONLINEAR);
-    const errorWithCode = tracker().errorWithCode;
+    const error = tracker().error;
 
     send(SIMID_CREATIVE.FATAL, { errorCode: 1101, errorMessage: 'broken' });
 
-    expect(errorWithCode).toHaveBeenCalledWith('1101');
+    expect(error).toHaveBeenCalledWith({ ERRORCODE: '1101' });
     expect(commands).toEqual(['pause', 'play']);
     expect(document.querySelector('.op-ads__simid-nonlinear')).toBeNull();
   });

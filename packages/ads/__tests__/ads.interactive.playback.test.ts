@@ -40,7 +40,7 @@ function makeCtx() {
 type Tracker = {
   track(event: string): void;
   trackURLs(urls: string[]): void;
-  errorWithCode(code: string): void;
+  error(macros: { ERRORCODE: string }): void;
 };
 
 const tracker = (plugin: AdsPlugin) => (plugin as unknown as { strategy: { tracker: Tracker } }).strategy.tracker;
@@ -202,11 +202,11 @@ describe('SIMID during ad playback', () => {
 
   test('reports a creative fatal error to the VAST error tracker and unloads the creative', async () => {
     const ad = await playAd();
-    const reported = jest.spyOn(tracker(ad.plugin), 'errorWithCode');
+    const reported = jest.spyOn(tracker(ad.plugin), 'error');
 
     await ad.fromCreative(SIMID_CREATIVE.FATAL, { errorCode: 1101 });
 
-    expect(reported).toHaveBeenCalledWith('1101');
+    expect(reported).toHaveBeenCalledWith({ ERRORCODE: '1101' });
     expect(ad.iframe()).toBeNull();
   });
 

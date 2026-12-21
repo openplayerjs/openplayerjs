@@ -13,7 +13,7 @@ const nonLinearXml = (minSuggestedDuration: string) => `<?xml version="1.0" enco
   </NonLinearAds></Creative></Creatives></InLine></Ad>
 </VAST>`;
 
-function setup() {
+function setup(config: { nonLinearMaxDuration?: number } = {}) {
   const bus = new EventBus();
   const media = document.createElement('video');
   document.body.appendChild(media);
@@ -28,7 +28,7 @@ function setup() {
     on: (event, cb) => dispose.add(bus.on(event, cb)),
     listen: (target, type, handler, options) => dispose.addEventListener(target, type, handler, options),
   };
-  const plugin = new AdsPlugin({ allowNativeControls: true, breaks: [] });
+  const plugin = new AdsPlugin({ allowNativeControls: true, breaks: [], ...config });
   plugin.setup(ctx);
   const ended: number[] = [];
   bus.on('ads:ad:end', ({ index }) => ended.push(index));
@@ -58,7 +58,7 @@ describe('non-linear ad dismissal', () => {
     expect(overlayShown()).toBe(false);
   });
 
-  test('is taken down after 30 seconds, whatever the tag suggests', async () => {
+  test('is taken down after 30 seconds by default, whatever the tag suggests', async () => {
     const { plugin, ended } = setup();
     await plugin.playAdsFromXml(nonLinearXml('00:10:00'));
 
@@ -69,5 +69,16 @@ describe('non-linear ad dismissal', () => {
     await jest.advanceTimersByTimeAsync(1_500);
     expect(ended).toEqual([0]);
     expect(overlayShown()).toBe(false);
+  });
+
+  test('nonLinearMaxDuration lets a longer suggested duration through', async () => {
+    const { plugin, ended } = setup({ nonLinearMaxDuration: 120 });
+    await plugin.playAdsFromXml(nonLinearXml('00:01:00'));
+
+    await jest.advanceTimersByTimeAsync(59_000);
+    expect(ended).toEqual([]);
+
+    await jest.advanceTimersByTimeAsync(1_500);
+    expect(ended).toEqual([0]);
   });
 });

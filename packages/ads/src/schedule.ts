@@ -1,6 +1,7 @@
 import VMAP from '@dailymotion/vmap';
 import type { PluginContext } from '@openplayerjs/core';
 import type { AdsBreakConfig, AdsPluginConfig, AdsSource, AdsSourceType, VastInput, VastParsed } from './types';
+import { withTimeout } from './ad-tag';
 import { parseTimecodeToSeconds } from './vast-parser';
 
 // ─── Standalone utility exports (no class state needed) ───────────────────────
@@ -128,8 +129,11 @@ export class AdScheduler {
     > & { sources: AdsSource[] },
     private ctx: PluginContext,
     private warn: (...args: unknown[]) => void,
-    private onVmapError: (err: unknown) => void
+    private onVmapError: (err: unknown, src: string) => void | Promise<void>
   ) {}
+
+  /** Limit on the VMAP request, in milliseconds (0: none). */
+  requestTimeout = 0;
 
   isXmlString(src: string): boolean {
     return src.trim().startsWith('<');
@@ -287,16 +291,21 @@ export class AdScheduler {
   }
 
   async loadVmapAndMerge(existing: AdsBreakConfig[], vmapSrc?: string) {
+    let requestedSrc = '';
     try {
       const src = (vmapSrc || this.getSource('VMAP')?.src || '').trim();
       if (!src) return;
 
+      requestedSrc = src;
       const xmlText = this.isXmlString(src)
         ? src
-        : await fetch(src).then((r) => {
-            if (!r.ok) throw new Error(`VMAP request failed: ${r.status}`);
-            return r.text();
-          });
+        : await withTimeout(
+            fetch(src).then((r) => {
+              if (!r.ok) throw new Error(`VMAP request failed: ${r.status}`);
+              return r.text();
+            }),
+            this.requestTimeout
+          );
 
       const xmlDoc = new DOMParser().parseFromString(xmlText, 'text/xml');
       const vmapBreaks: AdsBreakConfig[] = [];
@@ -385,7 +394,7 @@ export class AdScheduler {
       this.resolvedBreaks = [...existing, ...vmapBreaks];
     } catch (err) {
       this.warn('VMAP load/parse failed', err);
-      this.onVmapError(err);
+      await this.onVmapError(err, requestedSrc);
     } finally {
       this.vmapPending = false;
     }

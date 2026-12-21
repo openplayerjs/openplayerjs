@@ -34,3 +34,8 @@ export const SIMID_DEFAULT_HEIGHT_PX = 360;
 
 /** How long a finished ad waits for its SIMID creative to acknowledge before unloading it. */
 export const SIMID_UNLOAD_TIMEOUT_MS = 500;
+
+/** Default wait for a VAST response (`adRequestTimeout`); matches the common 8 s ad SDK default. */
+export const AD_REQUEST_TIMEOUT_MS = 8000;
+/** Default wait for an ad's media file to load (`mediaLoadTimeout`, VAST error 402). */
+export const MEDIA_LOAD_TIMEOUT_MS = 8000;

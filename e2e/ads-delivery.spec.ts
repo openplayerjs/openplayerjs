@@ -14,6 +14,9 @@ import {
 } from './helpers/ads';
 import { sel } from './helpers/player';
 
+/** ANSI/SCTE 35 §14.2: splice_insert OUT, auto-return, 60.29 s. */
+const SPEC_SPLICE_INSERT_B64 = '/DAvAAAAAAAA///wFAVIAACPf+/+c2nALv4AUsz1AAAAAAAKAAhDVUVJAAABNWLbowo=';
+
 const preroll = (tag: string) => ({
   breaks: [{ id: 'pre', at: 'preroll', source: { type: 'VAST', src: `${ADS}/${tag}` } }],
 });
@@ -141,8 +144,36 @@ test.describe('Ads — server-side and hybrid delivery', () => {
 
     const breaks = (await adLog(page)).filter((e) => e.name.startsWith('ads:break'));
     expect(breaks.map((e) => e.data)).toEqual([
-      { id: 'break-1', kind: 'ssai' },
-      { id: 'break-1', kind: 'ssai' },
+      { id: 'break-1', kind: 'ssai', at: 1 },
+      { id: 'break-1', kind: 'ssai', at: 1 },
+    ]);
+  });
+
+  test('SSAI reads a real SCTE-35 splice_insert from an EXT-X-DATERANGE cue, as hls.js adds it', async ({ page }) => {
+    await openPlayer(page, { adDelivery: 'ssai' });
+    await page.evaluate((b64) => {
+      const data = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)).buffer;
+      const track = document.querySelector('video')!.addTextTrack('metadata');
+      const out = new VTTCue(1, 3, '');
+      out.id = 'dr-1';
+      Object.assign(out, { value: { key: 'SCTE35-OUT', data } });
+      track.addCue(out);
+    }, SPEC_SPLICE_INSERT_B64);
+
+    await page.click(sel.play);
+    await waitForAdEvent(page, 'ads:allAdsCompleted');
+
+    // The 60.29 s break auto-ends at 100%; the harness does not log ads:impression.
+    expect((await adLog(page)).map((e) => e.name)).toEqual([
+      'ads:break:start',
+      'ads:ad:start',
+      'ads:quartile',
+      'ads:quartile',
+      'ads:quartile',
+      'ads:quartile',
+      'ads:ad:end',
+      'ads:break:end',
+      'ads:allAdsCompleted',
     ]);
   });
 

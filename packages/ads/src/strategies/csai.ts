@@ -3,9 +3,22 @@ import type { PluginContext } from '@openplayerjs/core';
 import { getOverlayManager } from '@openplayerjs/core';
 
 import { AdDomManager } from '../ad-dom';
-import { hasAdTagHooks, isNetworkError, resolveAdTagUrl } from '../ad-tag';
+import {
+  AdRequestTimeoutError,
+  hasAdTagHooks,
+  isBlockedRequest,
+  isNetworkError,
+  resolveAdTagUrl,
+  withTimeout,
+} from '../ad-tag';
 import { CaptionManager } from '../caption-manager';
-import { NON_LINEAR_DISMISS_MAX_WAIT_S, NON_LINEAR_POLL_INTERVAL_MS, SIMID_UNLOAD_TIMEOUT_MS } from '../constants';
+import {
+  AD_REQUEST_TIMEOUT_MS,
+  MEDIA_LOAD_TIMEOUT_MS,
+  NON_LINEAR_DISMISS_MAX_WAIT_S,
+  NON_LINEAR_POLL_INTERVAL_MS,
+  SIMID_UNLOAD_TIMEOUT_MS,
+} from '../constants';
 import { OmidSession } from '../omid';
 import { AdScheduler, getBreakIdFn } from '../schedule';
 import { SimidSession } from '../simid';
@@ -39,6 +52,7 @@ import {
   extractSimidUrl,
   findAdElement,
   getVastXmlText,
+  type MediaFileEnv,
   toXmlDocument,
 } from '../vast-parser';
 
@@ -109,6 +123,10 @@ export type NormalizedCsaiConfig = {
   userId?: AdsPluginConfig['userId'];
   adTagResolver?: AdsPluginConfig['adTagResolver'];
   adBlockerFallback?: AdBlockerFallbackConfig;
+  adRequestTimeout: number;
+  mediaLoadTimeout: number;
+  seekPastMidrolls: 'all' | 'last';
+  nonLinearMaxDuration: number;
 };
 
 /** Merge flat top-level fields with the `csai` sub-config (sub-config wins). */
@@ -155,6 +173,10 @@ function normalizeCsaiConfig(config: AdsPluginConfig): NormalizedCsaiConfig {
     userId: merged.userId,
     adTagResolver: merged.adTagResolver,
     adBlockerFallback: merged.adBlockerFallback,
+    adRequestTimeout: merged.adRequestTimeout ?? AD_REQUEST_TIMEOUT_MS,
+    mediaLoadTimeout: merged.mediaLoadTimeout ?? MEDIA_LOAD_TIMEOUT_MS,
+    seekPastMidrolls: merged.seekPastMidrolls ?? 'all',
+    nonLinearMaxDuration: merged.nonLinearMaxDuration ?? NON_LINEAR_DISMISS_MAX_WAIT_S,
   };
 }
 
@@ -277,9 +299,8 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     this.overlay.className = 'op-ads';
     this.overlay.style.display = 'none';
 
-    this.scheduler = new AdScheduler(this.cfg, ctx, this.warn.bind(this), (err) => {
-      this.bus.emit('ads:error', { reason: 'vmap_parse_failed', error: err });
-    });
+    this.scheduler = new AdScheduler(this.cfg, ctx, this.warn.bind(this), (err, src) => this.onVmapError(err, src));
+    this.scheduler.requestTimeout = this.cfg.adRequestTimeout;
 
     this.captionMgr = new CaptionManager();
     this.dom = new AdDomManager(
@@ -365,6 +386,24 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
   getDueMidrollBreaks(currentTime: number): AdsBreakConfig[] {
     return this.scheduler.getDueMidrollBreaks(currentTime);
+  }
+
+  /** What the ad `<video>` can play here, and how wide it renders. */
+  private mediaFileEnv(): MediaFileEnv {
+    const probe = document.createElement('video');
+    const hls = this.ctx.core.getPlugin?.<{ canPlay(s: { src: string; type?: string }): boolean }>('hls-engine');
+    const media = this.ctx.core.media;
+    const width = (media?.clientWidth || 0) * (globalThis.devicePixelRatio || 1);
+    return {
+      canPlay: (type) =>
+        probe.canPlayType(type) !== '' || (/mpegurl/i.test(type) && !!hls?.canPlay({ src: 'ad.m3u8', type })),
+      targetWidth: width > 0 ? width : undefined,
+    };
+  }
+
+  /** @internal An ad break is playing or about to. */
+  isBusy(): boolean {
+    return this.active || this.startingBreak;
   }
 
   getDueMidrollBreak(currentTime: number): AdsBreakConfig | undefined {
@@ -506,12 +545,13 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     const onTime = () => {
       if (this.active || this.startingBreak) return;
       const t = content.currentTime || 0;
-      const due = this.scheduler.getDueMidrollBreaks(t);
+      let due = this.scheduler.getDueMidrollBreaks(t);
       if (!due.length) return;
+      const tol = this.cfg.breakTolerance ?? 0.25;
+      if (this.cfg.seekPastMidrolls === 'last') due = this.skipPassedMidrolls(due, tol);
       const earliestBreak = due[0];
       const earliestAt = earliestBreak.at as number;
       const vmapOffset = earliestBreak.timeOffset;
-      const tol = this.cfg.breakTolerance ?? 0.25;
 
       const group = vmapOffset
         ? this.scheduler.resolvedBreaks.filter(
@@ -543,6 +583,21 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     };
     content.addEventListener('ended', onEnded);
     this.globalUnsubs.push(() => content.removeEventListener('ended', onEnded));
+  }
+
+  /**
+   * `seekPastMidrolls: 'last'`: of the mid-rolls already due (the viewer seeked or started past
+   * them), keeps the latest cue point's group and marks the earlier ones played.
+   */
+  private skipPassedMidrolls(due: AdsBreakConfig[], tol: number): AdsBreakConfig[] {
+    const latest = Math.max(...due.map((b) => b.at as number));
+    const window = Math.max(1.0, tol);
+    const keep: AdsBreakConfig[] = [];
+    for (const b of due) {
+      if ((b.at as number) >= latest - window) keep.push(b);
+      else this.scheduler.playedBreaks.add(this.scheduler.getBreakId(b));
+    }
+    return keep;
   }
 
   // ─── Break control ────────────────────────────────────────────────────────
@@ -618,8 +673,16 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       }
       playable.push(b);
     }
+    const houseAdsBefore = this.houseAdsActive;
     for (let i = 0; i < playable.length; i++) {
       await this._dispatchStartBreak(playable[i], kind, { suppressResume: i < playable.length - 1 });
+      if (this.houseAdsActive && !houseAdsBefore && i < playable.length - 1) {
+        // `adBlockerFallback: custom` replaced the schedule mid-group: the rest of the original
+        // group is dropped, and the content resumes the house break held back for it.
+        for (const rest of playable.slice(i + 1)) this.scheduler.playedBreaks.add(this.scheduler.getBreakId(rest));
+        this.finishUnplayed({ kind, id: this.scheduler.getBreakId(playable[i]) });
+        return;
+      }
     }
   }
 
@@ -668,8 +731,10 @@ export class CsaiAdStrategy implements AdSessionStrategy {
           request = { kind: 'url', value: url };
         }
         try {
-          parsed = await this.vastClient.get(url);
+          parsed = await withTimeout<VastParsed>(this.vastClient.get(url), this.cfg.adRequestTimeout);
         } catch (e) {
+          // Fetching the same tag again for the raw-XML fallback would wait just as long.
+          if (e instanceof AdRequestTimeoutError) throw e;
           const doc = await raw.load();
           if (!doc) {
             blocked = isNetworkError(e);
@@ -701,7 +766,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         }
       }
 
-      let pod = collectPodAds(parsed, this.cfg.preferredMediaTypes);
+      let pod = collectPodAds(parsed, this.cfg.preferredMediaTypes, this.mediaFileEnv());
       this.log('linear pod items', pod.length);
       this.reportUnplayableAds(parsed);
 
@@ -713,7 +778,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         }
         const doc = await raw.load();
         if (doc) {
-          pod = collectPodAdsFromXml(doc, this.cfg.preferredMediaTypes);
+          pod = collectPodAdsFromXml(doc, this.cfg.preferredMediaTypes, this.mediaFileEnv());
           this.log('linear pod items (xml fallback)', pod.length);
           const xmlNonLinear = pod.length ? null : this.playXmlNonLinear(doc, meta);
           if (xmlNonLinear) {
@@ -749,13 +814,44 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     } catch (err) {
       const fallback = this.cfg.adBlockerFallback;
       // `suppressResumeOnError` marks a waterfall source with others still to try.
-      if (blocked && fallback && !this.houseAdsActive && !opts?.suppressResumeOnError) {
+      if (
+        blocked &&
+        fallback &&
+        !this.houseAdsActive &&
+        !opts?.suppressResumeOnError &&
+        (await isBlockedRequest(request.kind === 'url' ? request.value : ''))
+      ) {
         return this.handleAdBlockerFallback(fallback, meta, opts);
       }
       const message = err instanceof Error ? err.message : String(err);
-      this.bus.emit('ads:error', { message, error: err });
+      this.bus.emit('ads:error', {
+        message,
+        error: err,
+        ...(err instanceof AdRequestTimeoutError && { reason: 'timeout' }),
+      });
       this.finishUnplayed(meta, opts?.suppressResumeOnError);
       return false;
+    }
+  }
+
+  /**
+   * The VMAP request failed. A blocked request gets `adBlockerFallback` (the schedule it would
+   * have filled is replaced or dropped); anything else is reported as before.
+   */
+  private async onVmapError(err: unknown, src: string): Promise<void> {
+    const fallback = this.cfg.adBlockerFallback;
+    if (!fallback || !src || !isNetworkError(err) || !(await isBlockedRequest(src))) {
+      this.bus.emit('ads:error', { reason: 'vmap_parse_failed', error: err });
+      return;
+    }
+    if (fallback.mode === 'ssai') {
+      this.clientAdsBlocked = true;
+      this.scheduler.resolvedBreaks = [];
+      this.scheduler.pendingPercentBreaks = [];
+      this.bus.emit('ads:adblocker:ssai_fallback', { break: { id: 'vmap', kind: 'vmap' } });
+    } else if (fallback.mode === 'custom') {
+      this.houseAdsActive = true;
+      this.scheduler.resolvedBreaks = [...this.scheduler.resolvedBreaks, ...fallback.breaks];
     }
   }
 
@@ -869,7 +965,11 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
   /** VAST error 403 for each ad that lists media files but none the player can play. */
   private reportUnplayableAds(parsed: VastParsed): void {
-    for (const { ad, creative } of collectUnplayableLinearAds(parsed, this.cfg.preferredMediaTypes)) {
+    for (const { ad, creative } of collectUnplayableLinearAds(
+      parsed,
+      this.cfg.preferredMediaTypes,
+      this.mediaFileEnv()
+    )) {
       try {
         new VASTTracker(this.vastClient, ad, creative).error({ ERRORCODE: '403' });
       } catch {
@@ -912,10 +1012,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
     if (!this.cfg.allowNativeControls) this.bindAdSurfaceCommands();
 
-    this.tracker?.trackImpression?.();
-    this.bus.emit('ads:impression', { break: meta, index });
-
-    this.bindTrackerAndTelemetry({ kind: meta.kind, id: meta.id });
+    this.bindTrackerAndTelemetry({ kind: meta.kind, id: meta.id }, index);
     this._dispatchStartAdPlayback();
     return simid ? endPromise.finally(() => this.closeSimidSession(simid.session, simid.iframe)) : endPromise;
   }
@@ -982,7 +1079,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
           return true;
         },
         onFatal: (code, _reason) => {
-          this.tracker?.errorWithCode?.(String(code));
+          this.tracker?.error?.({ ERRORCODE: String(code) });
           this.simidSession?.destroy();
           this.simidSession = undefined;
           iframe.remove();
@@ -1019,7 +1116,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   private showNonLinear(nl: VastParsed, meta: BreakMeta, tracker?: VastParsed): void {
     const simid = extractSimidNonLinear(nl);
     if (simid) {
-      const duration = Math.min(this.dom.nonLinearSuggestedDurationSeconds(nl), NON_LINEAR_DISMISS_MAX_WAIT_S);
+      const duration = Math.min(this.dom.nonLinearSuggestedDurationSeconds(nl), this.cfg.nonLinearMaxDuration);
       this.mountSimidNonLinear(simid.url, simid.adParameters, nl, meta, duration);
       return;
     }
@@ -1090,7 +1187,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
           return true;
         },
         onFatal: (code) => {
-          tracker?.errorWithCode?.(String(code));
+          tracker?.error?.({ ERRORCODE: String(code) });
           session.destroy();
           remove();
         },
@@ -1228,7 +1325,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
   private async dismissNonLinear(items: VastParsed[], meta: VastParsed, maxDuration: number) {
     let start = Date.now();
-    const limit = Math.min(maxDuration, NON_LINEAR_DISMISS_MAX_WAIT_S);
+    const limit = Math.min(maxDuration, this.cfg.nonLinearMaxDuration);
     await new Promise<void>((resolve) => {
       const tick = () => {
         // An expanded ad has the viewer's attention and the content paused: its time restarts on collapse.
@@ -1324,17 +1421,41 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         cleanup();
         resolve();
       };
+      let loadTimer: ReturnType<typeof setTimeout> | undefined;
+      const loaded = () => {
+        clearTimeout(loadTimer);
+        loadTimer = undefined;
+      };
       const onError = () => {
+        loaded();
         // VAST 405: the media file was found but could not be played.
         this.tracker?.error?.({ ERRORCODE: '405' });
         this.omidSession?.error(v.error?.message || 'Ad media failed');
         cleanup();
         resolve();
       };
+      const onLoadTimeout = () => {
+        if (this.adVideo !== v) return;
+        // VAST 402: the media file did not load within the player's timeout.
+        this.tracker?.error?.({ ERRORCODE: '402' });
+        this.omidSession?.error('Ad media timed out');
+        this.bus.emit('ads:error', { reason: 'media_timeout', message: 'Ad media did not load in time' });
+        v.removeEventListener('error', onError);
+        cleanup();
+        resolve();
+      };
+      if (this.cfg.mediaLoadTimeout > 0) loadTimer = setTimeout(onLoadTimeout, this.cfg.mediaLoadTimeout);
       v.addEventListener('ended', onEnded, { once: true });
       v.addEventListener('error', onError, { once: true });
+      v.addEventListener('loadeddata', loaded, { once: true });
+      v.addEventListener('playing', loaded, { once: true });
       this.sessionUnsubs.push(() => v.removeEventListener('ended', onEnded));
       this.sessionUnsubs.push(() => v.removeEventListener('error', onError));
+      this.sessionUnsubs.push(() => {
+        loaded();
+        v.removeEventListener('loadeddata', loaded);
+        v.removeEventListener('playing', loaded);
+      });
     });
 
     this.overlay.appendChild(v);
@@ -1462,7 +1583,8 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
   // ─── Tracker & telemetry ──────────────────────────────────────────────────
 
-  private bindTrackerAndTelemetry(meta: { kind: string; id: string }): void {
+  /** The VAST impression is counted on the ad's first frame (IAB/MRC), not when it is loaded. */
+  private bindTrackerAndTelemetry(meta: { kind: string; id: string }, index?: number): void {
     this.currentBreakMeta = meta;
     const v = this.adVideo!;
     let started = false;
@@ -1510,6 +1632,8 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       }
       if (!started) {
         started = true;
+        this.tracker?.trackImpression?.();
+        this.bus.emit('ads:impression', { break: meta, index });
         this.ctx.events.emit('play');
         emitQuartile(0);
         emitDuration();

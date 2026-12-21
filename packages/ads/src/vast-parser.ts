@@ -84,7 +84,33 @@ function isPlayableMediaFile(m: VastParsed): boolean {
   return !NOT_VIDEO_TYPE.test(String(m?.mimeType || m?.type || '').trim());
 }
 
-export function pickBestMediaFile(mediaFiles: VastParsed[], preferredMediaTypes: string[]): NormalizedMediaFile | null {
+/** What the player can render, for choosing among an ad's media files. */
+export type MediaFileEnv = {
+  /** Whether a media type can be played here (e.g. `canPlayType`, or an HLS engine for `m3u8`). */
+  canPlay?: (type: string) => boolean;
+  /** Rendered width in device pixels; the narrowest rendition at least this wide wins. */
+  targetWidth?: number;
+};
+
+/** The rendition for a player `targetWidth` wide: the narrowest at least that wide, else the widest. */
+function pickForWidth(candidates: NormalizedMediaFile[], targetWidth: number): NormalizedMediaFile {
+  const byBitrate = (a: NormalizedMediaFile, b: NormalizedMediaFile) => (b.bitrate || 0) - (a.bitrate || 0);
+  const sized = candidates.filter((m) => m.width > 0);
+  if (!sized.length) return [...candidates].sort(byBitrate)[0];
+  const wideEnough = sized.filter((m) => m.width >= targetWidth);
+  if (wideEnough.length) {
+    const narrowest = Math.min(...wideEnough.map((m) => m.width));
+    return wideEnough.filter((m) => m.width === narrowest).sort(byBitrate)[0];
+  }
+  const widest = Math.max(...sized.map((m) => m.width));
+  return sized.filter((m) => m.width === widest).sort(byBitrate)[0];
+}
+
+export function pickBestMediaFile(
+  mediaFiles: VastParsed[],
+  preferredMediaTypes: string[],
+  env: MediaFileEnv = {}
+): NormalizedMediaFile | null {
   if (!Array.isArray(mediaFiles) || mediaFiles.length === 0) return null;
 
   const normalized = mediaFiles
@@ -97,16 +123,22 @@ export function pickBestMediaFile(mediaFiles: VastParsed[], preferredMediaTypes:
       height: Number(m?.height || 0),
       raw: m,
     }))
-    .filter((m) => Boolean(m.fileURL));
+    .filter((m) => Boolean(m.fileURL))
+    .filter((m) => !m.type || !env.canPlay || env.canPlay(m.type));
 
   if (normalized.length === 0) return null;
 
+  const choose = (candidates: NormalizedMediaFile[]) =>
+    env.targetWidth && env.targetWidth > 0
+      ? pickForWidth(candidates, env.targetWidth)
+      : [...candidates].sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0))[0];
+
   for (const t of preferredMediaTypes) {
     const candidates = normalized.filter((m) => (m.type || '').toLowerCase() === t.toLowerCase());
-    if (candidates.length) return candidates.sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0))[0];
+    if (candidates.length) return choose(candidates);
   }
 
-  return normalized.sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0))[0];
+  return choose(normalized);
 }
 
 export function extractSkipOffsetFromCreative(creative: VastParsed): string | undefined {
@@ -322,7 +354,8 @@ export function extractAdsFromParsed(parsed: VastParsed): VastParsed[] {
  */
 export function collectUnplayableLinearAds(
   parsed: VastParsed,
-  preferredMediaTypes: string[]
+  preferredMediaTypes: string[],
+  env?: MediaFileEnv
 ): { ad: VastParsed; creative: VastParsed }[] {
   const out: { ad: VastParsed; creative: VastParsed }[] = [];
   for (const ad of extractAdsFromParsed(parsed)) {
@@ -332,7 +365,7 @@ export function collectUnplayableLinearAds(
     for (const creative of creatives) {
       const mediaFiles = creative?.mediaFiles || creative?.linear?.mediaFiles;
       if (!Array.isArray(mediaFiles) || mediaFiles.length === 0) continue;
-      if (pickBestMediaFile(mediaFiles, preferredMediaTypes)) playable = true;
+      if (pickBestMediaFile(mediaFiles, preferredMediaTypes, env)) playable = true;
       else unplayable ??= creative;
     }
     if (unplayable && !playable) out.push({ ad, creative: unplayable });
@@ -340,7 +373,7 @@ export function collectUnplayableLinearAds(
   return out;
 }
 
-export function collectPodAds(parsed: VastParsed, preferredMediaTypes: string[]): PodAd[] {
+export function collectPodAds(parsed: VastParsed, preferredMediaTypes: string[], env?: MediaFileEnv): PodAd[] {
   const ads = extractAdsFromParsed(parsed);
   const out: PodAd[] = [];
 
@@ -359,7 +392,7 @@ export function collectPodAds(parsed: VastParsed, preferredMediaTypes: string[])
         creative?.linear?.MediaFiles ||
         creative?.linear?.mediafiles ||
         [];
-      const mf = pickBestMediaFile(mediaFiles, preferredMediaTypes);
+      const mf = pickBestMediaFile(mediaFiles, preferredMediaTypes, env);
       if (!mf) continue;
 
       const skipOffset = extractSkipOffsetFromCreative(creative);
@@ -387,7 +420,7 @@ export function collectPodAds(parsed: VastParsed, preferredMediaTypes: string[])
   });
 }
 
-export function collectPodAdsFromXml(doc: XMLDocument, preferredMediaTypes: string[]): PodAd[] {
+export function collectPodAdsFromXml(doc: XMLDocument, preferredMediaTypes: string[], env?: MediaFileEnv): PodAd[] {
   if (!doc) return [];
   const ads = Array.from(doc.getElementsByTagName('Ad'));
   const out: PodAd[] = [];
@@ -419,7 +452,7 @@ export function collectPodAdsFromXml(doc: XMLDocument, preferredMediaTypes: stri
         rawEl: m,
       }));
 
-      const mf = pickBestMediaFile(mediaFiles, preferredMediaTypes);
+      const mf = pickBestMediaFile(mediaFiles, preferredMediaTypes, env);
       if (!mf) continue;
 
       out.push({

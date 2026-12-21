@@ -92,7 +92,26 @@ new AdsPlugin({
 SSAI mode reads SCTE-35 splice commands directly from the HLS metadata TextTrack — no VAST requests are
 made. Ads are baked into the stitched stream; the plugin tracks break boundaries and fires lifecycle
 events. Both ID3/DataCue (`enableID3MetadataCues`) and EXT-X-DATERANGE/VTTCue (`enableDateRangeMetadataCues`)
-formats are supported automatically.
+formats are supported automatically, as are `SCTE35-OUT`, `SCTE35-IN` and `SCTE35-CMD`.
+
+What the plugin understands:
+
+- `splice_insert` OUT/IN, matched by `splice_event_id`, with the break duration when it is signalled.
+- `time_signal` with segmentation descriptors: a break opens on an ad start type (break, provider/distributor
+  advertisement or placement opportunity, `0x22`–`0x47`) and closes on its end type. Provider and distributor
+  advertisement segments (`0x30`–`0x33`) inside a placement opportunity become the break's individual ads.
+- Cancels (`splice_event_cancel_indicator`, `segmentation_event_cancel_indicator`): a cancelled break never
+  starts, or ends at once without completing.
+
+During a break the player shows the ad label (`labels.advertisement`) and a countdown, and the seek bar is
+disabled. The plugin emits `ads:break:start`, `ads:ad:start`, `ads:impression`, `ads:timeupdate`,
+`ads:quartile`, `ads:ad:end`, `ads:break:end` and, for a break that played to its end, `ads:allAdsCompleted`.
+Seeking out of a break, a cancel or a new source ends it without completing (`eventSink` gets `skip` with
+the reason); quartiles skipped over by a seek are not reported, and a break already shown is not reported
+again when the viewer seeks back into it.
+
+The plugin does not fire ad-server beacons in SSAI mode: stitching services report them server-side, or
+send them from `eventSink`.
 
 #### Minimal setup
 
@@ -109,7 +128,8 @@ const core = new Core(video, {
 
 #### Full lifecycle tracking via `eventSink`
 
-`eventSink` receives `impression` (break started), `quartile` (25/50/75/100%), and `complete` (break ended).
+`eventSink` receives `impression` (break started), `quartile` (25/50/75/100%), `complete` (break played to its
+end) and `skip` (ended early by a seek, a cancel or a new source; `metadata.reason` says which).
 
 ```ts
 import { Core } from '@openplayerjs/core';
@@ -158,7 +178,8 @@ core.on('ads:quartile', ({ breakId, quartile }) => {
 #### Parsing raw SCTE-35 data
 
 Use the exported `decodeSplice` helper to inspect splice commands directly in your own TextTrack listener
-(e.g. to read custom descriptors or drive logic outside of SSAI mode):
+(e.g. to read custom descriptors or drive logic outside of SSAI mode). It takes an `ArrayBuffer`, a
+`Uint8Array`, a `0x`-prefixed hex string (as in `SCTE35-OUT`) or base64:
 
 ```ts
 import { decodeSplice, type SpliceCommand } from '@openplayerjs/ads';
@@ -177,10 +198,10 @@ video.textTracks.addEventListener('addtrack', (e) => {
           console.log('splice_insert out=%s dur=%ss', cmd.outOfNetwork, cmd.durationSecs);
         }
       }
-      // EXT-X-DATERANGE base64 path (enableDateRangeMetadataCues)
-      if (typeof raw.attr?.['X-SCTE35'] === 'string') {
-        const cmd = decodeSplice(raw.attr['X-SCTE35']);
-        console.log('daterange splice:', cmd);
+      // EXT-X-DATERANGE path (enableDateRangeMetadataCues): value = { key: 'SCTE35-OUT' | ..., data }
+      if (raw.value?.key?.startsWith('SCTE35-')) {
+        const cmd = decodeSplice(raw.value.data);
+        if (cmd?.type === 'time_signal') console.log('segmentations', cmd.segmentations);
       }
     }
   });
@@ -194,6 +215,13 @@ video.textTracks.addEventListener('addtrack', (e) => {
 
 Hybrid mode combines CSAI ad rendering with SCTE-35 cue detection. When the HLS engine fires a splice-out
 cue, `resolveScteUrl` maps it to a VAST tag URL and the plugin runs a standard CSAI break inline.
+
+The HLS engine reports `EXT-X-DATERANGE` tags with `SCTE35-OUT` and `EXT-X-CUE-OUT` (with its
+`EXT-OATCLS-SCTE35` payload when present). Playlists list cues ahead of the playhead, so each cue waits
+until the content reaches its `startTime`; one the playhead is already past (a VOD playlist lists them all
+at load) is dropped. A cue that comes due while an ad plays waits for it. The break is a `midroll` named
+after the cue id, and after the ad the content moves past the break the ad replaced (`plannedDuration`),
+as far as the stream is seekable.
 `HybridAdStrategy` extends `CsaiAdStrategy`, so every CSAI option (`breaks`, `requestInterceptor`,
 `labels`, `omid`, etc.) is available alongside the two required hybrid fields.
 
@@ -378,36 +406,42 @@ The ads bundle self-registers as `window.OpenPlayerPlugins.ads` and is discovere
 
 All fields are optional. When provided under `csai`, these override the flat equivalents.
 
-| Option                    | Type                                                          | Default                            | Description                                                                                                              |
-| ------------------------- | ------------------------------------------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `breaks`                  | `AdsBreakConfig[]`                                            | `[]`                               | Ad breaks to schedule                                                                                                    |
-| `interceptPlayForPreroll` | `boolean`                                                     | auto                               | Intercept the first `play()` to run a preroll. Defaults to `true` when a preroll break or VAST/VMAP source is configured |
-| `autoPlayOnReady`         | `boolean`                                                     | `false`                            | Play ads immediately when the plugin is ready, without waiting for a play gesture                                        |
-| `mountEl`                 | `HTMLElement`                                                 | —                                  | Container element for the ad overlay                                                                                     |
-| `mountSelector`           | `string`                                                      | —                                  | CSS selector for the ad overlay container (used when `mountEl` is not provided)                                          |
-| `companionContainer`      | `HTMLElement`                                                 | —                                  | Where companion banners are shown. Companions are only rendered when this or `companionSelector` is set                  |
-| `companionSelector`       | `string`                                                      | —                                  | CSS selector for the companion container (used when `companionContainer` is not provided)                                |
-| `nonLinearContainer`      | `HTMLElement`                                                 | —                                  | Where non-linear (overlay) ads are shown                                                                                 |
-| `nonLinearSelector`       | `string`                                                      | —                                  | CSS selector for the non-linear container (used when `nonLinearContainer` is not provided)                               |
-| `allowNativeControls`     | `boolean`                                                     | `false`                            | Show the browser's own controls on the ad video                                                                          |
-| `resumeContent`           | `boolean`                                                     | `true`                             | Resume content playback after a non-postroll break ends                                                                  |
-| `preferredMediaTypes`     | `string[]`                                                    | `['video/mp4', 'video/webm', ...]` | Ordered list of media MIME types for selecting the best ad media file                                                    |
-| `breakTolerance`          | `number`                                                      | `0.25`                             | Seconds of tolerance when matching a midroll cue point to the current time                                               |
-| `adSourcesMode`           | `'waterfall' \| 'playlist'`                                   | `'waterfall'`                      | How multiple sources in a break are handled. See below                                                                   |
-| `omid`                    | `OmidConfig`                                                  | `{}`                               | OMID `accessMode` (`'limited'`, `'full'` opt-in, `'domain'`) and optional `contentUrl`                                   |
-| `labels`                  | `{ skip?, advertisement?, adEnded?, closeAd? }`               | —                                  | Custom text for the skip button, ad labels and the non-linear close button                                               |
-| `requestInterceptor`      | `(req: AdTagRequest) => AdTagRequest \| null \| Promise<...>` | —                                  | Called before every ad tag fetch; return `null` to suppress the request                                                  |
-| `targeting`               | `Record<string, string>`                                      | —                                  | Fills `{KEY}` macros in tag URLs; unmatched entries become query parameters                                              |
-| `userId`                  | `string \| (() => string \| Promise<string>)`                 | —                                  | Fills `{USER_ID}`, else appended as `ppid`                                                                               |
-| `adTagResolver`           | `(ctx: AdTagResolverContext) => string \| Promise<string>`    | —                                  | Returns the tag URL to fetch; `''` skips the request                                                                     |
-| `adBlockerFallback`       | `{ mode: 'skip' \| 'ssai' \| 'custom', breaks? }`             | —                                  | What to do when a VAST tag request cannot reach the server                                                               |
-| `eventSink`               | `(event: AdLifecycleEvent) => void`                           | —                                  | Receives structured lifecycle events (`request`, `impression`, `quartile`, `complete`, `skip`, `error`)                  |
+| Option                    | Type                                                          | Default                            | Description                                                                                                                                                                               |
+| ------------------------- | ------------------------------------------------------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `breaks`                  | `AdsBreakConfig[]`                                            | `[]`                               | Ad breaks to schedule                                                                                                                                                                     |
+| `interceptPlayForPreroll` | `boolean`                                                     | auto                               | Intercept the first `play()` to run a preroll. Defaults to `true` when a preroll break or VAST/VMAP source is configured                                                                  |
+| `autoPlayOnReady`         | `boolean`                                                     | `false`                            | Play ads immediately when the plugin is ready, without waiting for a play gesture                                                                                                         |
+| `mountEl`                 | `HTMLElement`                                                 | —                                  | Container element for the ad overlay                                                                                                                                                      |
+| `mountSelector`           | `string`                                                      | —                                  | CSS selector for the ad overlay container (used when `mountEl` is not provided)                                                                                                           |
+| `companionContainer`      | `HTMLElement`                                                 | —                                  | Where companion banners are shown. Companions are only rendered when this or `companionSelector` is set                                                                                   |
+| `companionSelector`       | `string`                                                      | —                                  | CSS selector for the companion container (used when `companionContainer` is not provided)                                                                                                 |
+| `nonLinearContainer`      | `HTMLElement`                                                 | —                                  | Where non-linear (overlay) ads are shown                                                                                                                                                  |
+| `nonLinearSelector`       | `string`                                                      | —                                  | CSS selector for the non-linear container (used when `nonLinearContainer` is not provided)                                                                                                |
+| `allowNativeControls`     | `boolean`                                                     | `false`                            | Show the browser's own controls on the ad video                                                                                                                                           |
+| `resumeContent`           | `boolean`                                                     | `true`                             | Resume content playback after a non-postroll break ends                                                                                                                                   |
+| `preferredMediaTypes`     | `string[]`                                                    | `['video/mp4', 'video/webm', ...]` | Ordered list of media MIME types for selecting the ad media file. Types the browser cannot play are passed over; of the rest, the narrowest rendition at least as wide as the player wins |
+| `breakTolerance`          | `number`                                                      | `0.25`                             | Seconds of tolerance when matching a midroll cue point to the current time                                                                                                                |
+| `adSourcesMode`           | `'waterfall' \| 'playlist'`                                   | `'waterfall'`                      | How multiple sources in a break are handled. See below                                                                                                                                    |
+| `omid`                    | `OmidConfig`                                                  | `{}`                               | OMID `accessMode` (`'limited'`, `'full'` opt-in, `'domain'`) and optional `contentUrl`                                                                                                    |
+| `labels`                  | `{ skip?, advertisement?, adEnded?, closeAd? }`               | —                                  | Custom text for the skip button, ad labels and the non-linear close button                                                                                                                |
+| `requestInterceptor`      | `(req: AdTagRequest) => AdTagRequest \| null \| Promise<...>` | —                                  | Called before every ad tag fetch; return `null` to suppress the request                                                                                                                   |
+| `targeting`               | `Record<string, string>`                                      | —                                  | Fills `{KEY}` macros in tag URLs; unmatched entries become query parameters                                                                                                               |
+| `userId`                  | `string \| (() => string \| Promise<string>)`                 | —                                  | Fills `{USER_ID}`, else appended as `ppid`                                                                                                                                                |
+| `adTagResolver`           | `(ctx: AdTagResolverContext) => string \| Promise<string>`    | —                                  | Returns the tag URL to fetch; `''` skips the request                                                                                                                                      |
+| `adBlockerFallback`       | `{ mode: 'skip' \| 'ssai' \| 'custom', breaks? }`             | —                                  | What to do when a VAST or VMAP request is blocked. See [Ad-blocker fallback](#ad-blocker-fallback)                                                                                        |
+| `adRequestTimeout`        | `number` (ms)                                                 | `8000`                             | How long to wait for a VAST tag (wrappers included) or VMAP response; `ads:error` with `reason: 'timeout'`. `0`: no limit                                                                 |
+| `mediaLoadTimeout`        | `number` (ms)                                                 | `8000`                             | How long an ad's media file may take to load before it is abandoned with VAST error 402. `0`: no limit                                                                                    |
+| `seekPastMidrolls`        | `'all' \| 'last'`                                             | `'all'`                            | Mid-rolls the viewer seeks or starts past: play every one, or only the latest (the others are marked played)                                                                              |
+| `nonLinearMaxDuration`    | `number` (s)                                                  | `30`                               | Longest a non-linear ad stays up when its tag suggests longer                                                                                                                             |
+| `eventSink`               | `(event: AdLifecycleEvent) => void`                           | —                                  | Receives structured lifecycle events (`request`, `impression`, `quartile`, `complete`, `skip`, `error`)                                                                                   |
 
 ### `SsaiAdConfig`
 
 | Option      | Type                                | Description                          |
 | ----------- | ----------------------------------- | ------------------------------------ |
 | `eventSink` | `(event: AdLifecycleEvent) => void` | Receives SSAI break lifecycle events |
+
+The top-level `labels.advertisement` sets the ad label shown during an SSAI break.
 
 ### `HybridAdConfig`
 
@@ -523,28 +557,28 @@ core.on('ads:error', ({ reason, error }) => {
 
 ### Event reference
 
-| Event                         | Payload                                                          | When it fires                            |
-| ----------------------------- | ---------------------------------------------------------------- | ---------------------------------------- |
-| `ads:requested`               | `string` (URL or `'[xml]'`)                                      | An ad tag request was sent               |
-| `ads:loaded`                  | `{ break: { id, kind }, count }`                                 | VAST/VMAP parsed; ads are ready          |
-| `ads:break:start`             | `{ id, kind, at? }`                                              | An ad break is starting; content pauses  |
-| `ads:break:end`               | `{ id, kind, at? }`                                              | An ad break finished; content resumes    |
-| `ads:ad:start`                | `{ break: { id, kind }, index, sequence? }`                      | An individual ad started                 |
-| `ads:ad:end`                  | `{ break: { id, kind }, index, sequence? }`                      | An individual ad finished                |
-| `ads:impression`              | `{ break: { id, kind }, index?, event? }`                        | Ad impression recorded                   |
-| `ads:quartile`                | `{ breakId, quartile: 25\|50\|75\|100 }`                         | Playback reached 25 / 50 / 75 / 100 %    |
-| `ads:timeupdate`              | `{ break: { id, kind }, currentTime, remainingTime?, duration }` | Ad time updated                          |
-| `ads:duration`                | `{ break: { id, kind }, duration }`                              | Ad total duration became known           |
-| `ads:skip`                    | `{ break: { id, kind } \| null, reason }`                        | Ad was skipped                           |
-| `ads:clickthrough`            | `{ break: { id, kind }, url }`                                   | User clicked the ad                      |
-| `ads:pause`                   | `{ break: { id, kind } }`                                        | Ad was paused                            |
-| `ads:resume`                  | `{ break: { id, kind } }`                                        | Paused ad was resumed                    |
-| `ads:mute`                    | `{ break: { id, kind } }`                                        | Ad was muted                             |
-| `ads:unmute`                  | `{ break: { id, kind } }`                                        | Ad was unmuted                           |
-| `ads:volumeChange`            | `{ break: { id, kind }, volume, muted }`                         | Volume changed during ad                 |
-| `ads:allAdsCompleted`         | `{ break: { id, kind } }`                                        | All scheduled breaks have finished       |
-| `ads:adblocker:ssai_fallback` | `{ break: { id, kind } }`                                        | Client-side ads were blocked; now SSAI   |
-| `ads:error`                   | `{ reason?, error?, message?, owner? }`                          | Error during request, parse, or playback |
+| Event                         | Payload                                                          | When it fires                                                                                                 |
+| ----------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `ads:requested`               | `string` (URL or `'[xml]'`)                                      | An ad tag request was sent                                                                                    |
+| `ads:loaded`                  | `{ break: { id, kind }, count }`                                 | VAST/VMAP parsed; ads are ready                                                                               |
+| `ads:break:start`             | `{ id, kind, at? }`                                              | An ad break is starting; content pauses                                                                       |
+| `ads:break:end`               | `{ id, kind, at? }`                                              | An ad break finished; content resumes                                                                         |
+| `ads:ad:start`                | `{ break: { id, kind }, index, sequence? }`                      | An individual ad started                                                                                      |
+| `ads:ad:end`                  | `{ break: { id, kind }, index, sequence? }`                      | An individual ad finished                                                                                     |
+| `ads:impression`              | `{ break: { id, kind }, index?, event? }`                        | First frame of an ad shown (with the VAST impression)                                                         |
+| `ads:quartile`                | `{ breakId, quartile: 25\|50\|75\|100 }`                         | Playback reached 25 / 50 / 75 / 100 %                                                                         |
+| `ads:timeupdate`              | `{ break: { id, kind }, currentTime, remainingTime?, duration }` | Ad time updated                                                                                               |
+| `ads:duration`                | `{ break: { id, kind }, duration }`                              | Ad total duration became known                                                                                |
+| `ads:skip`                    | `{ break: { id, kind } \| null, reason }`                        | Ad was skipped                                                                                                |
+| `ads:clickthrough`            | `{ break: { id, kind }, url }`                                   | User clicked the ad                                                                                           |
+| `ads:pause`                   | `{ break: { id, kind } }`                                        | Ad was paused                                                                                                 |
+| `ads:resume`                  | `{ break: { id, kind } }`                                        | Paused ad was resumed                                                                                         |
+| `ads:mute`                    | `{ break: { id, kind } }`                                        | Ad was muted                                                                                                  |
+| `ads:unmute`                  | `{ break: { id, kind } }`                                        | Ad was unmuted                                                                                                |
+| `ads:volumeChange`            | `{ break: { id, kind }, volume, muted }`                         | Volume changed during ad                                                                                      |
+| `ads:allAdsCompleted`         | `{ break: { id, kind } }`                                        | All scheduled breaks have finished                                                                            |
+| `ads:adblocker:ssai_fallback` | `{ break: { id, kind } }`                                        | Client-side ads were blocked; now SSAI                                                                        |
+| `ads:error`                   | `{ reason?, error?, message?, owner? }`                          | Error during request, parse, or playback (`reason`: `'timeout'`, `'media_timeout'`, `'vmap_parse_failed'`, …) |
 
 `kind` is `'preroll' | 'midroll' | 'postroll' | 'auto' | 'manual'` for CSAI/Hybrid, or `'ssai'` for SSAI.
 
@@ -620,12 +654,18 @@ new AdsPlugin({
 
 ## Ad-blocker fallback
 
-`adBlockerFallback` applies when a VAST tag request fails at the network level (ad blocker, DNS block,
-offline). HTTP error responses, VAST parse errors and empty responses still emit `ads:error`, as does a
-failed VMAP request. In a waterfall it applies only once the last source is blocked too.
+`adBlockerFallback` applies when a VAST tag or VMAP request is blocked on the client. A request that fails
+at the network level is checked with a `no-cors` request to the same URL: a server that only lacks CORS
+headers answers it and gets `ads:error` instead, as does a browser that is offline. HTTP error responses,
+VAST parse errors and empty responses still emit `ads:error`. In a waterfall it applies only once the last
+source is blocked too; in a group of mid-rolls, `custom` drops the rest of the group.
+
+Some blockers answer ad tags with an empty VAST document instead of blocking them; that looks like an ad
+server with no ad (`ads:error`, VAST 303), so the fallback cannot tell it apart.
 
 - `{ mode: 'skip' }` skips the break without an error.
-- `{ mode: 'custom', breaks }` replaces the schedule and plays the first of `breaks` immediately.
+- `{ mode: 'custom', breaks }` replaces the schedule and plays the first of `breaks` immediately. For a
+  blocked VMAP request, `breaks` become the schedule.
 - `{ mode: 'ssai' }` stops client-side ads, emits `ads:adblocker:ssai_fallback` and watches for SSAI cues.
 
 ## `requestInterceptor` — modify or suppress ad tag requests
