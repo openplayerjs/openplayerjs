@@ -20,7 +20,7 @@ export function installStandInService(modules) {
   const { deserializeMessageArgs, serializeMessageArgs } = modules['omid.common.ArgsSerDe'];
 
   const communication = new DirectCommunication();
-  /** Every call the client made, as `{ method, args }` with the session id removed. */
+  /** Every call the client made, as `{ method, args, adSessionId }`; the id is taken out of `args`. */
   const calls = [];
   const observers = [];
   const session = { creativeType: 'definedByJavaScript', impressionType: 'definedByJavaScript' };
@@ -36,7 +36,7 @@ export function installStandInService(modules) {
     if (!message.method.startsWith(PREFIX)) return;
     const method = message.method.slice(PREFIX.length);
     const args = deserializeMessageArgs(message.version, message.args);
-    calls.push({ method, args: args.slice(0, -1) });
+    calls.push({ method, args: args.slice(0, -1), adSessionId: args[args.length - 1] });
 
     if (method === 'registerSessionObserver') {
       observers.push({ guid: message.guid, version: message.version, from, adSessionId: args[0] });

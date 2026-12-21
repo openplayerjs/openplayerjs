@@ -70,6 +70,37 @@ describe('OmidSession', () => {
     delete winOmid.OmidSessionClient;
   });
 
+  // ─── isSupported() ────────────────────────────────────────────────────────────
+
+  it('does nothing when the client cannot reach the service script', () => {
+    const { sdk, adSession, mediaEvents, adEvents } = makeOmidSdk();
+    Object.assign(adSession, { isSupported: jest.fn(() => false) });
+    install(sdk);
+
+    const session = new OmidSession(makeVideo(), verifications);
+    session.loaded();
+    session.impression();
+    session.start(30, 1);
+    session.destroy();
+
+    expect(adSession.start).not.toHaveBeenCalled();
+    expect(adSession.registerSessionObserver).not.toHaveBeenCalled();
+    expect(adEvents.loaded).not.toHaveBeenCalled();
+    expect(adEvents.impressionOccurred).not.toHaveBeenCalled();
+    expect(mediaEvents.start).not.toHaveBeenCalled();
+    expect(adSession.finish).not.toHaveBeenCalled();
+  });
+
+  it('starts the session when the client reaches the service script', () => {
+    const { sdk, adSession } = makeOmidSdk();
+    Object.assign(adSession, { isSupported: jest.fn(() => true) });
+    install(sdk);
+
+    new OmidSession(makeVideo(), verifications);
+
+    expect(adSession.start).toHaveBeenCalledTimes(1);
+  });
+
   // ─── isAvailable() ────────────────────────────────────────────────────────────
 
   it('isAvailable() returns false when SDK is not loaded', () => {

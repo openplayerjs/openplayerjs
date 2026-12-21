@@ -26,7 +26,7 @@ the version in `client/common/version.js`, and update the commit above.
 The OM SDK service script (`omweb-v1.js`) is licensed to IAB Tech Lab partners and cannot be
 committed. This file replaces it with a recorder that speaks the same message protocol, using the
 Session Client's own message classes: it answers `registerSessionObserver` with `sessionStart` and
-`sessionFinish`, and logs every call to `window.omidService.calls`.
+`sessionFinish`, and logs every call, with its ad session id, to `window.omidService.calls`.
 
 What this proves: the calls the player makes are ones the real Session Client accepts and sends.
 What it cannot prove: that the real service or a verification script receives them, viewability

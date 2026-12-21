@@ -38,6 +38,8 @@ type OmidObject = any;
 type OmidSessionEvent = { type?: string };
 
 type OmidAdSession = {
+  /** False when the client could not reach the OM SDK service script. */
+  isSupported?(): boolean;
   setCreativeType(creativeType: string): void;
   setImpressionType(impressionType: string): void;
   registerSessionObserver(observer: (event: OmidSessionEvent) => void): void;
@@ -143,6 +145,8 @@ export class OmidSession {
       context.setVideoElement(adVideo);
 
       const adSession = new omid.AdSession(context);
+      // No service script to talk to: nothing would reach the verification scripts.
+      if (adSession.isSupported?.() === false) return;
       adSession.setCreativeType(omid.CreativeType?.VIDEO ?? 'video');
       adSession.setImpressionType(omid.ImpressionType?.BEGIN_TO_RENDER ?? 'beginToRender');
       this.adEvents = new omid.AdEvents(adSession);

@@ -6,7 +6,7 @@ import { sel } from './helpers/player';
 const OMID = '/e2e/fixtures/ads/omid';
 const VERIFICATION = { vendor: 'e2e-vendor', script: 'https://verify.test/omid.js', params: 'a=1' };
 
-type Call = { method: string; args: unknown[] };
+type Call = { method: string; args: unknown[]; adSessionId?: string };
 
 /**
  * These tests run IAB's own OMID JS Session Client (unmodified sources, vendored under
@@ -16,17 +16,18 @@ type Call = { method: string; args: unknown[] };
  * partners and is not available here; see fixtures/ads/omid/README.md.
  */
 
-/** Loads IAB's Session Client and the stand-in service, then creates a player. */
-async function openWithOmid(page: Page, config: Record<string, unknown>) {
+/** Loads IAB's Session Client and (unless `service` is false) the stand-in service, then creates a player. */
+async function openWithOmid(page: Page, config: Record<string, unknown>, service = true) {
   await openHarness(page);
   await page.evaluate(
-    async ([base, cfg]) => {
+    async ([base, cfg, withService]) => {
       const { installSessionClient } = await import(`${base}/install-session-client.js`);
       const { installStandInService } = await import(`${base}/stand-in-service.js`);
-      installStandInService(await installSessionClient());
+      const modules = await installSessionClient();
+      if (withService) installStandInService(modules);
       (window as unknown as { createPlayer(c: unknown): void }).createPlayer(cfg);
     },
-    [OMID, config] as const
+    [OMID, config, service] as const
   );
   await page.waitForSelector('.op-controls', { timeout: 10_000 });
 }
@@ -34,10 +35,13 @@ async function openWithOmid(page: Page, config: Record<string, unknown>) {
 /** The service's log, with DOM elements replaced so it can leave the page. */
 const omidCalls = (page: Page): Promise<Call[]> =>
   page.evaluate(() =>
-    (window as unknown as { omidService: { calls: Call[] } }).omidService.calls.map(({ method, args }) => ({
-      method,
-      args: JSON.parse(JSON.stringify(args, (_, value) => (value instanceof Element ? `<${value.tagName}>` : value))),
-    }))
+    (window as unknown as { omidService: { calls: Call[] } }).omidService.calls.map(
+      ({ method, args, adSessionId }) => ({
+        method,
+        adSessionId,
+        args: JSON.parse(JSON.stringify(args, (_, value) => (value instanceof Element ? `<${value.tagName}>` : value))),
+      })
+    )
   );
 
 const preroll = { breaks: [{ id: 'pre', at: 'preroll', source: { type: 'VAST', src: `${ADS}/pre` } }] };
@@ -55,7 +59,7 @@ test.describe("Ads — OMID with IAB's Session Client", () => {
     await waitForContent(page, 1);
     const calls = await omidCalls(page);
 
-    expect(calls[0]).toEqual({
+    expect(calls[0]).toMatchObject({
       method: 'setClientInfo',
       args: [expect.any(String), 'OpenPlayerJS', expect.any(String)],
     });
@@ -138,5 +142,63 @@ test.describe("Ads — OMID with IAB's Session Client", () => {
     const calls = await omidCalls(page);
 
     expect(calls.find((c) => c.method === 'sessionError')?.args).toEqual(['media', expect.any(String)]);
+  });
+  test('without the service script the ad still plays and nothing is sent', async ({ page }) => {
+    const server = await serveAds(page, { pre: vast({ id: 'ad', verification: VERIFICATION }) });
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await openWithOmid(page, preroll, false);
+
+    await page.click(sel.play);
+    await waitForAdEvent(page, 'ads:break:end');
+    await waitForContent(page, 1);
+
+    expect(server.tracked).toEqual(expect.arrayContaining(['ad/start', 'ad/complete']));
+    expect(await page.evaluate(() => 'omidService' in window)).toBe(false);
+    expect(errors).toEqual([]);
+  });
+  test('each ad of a pod gets its own session, finished before the next starts', async ({ page }) => {
+    await serveAds(page, {
+      pre: vast(
+        { id: 'first', sequence: 1, verification: VERIFICATION },
+        { id: 'second', sequence: 2, verification: VERIFICATION }
+      ),
+    });
+    await openWithOmid(page, preroll);
+
+    await page.click(sel.play);
+    await waitForAdEvent(page, 'ads:break:end');
+    await waitForContent(page, 1);
+    const calls = await omidCalls(page);
+
+    const sessions = [...new Set(calls.map((c) => c.adSessionId))];
+    expect(sessions).toHaveLength(2);
+    const lifecycle = calls
+      .filter((c) => ['startSession', 'impressionOccurred', 'complete', 'finishSession'].includes(c.method))
+      .map((c) => `${sessions.indexOf(c.adSessionId)}:${c.method}`);
+    expect(lifecycle).toEqual([
+      '0:startSession',
+      '0:impressionOccurred',
+      '0:complete',
+      '0:finishSession',
+      '1:startSession',
+      '1:impressionOccurred',
+      '1:complete',
+      '1:finishSession',
+    ]);
+  });
+
+  test('entering and leaving fullscreen during the ad is reported', async ({ page }) => {
+    await serveAds(page, { pre: vast({ id: 'ad', media: LONG_AD_CLIP, verification: VERIFICATION }) });
+    await openWithOmid(page, preroll);
+    const states = async () =>
+      (await omidCalls(page)).filter((c) => c.method === 'playerStateChange').map((c) => c.args[0]);
+
+    await page.click(sel.play);
+    await expect.poll(async () => methods(await omidCalls(page))).toContain('start');
+    await page.click(sel.fullscreen);
+    await expect.poll(states).toEqual(['fullscreen']);
+    await page.evaluate(() => document.exitFullscreen());
+    await expect.poll(states).toEqual(['fullscreen', 'normal']);
   });
 });
