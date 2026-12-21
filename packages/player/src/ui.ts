@@ -231,6 +231,8 @@ export function createUI(
   let hideTimer: number | undefined;
   let lastInteraction: 'pointer' | 'keyboard' = 'pointer';
   let menuOpen = false;
+  /** The control that had focus when the bar hid; Tab returns to it, so focus moves on from where it was. */
+  let parkedFocus: HTMLElement | null = null;
 
   const controlsHaveFocus = (): boolean => controlsRoot.contains(document.activeElement);
 
@@ -251,12 +253,11 @@ export function createUI(
 
   const hideControls = (): void => {
     if (activePausedOrEnded()) return;
+    // A focused control would keep the bar over the video (and over an ad) indefinitely. Hiding makes the
+    // bar inert, which drops focus to the page, so park it on the wrapper where keys still reach the player.
     if (controlsHaveFocus()) {
-      if (lastInteraction === 'keyboard') {
-        wrapper.focus();
-      } else {
-        return;
-      }
+      parkedFocus = document.activeElement as HTMLElement;
+      wrapper.focus({ preventScroll: true });
     }
     wrapper.classList.add('op-controls--hidden');
     mediaContainer.classList.add('op-media--controls-hidden');
@@ -292,6 +293,7 @@ export function createUI(
   };
 
   const onControlsFocusIn = () => {
+    parkedFocus = null;
     lastInteraction = 'keyboard';
     showControls();
     scheduleHide(KEYBOARD_SHOW_MS);
@@ -321,11 +323,27 @@ export function createUI(
   };
   const onWrapperFocusOut = () => {
     queueMicrotask(() => {
-      if (!wrapper.contains(document.activeElement) && !controlsHaveFocus()) scheduleHide();
+      if (!wrapper.contains(document.activeElement) && !controlsHaveFocus()) {
+        parkedFocus = null;
+        scheduleHide();
+      }
     });
   };
-  const onWrapperKeyDown = () => {
+  const onWrapperKeyDown = (e: Event) => {
     lastInteraction = 'keyboard';
+    // Tab after the bar hid: show it and put focus back on the control, before the browser moves focus,
+    // so Tab/Shift+Tab land on the control next to it.
+    const parked = parkedFocus;
+    if (
+      (e as KeyboardEvent).key === 'Tab' &&
+      parked &&
+      document.activeElement === wrapper &&
+      controlsRoot.contains(parked)
+    ) {
+      showControls();
+      parked.focus({ preventScroll: true });
+      return;
+    }
     if (isFocusInMediaArea()) {
       showControls();
       if (hideTimer) window.clearTimeout(hideTimer);

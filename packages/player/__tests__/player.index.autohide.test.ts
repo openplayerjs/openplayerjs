@@ -143,7 +143,7 @@ describe('UI createUI + controls autohide', () => {
     expect(controlsRoot.getAttribute('aria-hidden')).toBe('false');
   });
 
-  test('when controls have focus and last interaction was pointer, hideControls is skipped', async () => {
+  test('controls hide even when a control has pointer focus; focus moves to the wrapper', async () => {
     const p = makeCore();
     // Simulate playing so scheduleHide fires
     Object.defineProperty(p.media, 'paused', { value: false, configurable: true });
@@ -161,8 +161,105 @@ describe('UI createUI + controls autohide', () => {
     jest.advanceTimersByTime(3100);
     await flushTimersAndMicrotasks();
 
-    // should remain visible because controls still have focus
-    expect(controlsRoot.getAttribute('aria-hidden')).toBe('false');
+    expect(controlsRoot.getAttribute('aria-hidden')).toBe('true');
+    expect(wrapper.classList.contains('op-controls--hidden')).toBe(true);
+    expect(document.activeElement).toBe(wrapper);
+  });
+
+  describe('Tab after the controls hid with a control focused', () => {
+    const setup = () => {
+      const p = makeCore();
+      Object.defineProperty(p.media, 'paused', { value: false, configurable: true });
+      const controls = [createPlayControl(), createVolumeControl()].filter(Boolean) as Control[];
+      createUI(p, p.media, controls);
+      const wrapper = document.querySelector('.op-player') as HTMLDivElement;
+      const controlsRoot = wrapper.querySelector('.op-controls') as HTMLDivElement;
+      const playBtn = controlsRoot.querySelector('.op-controls__playpause') as HTMLButtonElement;
+      const tab = (shiftKey = false) => {
+        const e = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true });
+        (document.activeElement ?? wrapper).dispatchEvent(e);
+        return e;
+      };
+      return { wrapper, controlsRoot, playBtn, tab };
+    };
+
+    const hideWithFocusOn = async (wrapper: HTMLElement, btn: HTMLElement) => {
+      btn.focus();
+      wrapper.dispatchEvent(new Event('pointermove', { bubbles: true }));
+      jest.advanceTimersByTime(3100);
+      await flushTimersAndMicrotasks();
+    };
+
+    test('shows the controls and puts focus back on that control, without cancelling the Tab', async () => {
+      const { wrapper, controlsRoot, playBtn, tab } = setup();
+      await hideWithFocusOn(wrapper, playBtn);
+      expect(controlsRoot.inert).toBe(true);
+
+      const e = tab();
+
+      expect(e.defaultPrevented).toBe(false); // the browser then moves focus on from the play button
+      expect(controlsRoot.inert).toBe(false);
+      expect(controlsRoot.getAttribute('aria-hidden')).toBe('false');
+      expect(wrapper.classList.contains('op-controls--hidden')).toBe(false);
+      expect(document.activeElement).toBe(playBtn);
+    });
+
+    test('does the same for Shift+Tab', async () => {
+      const { wrapper, playBtn, tab } = setup();
+      await hideWithFocusOn(wrapper, playBtn);
+
+      tab(true);
+
+      expect(document.activeElement).toBe(playBtn);
+    });
+
+    test('the controls hide again after the keyboard delay', async () => {
+      const { wrapper, controlsRoot, playBtn, tab } = setup();
+      await hideWithFocusOn(wrapper, playBtn);
+      tab();
+
+      jest.advanceTimersByTime(6600);
+      await flushTimersAndMicrotasks();
+
+      expect(controlsRoot.getAttribute('aria-hidden')).toBe('true');
+      expect(document.activeElement).toBe(wrapper);
+    });
+
+    test('other keys do not restore focus to the control', async () => {
+      const { wrapper, playBtn } = setup();
+      await hideWithFocusOn(wrapper, playBtn);
+
+      wrapper.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+
+      expect(document.activeElement).toBe(wrapper);
+    });
+
+    test('once focus has left the player, Tab no longer returns to the control', async () => {
+      const { wrapper, playBtn } = setup();
+      await hideWithFocusOn(wrapper, playBtn);
+      const outside = document.createElement('button');
+      document.body.appendChild(outside);
+      outside.focus();
+      await flushTimersAndMicrotasks();
+
+      wrapper.focus();
+      wrapper.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+
+      expect(document.activeElement).toBe(wrapper);
+    });
+
+    test('a control focused again (e.g. by click) clears the parked one', async () => {
+      const { wrapper, controlsRoot, playBtn } = setup();
+      await hideWithFocusOn(wrapper, playBtn);
+      const volumeBtn = controlsRoot.querySelector('.op-controls__volume--input') as HTMLElement;
+      controlsRoot.inert = false;
+      volumeBtn.focus();
+      wrapper.focus();
+
+      wrapper.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+
+      expect(document.activeElement).toBe(wrapper);
+    });
   });
 
   test('keydown while controls have focus keeps controls visible for keyboard duration then hides', async () => {

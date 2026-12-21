@@ -742,8 +742,8 @@ Custom reference data is not sent.
 **Player controls over the ad.** The web OM SDK has no way to declare friendly obstructions (only the native SDKs do), so
 anything drawn over the ad video counts against its viewability. The control bar auto-hides about 3 seconds after the ad
 starts playing and comes back when the viewer moves the pointer or uses the keyboard, the same as for the content. It
-stays up while a control has focus (for example after clicking the bar's play button) and while the ad is paused. The
-skip button and the ad's own labels stay on screen. Set `alwaysVisible` on the player UI only if you accept that cost.
+hides even when a control has focus (for example after clicking the bar's play button); Tab brings it back. It stays up
+while the ad is paused. The skip button and the ad's own labels stay on screen. Set `alwaysVisible` on the player UI only if you accept that cost.
 
 ### Options
 
