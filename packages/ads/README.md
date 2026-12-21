@@ -51,6 +51,7 @@ both read SCTE-35 cues, which come from an HLS stream.
 - Preload-aware VMAP fetching (respects `preload="none"`)
 - **SSAI** — server-side ad stitching via SCTE-35 TextTrack cues
 - **Hybrid** — CSAI triggered by SCTE-35 OUT cues from the HLS engine
+- **HLS Interstitials** — interstitials that hls.js plays (`EXT-X-DATERANGE` `com.apple.hls.interstitial`) are reported as ad breaks
 - **SIMID 1.2** — Secure Interactive Media Interface Definition (interactive overlays)
 - **OMID** — Open Measurement Interface Definition (third-party viewability / verification)
 - Ad tag targeting, header-bidding hooks and an ad-blocker fallback
@@ -365,6 +366,40 @@ const core = new Core(video, {
 > **Note:** No CodePen is provided for Hybrid — it requires an HLS stream carrying SCTE-35 OUT cues.
 > Use the existing [CodePen collection](https://codepen.io/collection/kkwgWj) for CSAI examples.
 
+### HLS Interstitials
+
+HLS Interstitials (`EXT-X-DATERANGE` with `CLASS="com.apple.hls.interstitial"`, `X-ASSET-URI` or
+`X-ASSET-LIST`) are ads the stream schedules itself. hls.js plays them, so there is no VAST request and
+no separate ad `<video>`. Turn them on in the HLS engine. The ads plugin finds the engine by itself and
+reports every interstitial as an ad break, whatever `adDelivery` is:
+
+```ts
+import { Core } from '@openplayerjs/core';
+import { HlsMediaEngine } from '@openplayerjs/hls';
+import { AdsPlugin } from '@openplayerjs/ads';
+
+const core = new Core(video, {
+  plugins: [new HlsMediaEngine({ enableInterstitialPlayback: true }), new AdsPlugin({})],
+});
+
+core.on('ads:break:start', ({ id, kind }) => console.log(kind, id)); // 'interstitial', the date range ID
+```
+
+- Each interstitial is a break: `ads:break:start` / `ads:break:end` with `kind: 'interstitial'`, the date
+  range `ID` as `id`, and its position on the content timeline as `at`. `ads:allAdsCompleted` follows a
+  break that played to its end.
+- Each asset is an ad: `ads:ad:start` / `ads:ad:end` with its `index` in the asset list. `ads:impression`
+  fires on the asset's first frame. `ads:quartile` and `ads:timeupdate` come from the asset's own
+  playback position.
+- An asset hls.js gives up on fires `ads:error` (`reason: 'interstitial'`) and ends that ad. hls.js then
+  moves to the next asset or back to the content.
+- While a break plays, the overlay (`ads-interstitial`) shows the ad label and a countdown, and seeking is
+  blocked (`canSeek: false`).
+- `eventSink` receives `impression`, `quartile`, `complete`, `skip` and `error` entries for these breaks.
+- The ads plugin fires no ad-server beacons for interstitials. Report them from `eventSink`.
+- Don't combine interstitials with CSAI mid-rolls in the same stream. When hls.js plays an asset on its
+  own in the `<video>`, the `<video>`'s time is the ad's, which the mid-roll schedule would misread.
+
 ---
 
 ## UMD / CDN usage
@@ -580,7 +615,8 @@ core.on('ads:error', ({ reason, error }) => {
 | `ads:adblocker:ssai_fallback` | `{ break: { id, kind } }`                                        | Client-side ads were blocked; now SSAI                                                                        |
 | `ads:error`                   | `{ reason?, error?, message?, owner? }`                          | Error during request, parse, or playback (`reason`: `'timeout'`, `'media_timeout'`, `'vmap_parse_failed'`, …) |
 
-`kind` is `'preroll' | 'midroll' | 'postroll' | 'auto' | 'manual'` for CSAI/Hybrid, or `'ssai'` for SSAI.
+`kind` is `'preroll' | 'midroll' | 'postroll' | 'auto' | 'manual'` for CSAI/Hybrid, `'ssai'` for SSAI, or
+`'interstitial'` for HLS Interstitials.
 
 ### `AdLifecycleEvent` (structured sink)
 

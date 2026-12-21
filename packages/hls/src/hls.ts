@@ -1,6 +1,16 @@
 import type { IEngine, MediaEngineContext, MediaSource } from '@openplayerjs/core';
 import { BaseMediaEngine } from '@openplayerjs/core';
-import type { ErrorData, HlsConfig, LevelLoadedData, LevelUpdatedData } from 'hls.js';
+import type {
+  ErrorData,
+  HlsConfig,
+  InterstitialAssetEndedData,
+  InterstitialAssetErrorData,
+  InterstitialAssetStartedData,
+  InterstitialEndedData,
+  InterstitialStartedData,
+  LevelLoadedData,
+  LevelUpdatedData,
+} from 'hls.js';
 import Hls from 'hls.js';
 
 const ERROR_RECOVERY_THROTTLE_MS = 3000;
@@ -20,6 +30,48 @@ type HlsStringEventApi = {
   on(event: string, listener: HlsEventHandler): void;
   off(event: string, listener: HlsEventHandler): void;
 };
+
+/** Playback position inside an interstitial asset, read from hls.js's asset player. */
+export type HlsInterstitialProgress = {
+  /** Seconds into the asset. */
+  currentTime: number;
+  /** Asset duration in seconds (0 while unknown). */
+  duration: number;
+  /** Seconds into the interstitial, counting the assets before this one. */
+  breakTime: number;
+  /** Interstitial duration in seconds (0 while unknown). */
+  breakDuration: number;
+};
+
+/**
+ * What `onInterstitial` reports while hls.js plays an HLS Interstitial
+ * (`EXT-X-DATERANGE` with `CLASS="com.apple.hls.interstitial"`). Only fired when the engine is
+ * created with `enableInterstitialPlayback: true`. `id` is the date range's `ID`.
+ */
+export type HlsInterstitialSignal =
+  | {
+      type: 'start';
+      id: string;
+      /** Where the interstitial sits on the primary timeline. */
+      startTime: number;
+      /** Seconds (0 while unknown). */
+      duration: number;
+      /** Assets known so far (0 while an `X-ASSET-LIST` is still loading). */
+      assetCount: number;
+      /** `X-RESTRICT`: the viewer may not skip (`SKIP`) or seek across (`JUMP`) it. */
+      restrictions: { skip: boolean; jump: boolean };
+    }
+  | {
+      type: 'asset:start';
+      id: string;
+      index: number;
+      assetCount: number;
+      uri: string;
+      progress: () => HlsInterstitialProgress;
+    }
+  | { type: 'asset:end'; id: string; index: number; progress: HlsInterstitialProgress }
+  | { type: 'asset:error'; id: string; index: number; message: string }
+  | { type: 'end'; id: string };
 
 /** Engine config = hls.js config plus an optional injectable Hls class (for tests). */
 type HlsEngineConfig = Partial<HlsConfig> & { hlsClass?: typeof Hls };
@@ -98,6 +150,69 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
         startTime: finite(frag.start),
       });
     }
+  }
+
+  /**
+   * HLS Interstitials played by hls.js (`enableInterstitialPlayback: true`): the ads plugin sets this to
+   * report them as ad breaks. Nullable like `onCue`; one listener.
+   */
+  onInterstitial?: (signal: HlsInterstitialSignal) => void;
+
+  private bindInterstitials(): void {
+    const { Events } = this.HlsClass;
+    // Older hls.js builds (and minimal mocks) have no interstitial events.
+    if (!Events.INTERSTITIAL_STARTED) return;
+    const send = (signal: HlsInterstitialSignal) => this.onInterstitial?.(signal);
+    const progressOf = (data: InterstitialAssetStartedData | InterstitialAssetEndedData): HlsInterstitialProgress => {
+      const { player, asset, event } = data;
+      const num = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : 0);
+      const currentTime = num(player?.currentTime);
+      return {
+        currentTime,
+        duration: num(player?.duration) || num(asset?.duration),
+        breakTime: num(asset?.startOffset) + currentTime,
+        breakDuration: num(event?.duration),
+      };
+    };
+
+    this.onAdapterEvent(Events.INTERSTITIAL_STARTED, (_: unknown, { event }: InterstitialStartedData) =>
+      send({
+        type: 'start',
+        id: event.identifier,
+        startTime: event.startTime,
+        duration: Number.isFinite(event.duration) ? event.duration : 0,
+        assetCount: event.assetList?.length ?? 0,
+        restrictions: { skip: !!event.restrictions?.skip, jump: !!event.restrictions?.jump },
+      })
+    );
+    this.onAdapterEvent(Events.INTERSTITIAL_ASSET_STARTED, (_: unknown, data: InterstitialAssetStartedData) =>
+      send({
+        type: 'asset:start',
+        id: data.event.identifier,
+        index: data.assetListIndex,
+        assetCount: data.event.assetList?.length ?? 0,
+        uri: data.asset.uri,
+        // The asset player is created per asset; read it live for quartiles and the countdown.
+        progress: () => progressOf(data),
+      })
+    );
+    this.onAdapterEvent(Events.INTERSTITIAL_ASSET_ENDED, (_: unknown, data: InterstitialAssetEndedData) =>
+      send({ type: 'asset:end', id: data.event.identifier, index: data.assetListIndex, progress: progressOf(data) })
+    );
+    this.onAdapterEvent(Events.INTERSTITIAL_ASSET_ERROR, (_: unknown, data: InterstitialAssetErrorData) => {
+      const { asset, event } = data;
+      if (!asset || !event) return;
+      // hls.js reports every asset error as non-fatal and only afterwards marks the asset it gives up on
+      // (`asset.error`), then moves to the next asset or back to the primary content.
+      const session = this.session;
+      queueMicrotask(() => {
+        if (session !== this.session || !asset.error) return;
+        send({ type: 'asset:error', id: event.identifier, index: data.assetListIndex, message: asset.error.message });
+      });
+    });
+    this.onAdapterEvent(Events.INTERSTITIAL_ENDED, (_: unknown, { event }: InterstitialEndedData) =>
+      send({ type: 'end', id: event.identifier })
+    );
   }
 
   getAdapter<T = Hls>(): T | undefined {
@@ -193,6 +308,7 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
       ctx.core.isLive = details.live;
       if (this.onCue && details) this.emitScteCues(details);
     });
+    this.bindInterstitials();
     this.onAdapterEvent(this.HlsClass.Events.SUBTITLE_TRACKS_UPDATED, () => ctx.events.emit('texttrack:listchange'));
     this.onAdapterEvent(this.HlsClass.Events.ERROR, (_: unknown, data: ErrorData) => {
       if (data.fatal) {

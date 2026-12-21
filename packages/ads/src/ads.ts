@@ -7,6 +7,7 @@ import {
   normalizeVmapAdSourceFn,
   parseVmapTimeOffsetFn,
 } from './schedule';
+import { InterstitialBridge } from './interstitial-bridge';
 import { ScteBridge } from './scte-bridge';
 import { CsaiAdStrategy } from './strategies/csai';
 import { HybridAdStrategy } from './strategies/hybrid';
@@ -18,6 +19,7 @@ import type {
   AdsPluginConfig,
   AdsSource,
   AdsSourceType,
+  InterstitialSource,
   ScteOutCue,
   ScteSource,
   VastInput,
@@ -83,6 +85,7 @@ export class AdsPlugin implements PlayerPlugin {
   private readonly rawConfig: AdsPluginConfig;
   private strategy?: AdSessionStrategy;
   private scteBridge?: ScteBridge;
+  private interstitialBridge?: InterstitialBridge;
   private adBlockUnsub?: () => void;
 
   constructor(config: AdsPluginConfig = {}) {
@@ -131,6 +134,10 @@ export class AdsPlugin implements PlayerPlugin {
       const resolveUrl = cfg.hybrid?.resolveScteUrl ?? cfg.resolveScteUrl;
       if (scteSource && resolveUrl) this.bindScteSource(ctx, scteSource, resolveUrl);
     }
+
+    // HLS Interstitials are played by the engine's hls.js in every delivery mode; report them as breaks.
+    // Plugins listed after this one are registered later in the same task, so look again then.
+    if (!this.bindInterstitials(ctx)) queueMicrotask(() => this.bindInterstitials(ctx));
   }
 
   async playAds(vastUrl: string): Promise<boolean> {
@@ -156,10 +163,24 @@ export class AdsPlugin implements PlayerPlugin {
 
   destroy(): void {
     this.adBlockUnsub?.();
+    this.interstitialBridge?.destroy();
+    this.interstitialBridge = undefined;
     this.scteBridge?.destroy();
     this.scteBridge = undefined;
     this.strategy?.destroy();
     this.strategy = undefined;
+  }
+
+  private bindInterstitials(ctx: PluginContext): boolean {
+    if (this.interstitialBridge || !this.strategy) return true;
+    const engine = ctx.core.getPlugin?.<InterstitialSource>('hls-engine');
+    if (!engine) return false;
+    const cfg = this.rawConfig;
+    this.interstitialBridge = new InterstitialBridge(ctx, engine, {
+      label: cfg.labels?.advertisement || 'Ad',
+      sink: cfg.eventSink ?? (() => undefined),
+    });
+    return true;
   }
 
   private bindScteSource(
