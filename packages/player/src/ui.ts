@@ -4,6 +4,7 @@ import { resolveUIConfig } from './configuration';
 import { createControlGrid, type AddControlPayload, type AddElementPayload, type Control } from './control';
 import { bindCenterOverlay } from './events';
 import { createCenterOverlayDom } from './overlay';
+import { getActiveMedia } from './playback';
 
 let srId = 0;
 
@@ -242,8 +243,14 @@ export function createUI(
     core.events.emit('ui:controls:show');
   };
 
+  // The media on screen: during a linear ad that is the ad video, while the content sits paused under it.
+  const activePausedOrEnded = (): boolean => {
+    const media = getActiveMedia(core);
+    return media.paused || media.ended;
+  };
+
   const hideControls = (): void => {
-    if (core.surface.paused || core.surface.ended) return;
+    if (activePausedOrEnded()) return;
     if (controlsHaveFocus()) {
       if (lastInteraction === 'keyboard') {
         wrapper.focus();
@@ -261,7 +268,7 @@ export function createUI(
   const scheduleHide = (ms?: number): void => {
     if (alwaysVisible) return;
     if (menuOpen) return;
-    if (core.surface.paused || core.surface.ended) return;
+    if (activePausedOrEnded()) return;
     if (hideTimer) window.clearTimeout(hideTimer);
     hideTimer = window.setTimeout(() => hideControls(), ms ?? POINTER_SHOW_MS);
   };

@@ -43,6 +43,8 @@ export type LinearAd = {
   verification?: { vendor: string; script: string; params?: string };
   /** Replaces the default WebM `<MediaFile>`. */
   mediaFiles?: string;
+  /** The creative's `<UniversalAdId>`. */
+  universalAdId?: { registry: string; value: string };
 };
 
 const track = (path: string) => `<![CDATA[${TRACK}/${path}]]>`;
@@ -53,7 +55,11 @@ function linearAd(ad: LinearAd): string {
     <AdSystem>e2e</AdSystem><AdTitle>${ad.id}</AdTitle>
     <Impression>${track(`${ad.id}/impression`)}</Impression>
     <Error>${track(`${ad.id}/error/[ERRORCODE]`)}</Error>
-    <Creatives><Creative><Linear${ad.skipOffset ? ` skipoffset="${ad.skipOffset}"` : ''}>
+    <Creatives><Creative>${
+      ad.universalAdId
+        ? `<UniversalAdId idRegistry="${ad.universalAdId.registry}">${ad.universalAdId.value}</UniversalAdId>`
+        : ''
+    }<Linear${ad.skipOffset ? ` skipoffset="${ad.skipOffset}"` : ''}>
       <Duration>00:00:0${media === LONG_AD_CLIP ? 5 : 2}</Duration>
       <TrackingEvents>${TRACKING_EVENTS.map((e) => `<Tracking event="${e}">${track(`${ad.id}/${e}`)}</Tracking>`).join('')}</TrackingEvents>
       ${

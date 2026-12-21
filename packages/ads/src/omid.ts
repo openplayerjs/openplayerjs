@@ -22,7 +22,21 @@
  *   }
  */
 
-import type { AdVerification } from './types';
+import type { AdVerification, OmidAccessMode } from './types';
+
+/** The package version, written in by the Rollup build; source runs (tests) report `dev`. */
+declare const __PACKAGE_VERSION__: string | undefined;
+const PARTNER_VERSION = typeof __PACKAGE_VERSION__ === 'string' ? __PACKAGE_VERSION__ : 'dev';
+
+/** What the SDK is told about the ad and its page, beyond the verification scripts. */
+export type OmidSessionOptions = {
+  /** URL that best represents the page's content. Sent only when set. */
+  contentUrl?: string;
+  /** The creative's VAST `<UniversalAdId>`. */
+  universalAdId?: { value: string; idRegistry: string };
+  /** `audio` when the ad's media is audio-only. Default `video`. */
+  creativeType?: 'video' | 'audio';
+};
 
 // ─── Loose typing for the OMID SDK (loaded at runtime) ───────────────────────
 
@@ -73,7 +87,14 @@ type OmidSessionClientNamespace = {
   AdSession: new (context: OmidObject) => OmidAdSession;
   AdEvents: new (adSession: OmidAdSession) => OmidAdEvents;
   MediaEvents: new (adSession: OmidAdSession) => OmidMediaEvents;
-  Context: new (partner: OmidObject, verificationScriptResources: OmidObject[]) => OmidObject;
+  Context: new (
+    partner: OmidObject,
+    verificationScriptResources: OmidObject[],
+    contentUrl?: string | null,
+    customReferenceData?: string | null,
+    universalAdId?: OmidObject
+  ) => OmidObject;
+  UniversalAdId?: new (value: string, idRegistry: string) => OmidObject;
   Partner: new (name: string, version: string) => OmidObject;
   VerificationScriptResource: new (
     scriptUrl: string,
@@ -82,7 +103,7 @@ type OmidSessionClientNamespace = {
     accessMode?: string
   ) => OmidObject;
   VastProperties: new (isSkippable: boolean, skipOffset: number, isAutoPlay: boolean, position: string) => OmidObject;
-  CreativeType?: { VIDEO: string };
+  CreativeType?: { VIDEO: string; AUDIO?: string };
   ImpressionType?: { BEGIN_TO_RENDER: string };
 };
 
@@ -91,6 +112,16 @@ function getOmidClient(): OmidSessionClientNamespace | null {
   if (!root) return null;
   const client = (root.default ?? Object.values(root)[0]) as OmidSessionClientNamespace | undefined;
   return client?.AdSession ? client : null;
+}
+
+/** The client's UniversalAdId, or null: older clients lack it, and it rejects empty fields. */
+function universalAdIdFor(omid: OmidSessionClientNamespace, id: OmidSessionOptions['universalAdId']): OmidObject {
+  if (!id?.value || !id.idRegistry || !omid.UniversalAdId) return null;
+  try {
+    return new omid.UniversalAdId(id.value, id.idRegistry);
+  } catch {
+    return null;
+  }
 }
 
 // ─── OmidSession ──────────────────────────────────────────────────────────────
@@ -130,24 +161,33 @@ export class OmidSession {
   constructor(
     adVideo: HTMLVideoElement,
     verifications: AdVerification[],
-    accessMode: 'domain' | 'limited' = 'limited'
+    accessMode: OmidAccessMode = 'limited',
+    options: OmidSessionOptions = {}
   ) {
     const omid = getOmidClient();
     if (!omid) return; // SDK not loaded — session is a no-op
 
     try {
-      const partner = new omid.Partner('OpenPlayerJS', '3.0.0');
+      const partner = new omid.Partner('OpenPlayerJS', PARTNER_VERSION);
       const resources = verifications.map(
         (v) =>
           new omid.VerificationScriptResource(v.scriptUrl, v.vendor || undefined, v.params || undefined, accessMode)
       );
-      const context: OmidObject = new omid.Context(partner, resources);
+      const context: OmidObject = new omid.Context(
+        partner,
+        resources,
+        options.contentUrl || null,
+        null,
+        universalAdIdFor(omid, options.universalAdId)
+      );
       context.setVideoElement(adVideo);
 
       const adSession = new omid.AdSession(context);
       // No service script to talk to: nothing would reach the verification scripts.
       if (adSession.isSupported?.() === false) return;
-      adSession.setCreativeType(omid.CreativeType?.VIDEO ?? 'video');
+      adSession.setCreativeType(
+        options.creativeType === 'audio' ? (omid.CreativeType?.AUDIO ?? 'audio') : (omid.CreativeType?.VIDEO ?? 'video')
+      );
       adSession.setImpressionType(omid.ImpressionType?.BEGIN_TO_RENDER ?? 'beginToRender');
       this.adEvents = new omid.AdEvents(adSession);
       this.mediaEvents = new omid.MediaEvents(adSession);

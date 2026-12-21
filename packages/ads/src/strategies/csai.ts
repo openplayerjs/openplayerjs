@@ -20,6 +20,7 @@ import type {
   AdsSourceType,
   BreakAt,
   CsaiAdConfig,
+  OmidConfig,
   PodAd,
   ScteSource,
   VastInput,
@@ -91,7 +92,7 @@ export type NormalizedCsaiConfig = {
   debug: boolean;
   breakTolerance: number;
   adSourcesMode: 'waterfall' | 'playlist';
-  omid: { accessMode?: 'domain' | 'limited' };
+  omid: OmidConfig;
   labels: { skip?: string; advertisement?: string; adEnded?: string };
   adDelivery: AdDeliveryMode;
   mountEl?: HTMLElement;
@@ -258,6 +259,11 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   /** Set while a non-linear ad is expanded; collapses it, telling the creative. */
   private nonLinearExpanded?: () => void;
   private omidSession?: OmidSession;
+  /**
+   * Whether playback (an ad or the content, whichever came first) started from the viewer, for OMID's
+   * `isAutoPlay`. Mid-rolls inherit it; a new source clears it.
+   */
+  private playbackStartedByUser?: boolean;
 
   // ─── AdSessionStrategy ────────────────────────────────────────────────────
 
@@ -301,7 +307,11 @@ export class CsaiAdStrategy implements AdSessionStrategy {
           /* ignore */
         }
         this.userPlayIntent = false;
+        this.playbackStartedByUser = undefined;
         this.scheduler.rebuild();
+      }),
+      ctx.events.on('playing', () => {
+        if (!this.active) this.playbackStartedByUser ??= !!ctx.core.userInteracted;
       })
     );
 
@@ -843,7 +853,13 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     const adDoc = rawDoc ? findAdElement(rawDoc, item.creative) : null;
     const verifications = extractAdVerifications({ ads: [item.ad] }, adDoc);
     if (!verifications.length) return;
-    const session = new OmidSession(this.adVideo, verifications, this.cfg.omid?.accessMode);
+    const id = item.creative?.universalAdIds?.[0];
+    const session = new OmidSession(this.adVideo, verifications, this.cfg.omid?.accessMode, {
+      contentUrl: this.cfg.omid?.contentUrl,
+      universalAdId:
+        id?.value && id?.idRegistry ? { value: String(id.value), idRegistry: String(id.idRegistry) } : undefined,
+      creativeType: /^audio\//i.test(item.mediaFile?.type ?? '') ? 'audio' : 'video',
+    });
     this.omidSession = session;
     this.sessionUnsubs.push(() => {
       session.destroy();
@@ -1501,7 +1517,8 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         const vol = v.muted ? 0 : Number.isFinite(v.volume) ? v.volume : 1;
         const skipAt = this.dom.skipAtSeconds;
         const position = ['preroll', 'midroll', 'postroll'].includes(meta.kind) ? meta.kind : 'standalone';
-        this.omidSession?.loaded(skipAt != null, skipAt ?? 0, false, position);
+        this.playbackStartedByUser ??= !!this.ctx.core.userInteracted;
+        this.omidSession?.loaded(skipAt != null, skipAt ?? 0, !this.playbackStartedByUser, position);
         this.omidSession?.impression();
         this.omidSession?.start(Number.isFinite(dur) ? dur : 0, vol);
         if (playerState === 'fullscreen') this.omidSession?.playerStateChange('fullscreen');

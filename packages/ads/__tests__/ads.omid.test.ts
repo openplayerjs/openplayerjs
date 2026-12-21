@@ -70,6 +70,101 @@ describe('OmidSession', () => {
     delete winOmid.OmidSessionClient;
   });
 
+  // ─── What the SDK is told ─────────────────────────────────────────────────────
+
+  describe('partner, context and creative type', () => {
+    const contextArgs = (sdk: ReturnType<typeof makeOmidSdk>['sdk']) => (sdk.Context as jest.Mock).mock.calls[0];
+
+    it('reports the partner as OpenPlayerJS with the build version (dev from source)', () => {
+      const { sdk } = makeOmidSdk();
+      install(sdk);
+
+      new OmidSession(makeVideo(), verifications);
+
+      expect(sdk.Partner).toHaveBeenCalledWith('OpenPlayerJS', 'dev');
+    });
+
+    it('sends no content URL or Universal Ad ID unless given', () => {
+      const UniversalAdId = jest.fn();
+      const { sdk } = makeOmidSdk({ UniversalAdId });
+      install(sdk);
+
+      new OmidSession(makeVideo(), verifications);
+
+      expect(contextArgs(sdk).slice(2)).toEqual([null, null, null]);
+      expect(UniversalAdId).not.toHaveBeenCalled();
+    });
+
+    it('passes the content URL and the Universal Ad ID to the context', () => {
+      const uaid = { serialised: true };
+      const UniversalAdId = jest.fn().mockImplementation(() => uaid);
+      const { sdk } = makeOmidSdk({ UniversalAdId });
+      install(sdk);
+
+      new OmidSession(makeVideo(), verifications, 'limited', {
+        contentUrl: 'https://publisher.example/article',
+        universalAdId: { value: 'CNPA0484000H', idRegistry: 'ad-id.org' },
+      });
+
+      expect(UniversalAdId).toHaveBeenCalledWith('CNPA0484000H', 'ad-id.org');
+      expect(contextArgs(sdk).slice(2)).toEqual(['https://publisher.example/article', null, uaid]);
+    });
+
+    it('drops a Universal Ad ID the client cannot take, and still starts the session', () => {
+      const missing = makeOmidSdk();
+      install(missing.sdk);
+      new OmidSession(makeVideo(), verifications, 'limited', { universalAdId: { value: 'X', idRegistry: 'r' } });
+      expect(contextArgs(missing.sdk)[4]).toBeNull();
+
+      const throwing = makeOmidSdk({
+        UniversalAdId: jest.fn().mockImplementation(() => {
+          throw new Error('UniversalAdId.value must be a truthy string');
+        }),
+      });
+      install(throwing.sdk);
+      new OmidSession(makeVideo(), verifications, 'limited', { universalAdId: { value: 'X', idRegistry: 'r' } });
+      expect(contextArgs(throwing.sdk)[4]).toBeNull();
+      expect(throwing.adSession.start).toHaveBeenCalled();
+
+      const neverCalled = jest.fn();
+      const empty = makeOmidSdk({ UniversalAdId: neverCalled });
+      install(empty.sdk);
+      new OmidSession(makeVideo(), verifications, 'limited', { universalAdId: { value: '', idRegistry: 'r' } });
+      expect(neverCalled).not.toHaveBeenCalled();
+    });
+
+    it('reports an audio ad as audio, using the client constant when it has one', () => {
+      const withConstants = makeOmidSdk({ CreativeType: { VIDEO: 'video', AUDIO: 'audio' } });
+      install(withConstants.sdk);
+      new OmidSession(makeVideo(), verifications, 'limited', { creativeType: 'audio' });
+      expect(withConstants.adSession.setCreativeType).toHaveBeenCalledWith('audio');
+
+      const bare = makeOmidSdk();
+      install(bare.sdk);
+      new OmidSession(makeVideo(), verifications, 'limited', { creativeType: 'audio' });
+      expect(bare.adSession.setCreativeType).toHaveBeenCalledWith('audio');
+
+      const video = makeOmidSdk();
+      install(video.sdk);
+      new OmidSession(makeVideo(), verifications);
+      expect(video.adSession.setCreativeType).toHaveBeenCalledWith('video');
+    });
+
+    it('hands full access mode to every verification script when chosen', () => {
+      const { sdk } = makeOmidSdk();
+      install(sdk);
+
+      new OmidSession(makeVideo(), verifications, 'full');
+
+      expect(sdk.VerificationScriptResource).toHaveBeenCalledWith(
+        'https://test.com/omid.js',
+        'test.com-omid',
+        'ctx=1',
+        'full'
+      );
+    });
+  });
+
   // ─── isSupported() ────────────────────────────────────────────────────────────
 
   it('does nothing when the client cannot reach the service script', () => {

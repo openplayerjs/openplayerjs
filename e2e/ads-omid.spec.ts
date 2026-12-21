@@ -1,9 +1,12 @@
 // eslint-disable-next-line import/no-extraneous-dependencies
 import { expect, test, type Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
 import { ADS, LONG_AD_CLIP, openHarness, serveAds, vast, waitForAdEvent, waitForContent } from './helpers/ads';
 import { sel } from './helpers/player';
 
 const OMID = '/e2e/fixtures/ads/omid';
+/** The partner version the build reports: the ads package's own. */
+const ADS_VERSION = (JSON.parse(readFileSync('packages/ads/package.json', 'utf8')) as { version: string }).version;
 const VERIFICATION = { vendor: 'e2e-vendor', script: 'https://verify.test/omid.js', params: 'a=1' };
 
 type Call = { method: string; args: unknown[]; adSessionId?: string };
@@ -16,18 +19,26 @@ type Call = { method: string; args: unknown[]; adSessionId?: string };
  * partners and is not available here; see fixtures/ads/omid/README.md.
  */
 
-/** Loads IAB's Session Client and (unless `service` is false) the stand-in service, then creates a player. */
-async function openWithOmid(page: Page, config: Record<string, unknown>, service = true) {
+/**
+ * Loads IAB's Session Client and (unless `service` is false) the stand-in service, then creates a player.
+ * `autoplay` makes the content muted-autoplay, so the first ad starts without a click.
+ */
+async function openWithOmid(page: Page, config: Record<string, unknown>, service = true, autoplay = false) {
   await openHarness(page);
   await page.evaluate(
-    async ([base, cfg, withService]) => {
+    async ([base, cfg, withService, auto]) => {
       const { installSessionClient } = await import(`${base}/install-session-client.js`);
       const { installStandInService } = await import(`${base}/stand-in-service.js`);
       const modules = await installSessionClient();
       if (withService) installStandInService(modules);
+      if (auto) {
+        const media = document.querySelector('video') as HTMLVideoElement;
+        media.muted = true;
+        media.autoplay = true;
+      }
       (window as unknown as { createPlayer(c: unknown): void }).createPlayer(cfg);
     },
-    [OMID, config, service] as const
+    [OMID, config, service, autoplay] as const
   );
   await page.waitForSelector('.op-controls', { timeout: 10_000 });
 }
@@ -61,7 +72,7 @@ test.describe("Ads — OMID with IAB's Session Client", () => {
 
     expect(calls[0]).toMatchObject({
       method: 'setClientInfo',
-      args: [expect.any(String), 'OpenPlayerJS', expect.any(String)],
+      args: [expect.any(String), 'OpenPlayerJS', ADS_VERSION],
     });
     expect(calls.find((c) => c.method === 'injectVerificationScriptResources')?.args).toEqual([
       [
@@ -200,5 +211,82 @@ test.describe("Ads — OMID with IAB's Session Client", () => {
     await expect.poll(states).toEqual(['fullscreen']);
     await page.evaluate(() => document.exitFullscreen());
     await expect.poll(states).toEqual(['fullscreen', 'normal']);
+  });
+  test.describe('what the SDK is told about the ad and its page', () => {
+    const playOnce = async (
+      page: Page,
+      config: Record<string, unknown>,
+      ad = vast({ id: 'ad', verification: VERIFICATION })
+    ) => {
+      await serveAds(page, { pre: ad });
+      await openWithOmid(page, config);
+      await page.click(sel.play);
+      await waitForAdEvent(page, 'ads:break:end');
+      return omidCalls(page);
+    };
+
+    test('the content URL is sent only when configured', async ({ page }) => {
+      const calls = await playOnce(page, { ...preroll, omid: { contentUrl: 'https://publisher.test/watch/42' } });
+
+      expect(calls.filter((c) => c.method === 'setContentUrl').map((c) => c.args)).toEqual([
+        ['https://publisher.test/watch/42'],
+      ]);
+    });
+
+    test('without it, no content URL is sent', async ({ page }) => {
+      const calls = await playOnce(page, preroll);
+
+      expect(methods(calls)).not.toContain('setContentUrl');
+    });
+
+    test('the creative’s Universal Ad ID reaches the session start', async ({ page }) => {
+      const calls = await playOnce(
+        page,
+        preroll,
+        vast({ id: 'ad', verification: VERIFICATION, universalAdId: { registry: 'ad-id.org', value: 'CNPA0484000H' } })
+      );
+
+      expect(calls.find((c) => c.method === 'startSession')?.args[0]).toMatchObject({
+        universalAdId: 'CNPA0484000H; ad-id.org',
+      });
+    });
+
+    test('an ad whose media file is audio is reported as an audio creative', async ({ page }) => {
+      const audio = `<MediaFile delivery="progressive" type="audio/webm"><![CDATA[/e2e/fixtures/ads/ad.webm]]></MediaFile>`;
+      const calls = await playOnce(page, preroll, vast({ id: 'ad', verification: VERIFICATION, mediaFiles: audio }));
+
+      expect(calls.filter((c) => c.method === 'setCreativeType').map((c) => c.args)).toEqual([['audio']]);
+      expect(methods(calls)).toContain('complete');
+    });
+
+    test('a video ad is reported as a video creative', async ({ page }) => {
+      const calls = await playOnce(page, preroll);
+
+      expect(calls.filter((c) => c.method === 'setCreativeType').map((c) => c.args)).toEqual([['video']]);
+    });
+
+    test('full access mode is handed to the verification scripts when chosen', async ({ page }) => {
+      const calls = await playOnce(page, { ...preroll, omid: { accessMode: 'full' } });
+
+      expect(calls.find((c) => c.method === 'injectVerificationScriptResources')?.args[0]).toEqual([
+        expect.objectContaining({ accessMode: 'full', resourceUrl: VERIFICATION.script }),
+      ]);
+    });
+
+    test('an ad the viewer started is not autoplay', async ({ page }) => {
+      const calls = await playOnce(page, preroll);
+
+      expect(calls.find((c) => c.method === 'loaded')?.args).toEqual([expect.objectContaining({ isAutoPlay: false })]);
+    });
+
+    test('an ad that started on its own is autoplay', async ({ page }) => {
+      await serveAds(page, { pre: vast({ id: 'ad', verification: VERIFICATION }) });
+      await openWithOmid(page, preroll, true, true);
+
+      await waitForAdEvent(page, 'ads:break:end');
+      const calls = await omidCalls(page);
+
+      expect(calls.find((c) => c.method === 'loaded')?.args).toEqual([expect.objectContaining({ isAutoPlay: true })]);
+    });
   });
 });

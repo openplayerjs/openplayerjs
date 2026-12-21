@@ -186,4 +186,21 @@ test.describe('Ads — display formats', () => {
     expect((await popup).url()).toBe('https://advertiser.test/overlay');
     await expect.poll(() => server.tracked).toEqual(expect.arrayContaining(['overlay/impression', 'overlay/click']));
   });
+  // Over the ad, the bar counts against its viewability: OMID has no friendly obstructions on the web.
+  // Started from the big play button, so no control keeps focus (a focused control keeps the bar up).
+  test('the control bar hides while a linear ad plays, and returns on pointer move', async ({ page }) => {
+    await serveAds(page, { pre: vast({ id: 'ad', media: LONG_AD_CLIP }) });
+    await openPlayer(page, preroll('pre'));
+    const player = page.locator(sel.wrapper);
+
+    await page.click(sel.centerOverlay);
+    await page.mouse.move(0, 0);
+    await expect(page.locator('video.op-ads__media')).toBeVisible();
+    await expect(player).toHaveClass(/op-controls--hidden/, { timeout: 4_500 });
+    expect(await page.locator('video.op-ads__media').evaluate((v: HTMLVideoElement) => v.paused)).toBe(false);
+
+    const box = await player.boundingBox();
+    await page.mouse.move((box?.x ?? 0) + 40, (box?.y ?? 0) + 40);
+    await expect(player).not.toHaveClass(/op-controls--hidden/);
+  });
 });

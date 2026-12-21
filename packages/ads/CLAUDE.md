@@ -55,6 +55,7 @@ Waterfall mode walks sources on microtask timing, and tests flush a fixed number
 `adSourcesMode = 'waterfall'` — `startBreak()` iterates `break.sources[]`, stops on first success. Intermediate failures use `suppressResumeOnError: true` so content doesn't resume between attempts.
 
 ### VAST `<Error>` codes the player owns
+
 vast-client fires 303 (no ads) and parsing/wrapper errors itself. The player fires 405 when the ad `<video>` errors, and 403 (`collectUnplayableLinearAds`, on a throwaway tracker per ad) when an ad's linear media files are all unplayable. `pickBestMediaFile` drops VPAID, JavaScript and Flash files, which a `<video>` cannot play. Both are locked by `e2e/ads-vast-tracking.spec.ts`.
 
 ### VASTTracker API (vast-client 6.x)
@@ -99,7 +100,7 @@ All ad events (`ads:X`) are emitted on the **shared EventBus** (`ctx.events`) re
 Check behaviour against the IAB sources, not against existing fakes: the SIMID spec (`InteractiveAdvertisingBureau/SIMID`, `index.bs`) and `Open-Measurement-JSClients`. A hand-written fake once mirrored the wrong SDK shape and hid that OMID did nothing.
 
 - The OMID client is `OmidSessionClient.default` (or a version key), never flat. `MediaEvents` carries playback events; `AdEvents` carries `loaded`/`impression`. Events sent before `sessionStart` throw, so `OmidSession` queues them.
-- Access mode is the 4th argument of `VerificationScriptResource` (SDK default: full). Never inject verification scripts into the page.
+- Access mode is the 4th argument of `VerificationScriptResource` (SDK default: full). Never inject verification scripts into the page. The player defaults to `limited`; `full` is passed only when the integrator sets `omid.accessMode: 'full'`. Never make it a default.
 - One `OmidSession` per ad, on the ad video (not content), torn down with that ad's session.
 - `SimidRpcChannel` accepts messages only from the creative iframe's `contentWindow`. Keep it that way: any frame can `postMessage` the page.
 - Creative requests get `resolve`/`reject`. An ad with an initialized creative waits up to `SIMID_UNLOAD_TIMEOUT_MS` for the reply to `adStopped`/`adSkipped` before unloading.
@@ -112,7 +113,11 @@ Check behaviour against the IAB sources, not against existing fakes: the SIMID s
 - vast-client names a non-linear's iframe `iframeResource` (lower-case f); the XML fallback uses `iFrameResource`. Read both.
 - `SIMID:Player:resize` carries `videoDimensions`, `creativeDimensions` and `fullscreen` (spec), plus `width`/`height` for older creatives.
 - OMID: no session when `adSession.isSupported()` is false (the client found no service script).
-- OMID reports `bufferStart`/`bufferFinish`, `playerStateChange`, `adUserInteraction` and `error` from `bindTrackerAndTelemetry`/`trackSimidClick`; no friendly obstructions are registered.
+- OMID reports `bufferStart`/`bufferFinish`, `playerStateChange`, `adUserInteraction` and `error` from `bindTrackerAndTelemetry`/`trackSimidClick`.
+- The web Session Client has no friendly-obstruction API. Keeping the control bar off a playing ad is the player UI's job: `ui.ts` checks the active media (the ad video) when hiding, not the paused content.
+- The partner version comes from `__PACKAGE_VERSION__`, which `packageVersion()` in `rollup.shared.cjs` replaces with `package.json`'s version at build time (Jest sees `dev`). Never hard-code it.
+- `Context` takes `(partner, resources, contentUrl, customReferenceData, universalAdId)`. `contentUrl` is sent only from `omid.contentUrl`. `UniversalAdId` throws on empty fields and is missing from older clients, so `universalAdIdFor()` falls back to null. Creative type is `audio` for an `audio/*` media file.
+- `isAutoPlay` is `!playbackStartedByUser`, set (`??=`) from `core.userInteracted` on the first content `playing` or the first ad start, whichever is first, and cleared on `source:set`, so mid-rolls inherit how the content started.
 
 ## Testing against the real library
 

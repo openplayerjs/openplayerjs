@@ -108,8 +108,20 @@ export type AdsBreakConfig = {
   timeOffset?: string;
 };
 
+/**
+ * `limited` (default) runs verification scripts in a sandboxed iframe. `domain` is no longer supported by the
+ * OM SDK, which treats it as `limited`. `full` runs them in your page with access to all of it: opt in only for
+ * vendors you trust.
+ */
+export type OmidAccessMode = 'limited' | 'domain' | 'full';
+
 export type OmidConfig = {
-  accessMode?: 'domain' | 'limited';
+  accessMode?: OmidAccessMode;
+  /**
+   * URL that best represents the content of the page showing the ad, for verification vendors. Not sent unless
+   * set; leave out anything personal (IAB's guidance).
+   */
+  contentUrl?: string;
 };
 
 // ─── Strategy sub-configs ─────────────────────────────────────────────────────

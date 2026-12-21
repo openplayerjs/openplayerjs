@@ -324,7 +324,7 @@ const core = new Core(video, {
         breakTolerance: 0.5, // seconds of tolerance for midroll cue matching
 
         // ── Measurement ───────────────────────────────────────────────────────
-        omid: { accessMode: 'domain' }, // 'limited' (default) | 'domain'
+        omid: { accessMode: 'limited', contentUrl: 'https://example.com/videos/42' }, // see "OMID — Open Measurement"
         eventSink: (event: AdLifecycleEvent) => {
           fetch('/analytics/ads', { method: 'POST', body: JSON.stringify(event) });
         },
@@ -394,7 +394,7 @@ All fields are optional. When provided under `csai`, these override the flat equ
 | `preferredMediaTypes`     | `string[]`                                                    | `['video/mp4', 'video/webm', ...]` | Ordered list of media MIME types for selecting the best ad media file                                                    |
 | `breakTolerance`          | `number`                                                      | `0.25`                             | Seconds of tolerance when matching a midroll cue point to the current time                                               |
 | `adSourcesMode`           | `'waterfall' \| 'playlist'`                                   | `'waterfall'`                      | How multiple sources in a break are handled. See below                                                                   |
-| `omid`                    | `OmidConfig`                                                  | `{}`                               | OMID access mode (`'limited'` or `'domain'`)                                                                             |
+| `omid`                    | `OmidConfig`                                                  | `{}`                               | OMID `accessMode` (`'limited'`, `'full'` opt-in, `'domain'`) and optional `contentUrl`                                   |
 | `labels`                  | `{ skip?, advertisement?, adEnded?, closeAd? }`               | —                                  | Custom text for the skip button, ad labels and the non-linear close button                                               |
 | `requestInterceptor`      | `(req: AdTagRequest) => AdTagRequest \| null \| Promise<...>` | —                                  | Called before every ad tag fetch; return `null` to suppress the request                                                  |
 | `targeting`               | `Record<string, string>`                                      | —                                  | Fills `{KEY}` macros in tag URLs; unmatched entries become query parameters                                              |
@@ -725,24 +725,48 @@ Each ad with `<AdVerifications>` gets its own session, registered on the ad vide
 
 When the Session Client is on the page but cannot reach the service script, no session is started.
 
-Not passed to the SDK: a content URL, the ad's `UniversalAdId`, or custom reference data. The partner is reported as
-`OpenPlayerJS`, version `3.0.0`, not an IAB-registered partner name. Friendly obstructions (player controls drawn over
-the ad) are not registered, so measurement vendors may count the player UI as an obstruction.
+What the SDK is told about each ad:
 
-### Access mode
+| Field                    | Value                                                                                                                                           |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Partner                  | `OpenPlayerJS` and the version of `@openplayerjs/ads` in use. Not an IAB-registered partner name.                                               |
+| Creative type            | `audio` when the ad's media file is audio (`audio/*`), otherwise `video`.                                                                       |
+| Impression type          | `beginToRender`.                                                                                                                                |
+| Universal Ad ID          | The creative's first `<UniversalAdId>`, when it has a value and a registry.                                                                     |
+| Content URL              | `omid.contentUrl`, only when you set it.                                                                                                        |
+| `isAutoPlay` (`loaded`)  | `true` when playback started without the viewer (autoplay). Mid-rolls and post-rolls inherit how the content started; a new source starts over. |
+| `isSkippable`/`position` | From the VAST `skipoffset` and the break (`preroll`, `midroll`, `postroll`, `standalone` for `playAds()`).                                      |
+
+Custom reference data is not sent.
+
+**Player controls over the ad.** The web OM SDK has no way to declare friendly obstructions (only the native SDKs do), so
+anything drawn over the ad video counts against its viewability. The control bar auto-hides about 3 seconds after the ad
+starts playing and comes back when the viewer moves the pointer or uses the keyboard, the same as for the content. It
+stays up while a control has focus (for example after clicking the bar's play button) and while the ad is paused. The
+skip button and the ad's own labels stay on screen. Set `alwaysVisible` on the player UI only if you accept that cost.
+
+### Options
 
 ```ts
 new AdsPlugin({
   csai: {
-    omid: { accessMode: 'domain' }, // 'limited' (default) | 'domain'
+    omid: {
+      accessMode: 'limited', // 'limited' (default) | 'full' | 'domain' (treated as 'limited')
+      contentUrl: 'https://example.com/videos/42', // optional
+    },
   },
   sources: [{ type: 'VAST', src: '...' }],
 });
 ```
 
-The mode applies to every verification script. Current OM SDK versions no longer support `domain` and treat it as `limited`
-(IAB's access-mode guide still describes it; the Session Client source marks it removed). `full` access, which gives
-verification scripts the whole page, is not offered.
+- `contentUrl`: the URL that best represents the content shown with the ad. Not sent unless set. Leave out anything that
+  identifies the viewer (query strings with user or session IDs, for example).
+- `accessMode` applies to every verification script.
+  - `limited` (default) runs them in a sandboxed cross-origin iframe.
+  - `domain` is no longer supported by current OM SDK versions, which treat it as `limited`.
+  - `full` is opt-in. **Security:** `full` runs every verification script in your page's own context. It can read and
+    change the whole page: cookies the page can reach, form fields, the DOM, other scripts' data. Only use it when you
+    trust every verification vendor in your ad tags, because the scripts come from the ad response, not from you.
 
 ---
 
