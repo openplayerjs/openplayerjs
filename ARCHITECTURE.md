@@ -135,7 +135,9 @@ build:bundles    rollup per-package → dist/index.js (ESM) + dist/openplayer*.j
 build:css        postcss src/style.css → dist/openplayer.css
 ```
 
-Turbo caches bundle and CSS outputs. `workspaceAlias()` in `rollup.config.mjs` resolves `@openplayerjs/*` to local source during bundling. `@openplayerjs/core` is external to all consumer package bundles.
+Turbo caches bundle and CSS outputs. Each package's `rollup.config.cjs` builds from the helpers in `rollup.shared.cjs`. `@openplayerjs/core` is external to all consumer package bundles.
+
+ESM builds (`dist/index.js`) are for npm consumers and keep third-party dependencies external too (`hls.js` in hls, `@dailymotion/*` in ads), so consumers dedupe and can patch them. UMD builds (`dist/openplayer*.js`) are for CDN use and inline third-party code; the `thirdPartyLicenses()` Rollup plugin then writes `<bundle>.LICENSE.txt` and a preserved `/*!` pointer comment. The example pages' import maps point those dependencies at their browser ESM files in `node_modules`.
 
 UMD bundles register themselves on `window.OpenPlayerPlugins`. `Player.init()` reads that registry before constructing `Core` so plugins are present before `maybeAutoLoad()` fires.
 

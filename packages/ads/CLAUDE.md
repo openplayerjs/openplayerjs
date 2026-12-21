@@ -14,6 +14,9 @@ Ad delivery plugin supporting CSAI (client-side), SSAI (server-side), and Hybrid
 - `src/vast-parser.ts` — VAST XML parsing utilities (pure functions)
 - `src/events.ts` — declaration-merging augmentation that adds all `ads:*` event payloads to core's `PlayerEventPayloadMap`. Side-effect-imported from `index.ts`. Keep in sync with the `AdsEvent` union in `types.ts`.
 
+## Build output
+`@dailymotion/vast-client` and `@dailymotion/vmap` are runtime `dependencies` (exact pins) and stay **external** in the ESM build (`dist/index.js`) so consumers dedupe and can patch them. The UMD build inlines them (plus `@xmldom/xmldom`, reached via vast-client) and ships `openplayer-ads.js.LICENSE.txt`. Example pages' import maps point at the packages' browser ESM files (`dist/vast-client.min.js`, `dist/vmap-js.js`), which import nothing further.
+
 ## Critical rules
 
 ### resumeContent default

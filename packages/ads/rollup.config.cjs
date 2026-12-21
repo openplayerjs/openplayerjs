@@ -6,7 +6,9 @@ module.exports = [
   // ESM library build
   {
     input: 'src/index.ts',
-    external: CORE_EXTERNAL,
+    // Runtime dependencies stay imports so consumers dedupe them and can patch them with
+    // overrides, without a new release. The UMD build below still bundles them.
+    external: [...CORE_EXTERNAL, '@dailymotion/vast-client', '@dailymotion/vmap'],
     treeshake,
     plugins: sharedPlugins(),
     output: {

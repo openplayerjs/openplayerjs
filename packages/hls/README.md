@@ -218,6 +218,15 @@ You can then use `extendControls` + `addControl` from `@openplayerjs/player` to 
 
 ---
 
+## Bundle contents & licenses
+
+- **ESM** (`dist/index.js`, what bundlers use): hls.js is **not** included. Your installed copy is imported, so your app
+  ships one hls.js and you can update or patch it on your own.
+- **UMD** (`dist/openplayer-hls.js`, CDN): includes hls.js for drop-in use. Its Apache-2.0 notice is in
+  `dist/openplayer-hls.js.LICENSE.txt`.
+
+---
+
 ## Code samples
 
 A wide collection of ready-to-run examples — including adaptive bitrate streaming, live streams, and custom hls.js configuration — is available as a living cookbook in the CodePen collection below.
