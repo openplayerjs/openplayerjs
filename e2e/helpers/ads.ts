@@ -35,6 +35,8 @@ export type LinearAd = {
   /** Extra creatives, e.g. companions. */
   creatives?: string;
   sequence?: number;
+  /** An OMID verification script for the ad. */
+  verification?: { vendor: string; script: string; params?: string };
 };
 
 const track = (path: string) => `<![CDATA[${TRACK}/${path}]]>`;
@@ -58,6 +60,14 @@ function linearAd(ad: LinearAd): string {
         ${ad.captions ? `<ClosedCaptionFiles><ClosedCaptionFile type="text/vtt" language="en"><![CDATA[${ad.captions}]]></ClosedCaptionFile></ClosedCaptionFiles>` : ''}
       </MediaFiles>
     </Linear></Creative>${ad.creatives ?? ''}</Creatives>
+    ${
+      ad.verification
+        ? `<AdVerifications><Verification vendor="${ad.verification.vendor}">
+      <JavaScriptResource apiFramework="omid" browserOptional="true"><![CDATA[${ad.verification.script}]]></JavaScriptResource>
+      <VerificationParameters><![CDATA[${ad.verification.params ?? ''}]]></VerificationParameters>
+    </Verification></AdVerifications>`
+        : ''
+    }
   </InLine></Ad>`;
 }
 

@@ -104,6 +104,7 @@ Check behaviour against the IAB sources, not against existing fakes: the SIMID s
 - A `pause` with `video.ended` true is the end of the ad, not a pause.
 - A `pause` before the ad's first frame is not reported: the next `playing` is the ad start, so no `resume` would follow.
 - A creative `fatalError` also ends the ad's media. `requestNavigation` is rejected (the creative opens its own page, `navigationSupport: 'adHandles'`).
+- `e2e/ads-omid.spec.ts` runs IAB's real Session Client (vendored, unmodified, in `e2e/fixtures/ads/omid`) against a stand-in service, so a call the real client rejects fails the test. The real service script is not available; the stand-in cannot prove verification scripts receive the events.
 - OMID reports `bufferStart`/`bufferFinish`, `playerStateChange`, `adUserInteraction` and `error` from `bindTrackerAndTelemetry`/`trackSimidClick`; no friendly obstructions are registered.
 
 ## Testing against the real library
