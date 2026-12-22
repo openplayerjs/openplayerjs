@@ -88,8 +88,8 @@
     "typescript-eslint": "8.74.0"
   },
   "engines": {
-    "pnpm": "12.4.1",
+    "pnpm": "12.10.0",
     "node": "v26.15.1"
   },
-  "packageManager": "pnpm@12.4.1"
+  "packageManager": "pnpm@12.10.0"
 }
