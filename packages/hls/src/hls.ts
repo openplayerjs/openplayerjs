@@ -127,6 +127,10 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
   private decodeErrorAt: number | null = null;
   /** Loading goes on while paused, until the seek under way has its frame. */
   private loadingSeek = false;
+  /** Last position of the `<video>` while it had data, to go back to after media error recovery. */
+  private position = 0;
+  /** An interstitial had the `<video>` since the content was last attached, so `position` may be the ad's. */
+  private interstitialPlayed = false;
   /** The page's `autoplay` was turned off until detach. */
   private autoplayHeld = false;
   /** Bumped on detach so a deferred report from a previous source is dropped. */
@@ -357,6 +361,7 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
     this.onAdapterEvent(Events.INTERSTITIAL_ASSET_STARTED, (_: unknown, data: InterstitialAssetStartedData) => {
       flushFailures();
       this.playingInterstitial = data.event;
+      this.interstitialPlayed = true;
       // hls.js took the pause at the end of the content for the viewer's, and would leave the post-roll paused.
       if (this.endHeld) queueMicrotask(() => void media.play()?.catch(() => undefined));
       send({
@@ -521,15 +526,17 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
       ...this.hlsConfig,
       autoStartLoad,
     });
-    this.adapter.loadSource(ctx.activeSource?.src || '');
-    this.adapter.attachMedia(ctx.media);
 
+    // Before loading starts, which fires MANIFEST_LOADING and MEDIA_ATTACHING at once.
     for (const e of Object.values(this.HlsClass.Events) as string[]) {
       this.onAdapterEvent(e, (...args: unknown[]) => {
         const data = args.length > 1 ? args[1] : args[0];
         ctx.events.emit(e, data);
       });
     }
+
+    this.adapter.loadSource(ctx.activeSource?.src || '');
+    this.adapter.attachMedia(ctx.media);
 
     const onPlay = () => {
       this.wantsPlay = true;
@@ -553,6 +560,12 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
     this.addMediaListener(ctx.media, 'play', onPlay);
     this.addMediaListener(ctx.media, 'pause', onPause);
     if (!autoStartLoad) this.loadWhileSeekingPaused(ctx.media);
+    const trackPosition = () => {
+      // An emptied `<video>` reports 0.
+      if (ctx.media.readyState > 0) this.position = ctx.media.currentTime;
+    };
+    this.addMediaListener(ctx.media, 'timeupdate', trackPosition);
+    this.addMediaListener(ctx.media, 'seeking', trackPosition);
     this.addMediaListener(ctx.media, 'playing', () => this.watchFrozenClock(ctx.media));
 
     this.commands.push(
@@ -570,7 +583,7 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
     this.onAdapterEvent(this.HlsClass.Events.MEDIA_ATTACHED, () => {
       this.addAirPlaySource(ctx.media, ctx.activeSource?.src);
       if (attached) {
-        this.restorePlayback(ctx);
+        this.restorePlayback(ctx, autoStartLoad);
         return;
       }
       attached = true;
@@ -658,14 +671,19 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
    * Re-attaching (media error recovery, also when hls.js does it by itself) leaves the `<video>` paused, and ready
    * to autoplay again. Go on as before instead. hls.js handles playback itself while an interstitial plays.
    */
-  private restorePlayback(ctx: MediaEngineContext): void {
+  private restorePlayback(ctx: MediaEngineContext, autoStartLoad: boolean): void {
     const { media } = ctx;
     if (this.playingInterstitial) return;
+    const afterInterstitial = this.interstitialPlayed;
+    this.interstitialPlayed = false;
     if (!this.wantsPlay) {
       if (media.autoplay) {
         media.autoplay = false;
         this.autoplayHeld = true;
       }
+      // With loading stopped by a pause, hls.js would leave the `<video>` empty, at 0, until the next play.
+      const stopped = !autoStartLoad && !this.startedLoad && media.readyState === 0;
+      if (stopped && !afterInterstitial && this.position > 0) this.loadForSeek(this.position);
       return;
     }
     if (media.paused && this.canHandlePlayback(ctx)) Promise.resolve(ctx.surface.play()).catch(() => undefined);
@@ -678,6 +696,13 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
     return true;
   }
 
+  /** Loads while paused, until `seeked`. */
+  private loadForSeek(time: number): void {
+    this.loadingSeek = true;
+    this.startedLoad = true;
+    this.adapter?.startLoad(time);
+  }
+
   /**
    * With loading stopped by a pause, a seek out of the buffer would never finish. Load until its frame is there,
    * also when the pause comes after the seek (see `onPause`).
@@ -685,10 +710,7 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
   private loadWhileSeekingPaused(media: HTMLMediaElement): void {
     this.addMediaListener(media, 'seeking', () => {
       if (!media.paused || this.startedLoad || this.playingInterstitial || !this.adapter) return;
-      if (!this.outOfBuffer(media)) return;
-      this.loadingSeek = true;
-      this.startedLoad = true;
-      this.adapter.startLoad(media.currentTime);
+      if (this.outOfBuffer(media)) this.loadForSeek(media.currentTime);
     });
     this.addMediaListener(media, 'seeked', () => {
       if (!this.loadingSeek) return;
@@ -793,6 +815,8 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
     this.wantsPlay = false;
     this.decodeErrorAt = null;
     this.loadingSeek = false;
+    this.position = 0;
+    this.interstitialPlayed = false;
     if (ctx && this.autoplayHeld) ctx.media.autoplay = true;
     this.autoplayHeld = false;
     this.airPlaySource?.remove();

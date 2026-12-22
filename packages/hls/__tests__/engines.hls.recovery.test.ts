@@ -11,6 +11,8 @@ jest.mock('hls.js', () => {
       return true;
     }
     static Events = {
+      MANIFEST_LOADING: 'MANIFEST_LOADING',
+      MEDIA_ATTACHING: 'MEDIA_ATTACHING',
       MANIFEST_PARSED: 'MANIFEST_PARSED',
       MEDIA_ATTACHED: 'MEDIA_ATTACHED',
       LEVEL_UPDATED: 'LEVEL_UPDATED',
@@ -21,8 +23,9 @@ jest.mock('hls.js', () => {
     static ErrorTypes = { MEDIA_ERROR: 'MEDIA_ERROR', NETWORK_ERROR: 'NETWORK_ERROR' };
     static instances: MockHls[] = [];
     private handlers = new Map<string, Set<(...args: unknown[]) => void>>();
-    loadSource = jest.fn();
-    attachMedia = jest.fn();
+    // Like hls.js, which fires these before the call returns.
+    loadSource = jest.fn((url: string) => this.emit('MANIFEST_LOADING', { url }));
+    attachMedia = jest.fn((media: unknown) => this.emit('MEDIA_ATTACHING', { media }));
     detachMedia = jest.fn();
     startLoad = jest.fn();
     stopLoad = jest.fn();
@@ -66,7 +69,13 @@ function setup(opts: { config?: Config; autoplay?: boolean; preload?: 'none' | '
   const play = opts.play ?? jest.fn(() => Promise.resolve());
   media.play = play;
   media.pause = jest.fn();
-  const props: Record<string, unknown> = { paused: true, currentTime: 0, error: null, buffered: { length: 0 } };
+  const props: Record<string, unknown> = {
+    paused: true,
+    currentTime: 0,
+    error: null,
+    buffered: { length: 0 },
+    readyState: 0,
+  };
   for (const key of Object.keys(props)) {
     Object.defineProperty(media, key, { get: () => props[key], set: (v) => (props[key] = v), configurable: true });
   }
@@ -226,7 +235,50 @@ describe('HlsMediaEngine: decode errors of the <video>', () => {
   });
 });
 
+describe('HlsMediaEngine: event forwarding', () => {
+  test('includes the events hls.js fires as loading starts, once each', () => {
+    const { engine, ctx, events, media } = setup();
+    engine.detach(ctx);
+    const seen: unknown[] = [];
+    for (const e of ['MANIFEST_LOADING', 'MEDIA_ATTACHING']) events.on(e, (d) => seen.push([e, d]));
+    engine.attach(ctx);
+    expect(seen).toEqual([
+      ['MANIFEST_LOADING', { url: 'https://example.com/a.m3u8' }],
+      ['MEDIA_ATTACHING', { media }],
+    ]);
+  });
+});
+
 describe('HlsMediaEngine: loading', () => {
+  describe('preload="none", recovering while paused', () => {
+    const recover = (preload: 'none' | 'auto', at: number) => {
+      const t = setup({ preload });
+      t.hls.emit('MEDIA_ATTACHED');
+      t.dom('play', { paused: false, readyState: 4 });
+      t.dom('timeupdate', { currentTime: at });
+      t.dom('pause', { paused: true });
+      t.hls.startLoad.mockClear();
+      t.hls.stopLoad.mockClear();
+      // Re-attaching empties the element.
+      t.dom('timeupdate', { currentTime: 0, readyState: 0 });
+      t.hls.emit('MEDIA_ATTACHED');
+      return t;
+    };
+
+    test('goes back to the position, then stops loading again', () => {
+      const t = recover('none', 12);
+      expect(t.hls.startLoad.mock.calls).toEqual([[12]]);
+      expect(t.play).not.toHaveBeenCalled();
+      t.dom('seeked', { currentTime: 12, readyState: 4 });
+      expect(t.hls.stopLoad).toHaveBeenCalledTimes(1);
+    });
+
+    test('loads nothing at the start, or when hls.js loads by itself', () => {
+      expect(recover('none', 0).hls.startLoad).not.toHaveBeenCalled();
+      expect(recover('auto', 12).hls.startLoad).not.toHaveBeenCalled();
+    });
+  });
+
   test('autoStartLoad: false waits for play, then loads', () => {
     const t = setup({ config: { autoStartLoad: false } });
     expect(t.hls.config.autoStartLoad).toBe(false);
