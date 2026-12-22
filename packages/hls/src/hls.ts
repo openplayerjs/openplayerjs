@@ -15,6 +15,16 @@ import type {
 import Hls from 'hls.js';
 
 const ERROR_RECOVERY_THROTTLE_MS = 3000;
+/** A decode error this close to the last one is the same spot of the stream: recovering did not get past it. */
+const SAME_SPOT_S = 1;
+/** `EXT-X-DATERANGE` and `EXT-X-CUE-OUT` cues starting this close together mark the same splice. */
+const SAME_SPLICE_S = 1;
+const HLS_MIME_TYPES = new Set([
+  'application/vnd.apple.mpegurl',
+  'application/x-mpegurl',
+  'audio/mpegurl',
+  'audio/x-mpegurl',
+]);
 /** How often a `<video>` that says it is playing is checked for a frozen clock, and how many times. */
 const FROZEN_CLOCK_CHECK_MS = 500;
 const FROZEN_CLOCK_CHECKS = 4;
@@ -109,6 +119,14 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
   private HlsClass: typeof Hls;
   private hlsConfig: Partial<HlsConfig>;
   private seenCueIds = new Set<string>();
+  /** Where the cues sent so far start, per tag, to tell when both tags mark one splice. */
+  private cueStarts: Record<'dateRange' | 'cueOut', number[]> = { dateRange: [], cueOut: [] };
+  /** The content was playing when last heard of. Loading a new resource pauses a `<video>` without a `pause` event. */
+  private wantsPlay = false;
+  /** Position of the last decode error that was recovered from. */
+  private decodeErrorAt: number | null = null;
+  /** The page's `autoplay` was turned off until detach. */
+  private autoplayHeld = false;
   /** Bumped on detach so a deferred report from a previous source is dropped. */
   private session = 0;
   private airPlaySource: HTMLSourceElement | null = null;
@@ -139,35 +157,50 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
     const onCue = this.onCue;
     if (!onCue) return;
     const finite = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) ? n : undefined);
+    const near = (time: number | undefined) => (other: number | undefined) =>
+      time !== undefined && other !== undefined && Math.abs(time - other) < SAME_SPLICE_S;
+
+    // EXT-X-CUE-OUT[:[DURATION=]<seconds>] is not a date range; hls.js keeps it in the segment's tagList.
+    const cueOuts = (details.fragments ?? []).flatMap((frag) => {
+      const tags = frag.tagList ?? [];
+      const out = tags.find(([tag]) => tag === 'EXT-X-CUE-OUT');
+      if (!out) return [];
+      const value = out[1] ?? '';
+      const duration = Number((/(?:^|,)\s*DURATION="?([\d.]+)/i.exec(value) ?? /^\s*([\d.]+)/.exec(value))?.[1]);
+      return [
+        {
+          id: `cue-out-${frag.sn}`,
+          scte35Out: tags.find(([tag]) => tag === 'EXT-OATCLS-SCTE35')?.[1] ?? '',
+          plannedDuration: duration > 0 ? duration : undefined,
+          startDate: frag.programDateTime ? new Date(frag.programDateTime) : undefined,
+          startTime: finite(frag.start),
+        },
+      ];
+    });
+
     for (const [id, range] of Object.entries(details.dateRanges ?? {})) {
       if (!range || this.seenCueIds.has(id)) continue;
       const scte35Out = range.attr?.['SCTE35-OUT'];
       if (!scte35Out) continue;
       this.seenCueIds.add(id);
+      const startTime = finite(range.startTime);
+      if (this.cueStarts.cueOut.some(near(startTime))) continue;
+      if (startTime !== undefined) this.cueStarts.dateRange.push(startTime);
+      const sameSplice = cueOuts.find((cue) => near(startTime)(cue.startTime));
       onCue({
         id,
         scte35Out,
-        plannedDuration: finite(range.plannedDuration),
+        plannedDuration: finite(range.plannedDuration) ?? sameSplice?.plannedDuration,
         startDate: range.startDate instanceof Date ? range.startDate : undefined,
-        startTime: finite(range.startTime),
+        startTime,
       });
     }
-    // EXT-X-CUE-OUT[:[DURATION=]<seconds>] is not a date range; hls.js keeps it in the segment's tagList.
-    for (const frag of details.fragments ?? []) {
-      const tags = frag.tagList ?? [];
-      const out = tags.find(([tag]) => tag === 'EXT-X-CUE-OUT');
-      if (!out) continue;
-      const id = `cue-out-${frag.sn}`;
-      if (this.seenCueIds.has(id)) continue;
-      this.seenCueIds.add(id);
-      const duration = Number(/(?:DURATION=)?([\d.]+)/i.exec(out[1] ?? '')?.[1]);
-      onCue({
-        id,
-        scte35Out: tags.find(([tag]) => tag === 'EXT-OATCLS-SCTE35')?.[1] ?? '',
-        plannedDuration: duration > 0 ? duration : undefined,
-        startDate: frag.programDateTime ? new Date(frag.programDateTime) : undefined,
-        startTime: finite(frag.start),
-      });
+    for (const cue of cueOuts) {
+      if (this.seenCueIds.has(cue.id)) continue;
+      this.seenCueIds.add(cue.id);
+      if (this.cueStarts.dateRange.some(near(cue.startTime))) continue;
+      if (cue.startTime !== undefined) this.cueStarts.cueOut.push(cue.startTime);
+      onCue(cue);
     }
   }
 
@@ -211,6 +244,7 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
         event as Parameters<MediaSurface['on']>[0],
         () => {
           const adOwnsVideo = this.playingInterstitial?.appendInPlace === false;
+          if (event === 'error' && !adOwnsVideo && this.recoverDecodeError(media)) return;
           if (adOwnsVideo && (AD_CLOCK_EVENTS.has(event) || (event === 'pause' && media.ended))) return;
           handler();
         },
@@ -447,9 +481,9 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
 
   canPlay(source: MediaSource) {
     if (!this.HlsClass.isSupported()) return false;
-    // MIME types are case-insensitive.
-    const type = source.type?.toLowerCase();
-    if (type === 'application/x-mpegurl' || type === 'application/vnd.apple.mpegurl') return true;
+    // MIME types are case-insensitive and may carry parameters (`; codecs="…"`).
+    const type = source.type?.split(';')[0].trim().toLowerCase();
+    if (type && HLS_MIME_TYPES.has(type)) return true;
     try {
       const u = new URL(source.src, window.location.href);
       return u.pathname.endsWith('.m3u8');
@@ -462,12 +496,11 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
     this.bindMediaEvents(ctx.media, ctx.events);
     this.bindCommands(ctx);
 
-    const autoStartLoad = ctx.media.autoplay || ctx.media.preload !== 'none';
+    const autoStartLoad = this.hlsConfig.autoStartLoad ?? (ctx.media.autoplay || ctx.media.preload !== 'none');
     // Read before hls.js touches it: it disables remote playback under ManagedMediaSource.
     this.remotePlaybackDisabled = ctx.media.disableRemotePlayback;
 
     this.adapter = new this.HlsClass({
-      autoStartLoad,
       lowLatencyMode: true,
       backBufferLength: 90,
       renderTextTracksNatively: true,
@@ -484,6 +517,7 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
       // is not at a segment boundary.
       interstitialAppendInPlace: false,
       ...this.hlsConfig,
+      autoStartLoad,
     });
     this.adapter.loadSource(ctx.activeSource?.src || '');
     this.adapter.attachMedia(ctx.media);
@@ -496,11 +530,13 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
     }
 
     const onPlay = () => {
+      this.wantsPlay = true;
       if (!this.ensurePlaybackOwnership(ctx)) return;
       this.maybeStartLoad(autoStartLoad);
     };
 
     const onPause = () => {
+      this.wantsPlay = false;
       // hls.js runs loading itself around an interstitial, whose assets pause the video as they end.
       if (!autoStartLoad && this.adapter && !this.playingInterstitial) {
         this.adapter.stopLoad();
@@ -510,21 +546,29 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
 
     this.addMediaListener(ctx.media, 'play', onPlay);
     this.addMediaListener(ctx.media, 'pause', onPause);
+    if (!autoStartLoad) this.loadWhileSeekingPaused(ctx.media);
     this.addMediaListener(ctx.media, 'playing', () => this.watchFrozenClock(ctx.media));
 
     this.commands.push(
       ctx.events.on('cmd:startLoad', () => {
         this.maybeStartLoad(autoStartLoad);
+      }),
+      // While a source reloads the `<video>` is paused already, so this fires no `pause`.
+      ctx.events.on('cmd:pause', () => {
+        this.wantsPlay = false;
       })
     );
 
     this.onAdapterEvent(this.HlsClass.Events.MANIFEST_PARSED, () => ctx.events.emit('loadedmetadata'));
+    let attached = false;
     this.onAdapterEvent(this.HlsClass.Events.MEDIA_ATTACHED, () => {
       this.addAirPlaySource(ctx.media, ctx.activeSource?.src);
-      if (ctx.media.autoplay && this.canHandlePlayback(ctx)) {
-        ctx.surface.muted = true;
-        void ctx.surface.play();
+      if (attached) {
+        this.restorePlayback(ctx);
+        return;
       }
+      attached = true;
+      if (ctx.media.autoplay && this.canHandlePlayback(ctx)) this.autoplay(ctx);
     });
     // LEVEL_LOADED fires once per level load — keep `core.isLive` in sync.
     // Duration itself reaches the player via the native `durationchange` event
@@ -545,23 +589,9 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
     this.onAdapterEvent(this.HlsClass.Events.ERROR, (_: unknown, data: ErrorData) => {
       if (data.fatal) {
         switch (data.type) {
-          case this.HlsClass.ErrorTypes.MEDIA_ERROR: {
-            const now = Date.now();
-            if (!this.attemptedErrorRecovery || now - this.attemptedErrorRecovery > ERROR_RECOVERY_THROTTLE_MS) {
-              this.attemptedErrorRecovery = now;
-              this.adapter?.recoverMediaError();
-            } else if (
-              !this.recoverSwapAudioCodecTimestamp ||
-              now - this.recoverSwapAudioCodecTimestamp > ERROR_RECOVERY_THROTTLE_MS
-            ) {
-              this.recoverSwapAudioCodecTimestamp = now;
-              this.adapter?.swapAudioCodec();
-              this.adapter?.recoverMediaError();
-            } else {
-              this.reportFailure(ctx);
-            }
+          case this.HlsClass.ErrorTypes.MEDIA_ERROR:
+            if (!this.recoverMedia()) this.reportFailure(ctx);
             break;
-          }
           case this.HlsClass.ErrorTypes.NETWORK_ERROR:
             // hls.js has exhausted its retries (manifestLoadPolicy, playlistLoadPolicy,
             // fragLoadPolicy). Restarting here could loop; report it and leave the adapter
@@ -575,6 +605,85 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
             break;
         }
       }
+    });
+  }
+
+  /** Tries the next media error recovery step. False once both were used up. */
+  private recoverMedia(sameSpot = false): boolean {
+    const now = Date.now();
+    const due = (last: number | null) => !last || (!sameSpot && now - last > ERROR_RECOVERY_THROTTLE_MS);
+    if (due(this.attemptedErrorRecovery)) {
+      this.attemptedErrorRecovery = now;
+    } else if (due(this.recoverSwapAudioCodecTimestamp)) {
+      this.recoverSwapAudioCodecTimestamp = now;
+      this.adapter?.swapAudioCodec();
+    } else {
+      return false;
+    }
+    this.adapter?.recoverMediaError();
+    return true;
+  }
+
+  /**
+   * hls.js only logs a decode error of the `<video>`. The same spot may take longer than the throttle to load
+   * and fail again, so it counts as a repeat however long that took.
+   */
+  private recoverDecodeError(media: HTMLMediaElement): boolean {
+    // 3 = MediaError.MEDIA_ERR_DECODE
+    if (!this.adapter || media.error?.code !== 3) return false;
+    const last = this.decodeErrorAt;
+    this.decodeErrorAt = media.currentTime;
+    return this.recoverMedia(last !== null && Math.abs(media.currentTime - last) < SAME_SPOT_S);
+  }
+
+  /** Autoplays with sound where the browser allows it, muted otherwise. */
+  private autoplay(ctx: MediaEngineContext): void {
+    const session = this.session;
+    const play = () => Promise.resolve(ctx.surface.play());
+    play().catch((e: unknown) => {
+      if ((e as Error | undefined)?.name !== 'NotAllowedError') return;
+      if (session !== this.session || !this.canHandlePlayback(ctx)) return;
+      ctx.surface.muted = true;
+      play().catch(() => undefined);
+    });
+  }
+
+  /**
+   * Re-attaching (media error recovery, also when hls.js does it by itself) leaves the `<video>` paused, and ready
+   * to autoplay again. Go on as before instead. hls.js handles playback itself while an interstitial plays.
+   */
+  private restorePlayback(ctx: MediaEngineContext): void {
+    const { media } = ctx;
+    if (this.playingInterstitial) return;
+    if (!this.wantsPlay) {
+      if (media.autoplay) {
+        media.autoplay = false;
+        this.autoplayHeld = true;
+      }
+      return;
+    }
+    if (media.paused && this.canHandlePlayback(ctx)) Promise.resolve(ctx.surface.play()).catch(() => undefined);
+  }
+
+  /** With loading stopped by a pause, a seek out of the buffer would never finish. Load until its frame is there. */
+  private loadWhileSeekingPaused(media: HTMLMediaElement): void {
+    let loading = false;
+    this.addMediaListener(media, 'seeking', () => {
+      if (!media.paused || this.startedLoad || this.playingInterstitial || !this.adapter) return;
+      const { buffered, currentTime } = media;
+      for (let i = 0; i < buffered.length; i++) {
+        if (currentTime >= buffered.start(i) && currentTime < buffered.end(i)) return;
+      }
+      loading = true;
+      this.startedLoad = true;
+      this.adapter.startLoad(currentTime);
+    });
+    this.addMediaListener(media, 'seeked', () => {
+      if (!loading) return;
+      loading = false;
+      if (!media.paused || this.playingInterstitial) return;
+      this.adapter?.stopLoad();
+      this.startedLoad = false;
     });
   }
 
@@ -636,8 +745,10 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
    */
   attachMedia(video: HTMLVideoElement, src: string): () => void {
     const hls = new this.HlsClass({
-      autoStartLoad: true,
       ...this.hlsConfig,
+      // These are about the content.
+      autoStartLoad: true,
+      startPosition: -1,
       // An ad creative must not open ad breaks of its own.
       enableInterstitialPlayback: false,
     });
@@ -666,6 +777,11 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
     this.endHeld = false;
     this.core = null;
     this.seenCueIds.clear();
+    this.cueStarts = { dateRange: [], cueOut: [] };
+    this.wantsPlay = false;
+    this.decodeErrorAt = null;
+    if (ctx && this.autoplayHeld) ctx.media.autoplay = true;
+    this.autoplayHeld = false;
     this.airPlaySource?.remove();
     this.airPlaySource = null;
     // hls.js leaves this set, which the next attach would mistake for the page's choice.
