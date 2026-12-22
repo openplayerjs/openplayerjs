@@ -13,6 +13,8 @@ export type OverlayState = {
   bufferedPct?: number;
   fullscreenEl?: HTMLElement;
   fullscreenVideoEl?: HTMLElement;
+  /** Whether the overlay is running, when its media can't tell: an ad kept up after its media ended. */
+  playing?: boolean;
 };
 
 export type OverlayEvent = 'overlay:changed';

@@ -792,10 +792,11 @@ the ad on screen after its media ends.
   ends as usual: the creative is sent `adStopped`, and the break moves on.
 - `duration: -2` means the length is unknown. The countdown is replaced by the time elapsed, and the ad stays up after
   its media ends until the creative sends `requestStop`.
-- While the ad is held after its media, the media is not replayed. Pausing (`core.pause()` or the creative's
-  `requestPause`) stops the countdown and the `simidMaxExtension` limit until `core.play()` or `requestPlay`;
-  `ads:pause` and `ads:resume` report it. A `requestPlay` for a held ad that is not paused is rejected. The built-in
-  play button already shows "play" once the media ends, so it can resume a held ad but not pause one.
+- While the ad is held after its media, the media is not replayed. The play button, `core.pause()` and the
+  creative's `requestPause` stop the countdown until `core.play()` or `requestPlay`; `ads:pause` and `ads:resume`
+  report it. A `requestPlay` for a held ad that is not paused is rejected.
+- A pause from the viewer or the page also stops the `simidMaxExtension` limit. A pause from the creative does not,
+  so a creative cannot keep the ad up past the limit by pausing itself.
 - The skip countdown carries on while the ad is held, so a `skipoffset` past the media's end still unlocks.
 - `ads:timeupdate` follows the new duration, and keeps firing while the ad is held. With `-2` it has no
   `remainingTime`, and `duration` is the time the ad has run (at least the media's duration).

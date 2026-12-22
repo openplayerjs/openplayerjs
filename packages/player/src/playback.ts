@@ -14,11 +14,16 @@ export function getActiveMedia(core: Core): MediaSurface {
   }
 }
 
-export async function togglePlayback(core: Core): Promise<void> {
+/** Whether what is on screen is playing: the overlay's word when it gives one, else its media. */
+export function isActivePlaying(core: Core): boolean {
+  const playing = getOverlayManager(core).active?.playing;
+  if (playing !== undefined) return playing;
   const media = getActiveMedia(core);
-  const isPlaying = !media.paused && !media.ended;
+  return !media.paused && !media.ended;
+}
 
-  if (isPlaying) {
+export async function togglePlayback(core: Core): Promise<void> {
+  if (isActivePlaying(core)) {
     core.pause();
     return;
   }

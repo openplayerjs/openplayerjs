@@ -293,6 +293,9 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     mediaEndedAt?: number;
     mediaDuration?: number;
     pausedAt?: number;
+    pausedByCreative?: boolean;
+    /** When `simidMaxExtension` runs out. */
+    limitAt?: number;
     timer?: ReturnType<typeof setInterval>;
   };
   /** Ends the playing ad now, whatever its media is doing. Set while an ad's media is mounted. */
@@ -1094,7 +1097,10 @@ export class CsaiAdStrategy implements AdSessionStrategy {
             }
           }
         },
-        onPause: () => this.ctx.events.emit('cmd:pause'),
+        onPause: () => {
+          this.pauseHeldAd(true);
+          this.ctx.events.emit('cmd:pause');
+        },
         onPlay: () => {
           // A held ad has no media to play: only a paused one can be resumed.
           if (this.heldAfterMedia && !this.heldPaused) return false;
@@ -1911,13 +1917,23 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   private holdAdAfterMedia(v: HTMLVideoElement): boolean {
     const change = this.adDurationChange;
     if (!change) return false;
-    if (this.heldAfterMedia) return true; // replayed through native controls; the ad's own clock decides
+    if (this.heldAfterMedia) {
+      // Replayed through native controls: the ad's own clock decides, and the viewer wants it to run.
+      this.resumeHeldAd();
+      return true;
+    }
     const mediaDuration = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : v.currentTime || 0;
     if (change.duration !== -2 && change.duration <= mediaDuration) return false;
     change.mediaEndedAt = Date.now();
     change.mediaDuration = mediaDuration;
-    this.startAdClock();
+    const limit = this.cfg.simidMaxExtension;
+    change.limitAt = limit > 0 ? change.mediaEndedAt + limit * 1000 : Infinity;
+    change.timer = setInterval(() => {
+      if (!this.heldPaused) this.tickAdClock();
+      else if (this.adDurationChange?.pausedByCreative) this.enforceHoldLimit();
+    }, AD_DURATION_TICK_MS);
     this.log('SIMID ad outlasts its media', { duration: change.duration, mediaDuration });
+    this.setHeldPlaying(true); // the media's end was reported as a pause
     this.tickAdClock();
     return true;
   }
@@ -1931,28 +1947,43 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     return this.adDurationChange?.pausedAt !== undefined;
   }
 
-  private startAdClock(): void {
-    this.adDurationChange!.timer = setInterval(() => this.tickAdClock(), AD_DURATION_TICK_MS);
+  /** The ad's media has ended, so the player UI can't read from it whether the ad is running. */
+  private setHeldPlaying(playing: boolean): void {
+    getOverlayManager(this.ctx.core).update(this.overlayId, { playing });
+    this.ctx.events.emit(playing ? 'playing' : 'pause');
   }
 
-  // The VAST and OMID playback events ended with the media; only the player and the creative are told.
-  private pauseHeldAd(): void {
+  /**
+   * `simidMaxExtension` keeps running when the creative pauses itself, or it could block the content
+   * for good. The VAST and OMID playback events ended with the media, so those trackers are not told.
+   */
+  private pauseHeldAd(byCreative = false): void {
     const change = this.adDurationChange;
     if (!change || !this.heldAfterMedia || this.heldPaused) return;
     change.pausedAt = Date.now();
-    clearInterval(change.timer);
+    change.pausedByCreative = byCreative;
     this.simidSession?.pause();
     this.bus.emit('ads:pause', { break: this.currentBreakMeta! });
+    this.setHeldPlaying(false);
   }
 
   private resumeHeldAd(): void {
     const change = this.adDurationChange;
     if (change?.pausedAt === undefined) return;
-    change.mediaEndedAt! += Date.now() - change.pausedAt;
+    const paused = Date.now() - change.pausedAt;
+    change.mediaEndedAt! += paused;
+    if (!change.pausedByCreative) change.limitAt! += paused;
     change.pausedAt = undefined;
-    this.startAdClock();
     this.simidSession?.resume();
     this.bus.emit('ads:resume', { break: this.currentBreakMeta! });
+    this.setHeldPlaying(true);
+  }
+
+  private enforceHoldLimit(): void {
+    const limitAt = this.adDurationChange?.limitAt;
+    if (limitAt === undefined || Date.now() < limitAt) return;
+    this.simidStopCode = SIMID_STOP_CODE.PLAYER_INITIATED;
+    this.endAd?.();
   }
 
   /**
@@ -2011,11 +2042,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       this.endAd?.();
       return;
     }
-    const limit = this.cfg.simidMaxExtension;
-    if (limit > 0 && change.mediaEndedAt !== undefined && elapsed - change.mediaDuration! >= limit) {
-      this.simidStopCode = SIMID_STOP_CODE.PLAYER_INITIATED;
-      this.endAd?.();
-    }
+    if (!this.heldPaused) this.enforceHoldLimit();
   }
 
   private cancelAdDurationChange(): void {

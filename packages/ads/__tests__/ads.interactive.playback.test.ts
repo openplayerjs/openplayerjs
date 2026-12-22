@@ -856,6 +856,57 @@ describe('SIMID: the creative changes the ad duration', () => {
       expect(ad.seen).toContain('ads:allAdsCompleted');
     });
 
+    test('a creative that pauses itself cannot outlast simidMaxExtension', async () => {
+      const ad = await playAd();
+      await ad.fromCreative('createSession');
+      await ad.fromCreative(SIMID_CREATIVE.REQUEST_CHANGE_AD_DURATION, { duration: -2 });
+      await playMedia(ad);
+      await elapse(10_000);
+      await ad.fromCreative(SIMID_CREATIVE.REQUEST_PAUSE);
+      await elapse(10_000);
+      await ad.fromCreative(SIMID_CREATIVE.REQUEST_PLAY);
+      await ad.fromCreative(SIMID_CREATIVE.REQUEST_PAUSE);
+      await elapse(9000);
+      expect(ad.seen).not.toContain('ads:allAdsCompleted');
+
+      await elapse(1000);
+      await elapse(500);
+
+      expect(stopCodes(ad)).toEqual([3]);
+      expect(ad.seen).toContain('ads:allAdsCompleted');
+    });
+
+    test('tells the player UI whether the held ad is running', async () => {
+      const ad = await extendedAd(45);
+      const states: string[] = [];
+      for (const e of ['playing', 'pause'] as const) ad.bus.on(e, () => states.push(e));
+      ad.fire('playing');
+      expect(ad.overlay()?.playing).toBeUndefined();
+      states.length = 0;
+
+      ad.playTo(30);
+      ad.fire('pause');
+      ad.fire('ended');
+      expect(ad.overlay()?.playing).toBe(true);
+      ad.bus.emit('cmd:pause');
+      expect(ad.overlay()?.playing).toBe(false);
+      ad.bus.emit('cmd:play');
+      expect(ad.overlay()?.playing).toBe(true);
+
+      expect(states).toEqual(['pause', 'playing', 'pause', 'playing']);
+    });
+
+    test('a replay through native controls ends a pause', async () => {
+      const ad = await heldAd();
+      ad.bus.emit('cmd:pause');
+
+      ad.fire('ended');
+      await elapse(13_000);
+      await elapse(500);
+
+      expect(ad.seen).toContain('ads:allAdsCompleted');
+    });
+
     test('paused time does not count towards simidMaxExtension', async () => {
       const ad = await heldAd({ simidMaxExtension: 15 });
 
