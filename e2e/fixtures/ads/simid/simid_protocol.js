@@ -30,7 +30,12 @@ class SimidProtocol {
      */
     this.target_ = window.parent;
 
-    this.resolutionListeners_ = {};
+    // Modified for this repo (see README.md): post to the embedding page's origin only.
+    // The player's iframe sends no referrer. `ancestorOrigins` is Chromium and WebKit only.
+    this.targetOrigin_ = window.location.ancestorOrigins?.[0] ?? window.location.origin;
+
+    // Modified for this repo: a Map, so a message id cannot name an inherited property.
+    this.resolutionListeners_ = new Map();
 
     window.addEventListener('message',
         this.receiveMessage.bind(this), false);
@@ -42,7 +47,7 @@ class SimidProtocol {
     this.sessionId_ = '';
     this.nextMessageId_ = 1;
     // TODO: Perhaps we should reject all associated promises.
-    this.resolutionListeners_ = {};
+    this.resolutionListeners_ = new Map();
   }
 
   /**
@@ -74,14 +79,14 @@ class SimidProtocol {
       // up a promise that will call resolve or reject with its parameters.
       return new Promise((resolve, reject) => {
         this.addResolveRejectListener_(messageId, resolve, reject);
-        this.target_.postMessage(JSON.stringify(message), '*');
+        this.target_.postMessage(JSON.stringify(message), this.targetOrigin_);
       });
     }
     // A default promise will just resolve immediately.
     // It is assumed no one would listen to these promises, but if they do
     // it will "just work".
     return new Promise((resolve, reject) => {
-      this.target_.postMessage(JSON.stringify(message), '*');
+      this.target_.postMessage(JSON.stringify(message), this.targetOrigin_);
       resolve();
     });
 	}
@@ -111,7 +116,7 @@ class SimidProtocol {
         reject(args);
       }
     }
-    this.resolutionListeners_[messageId] = listener.bind(this);
+    this.resolutionListeners_.set(messageId, listener.bind(this));
   }
 
   /**
@@ -179,11 +184,11 @@ class SimidProtocol {
       case ProtocolMessage.REJECT:
         const args = data['args'];
         const correlatingId = args['messageId'];
-        const resolutionFunction = this.resolutionListeners_[correlatingId];
-        if (resolutionFunction) {
+        const resolutionFunction = this.resolutionListeners_.get(correlatingId);
+        if (typeof resolutionFunction === 'function') {
           // If the listener exists call it once only.
           resolutionFunction(data);
-          delete this.resolutionListeners_[correlatingId];
+          this.resolutionListeners_.delete(correlatingId);
         }
         break;
     } 
@@ -207,7 +212,7 @@ class SimidProtocol {
       'timestamp': Date.now(),
       'args': resolveMessageArgs
     }
-    this.target_.postMessage(JSON.stringify(message), '*');
+    this.target_.postMessage(JSON.stringify(message), this.targetOrigin_);
   }
 
   /**
@@ -228,7 +233,7 @@ class SimidProtocol {
       'timestamp': Date.now(),
       'args': rejectMessageArgs
     }
-    this.target_.postMessage(JSON.stringify(message), '*');
+    this.target_.postMessage(JSON.stringify(message), this.targetOrigin_);
   }
 
   /**

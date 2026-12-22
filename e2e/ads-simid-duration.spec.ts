@@ -12,7 +12,7 @@ import {
 } from './helpers/ads';
 import { sel } from './helpers/player';
 
-// IAB's sample extender creative, unmodified (e2e/fixtures/ads/simid): 1.5 s into the ad it asks to
+// IAB's sample extender creative (e2e/fixtures/ads/simid): 1.5 s into the ad it asks to
 // extend the ad 5 s past its media, shows end cards when the media ends, and never asks to stop.
 const EXTENDER = 'https://creative.test/simid/creatives/extender.html';
 
