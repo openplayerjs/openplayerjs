@@ -4,7 +4,7 @@ import { resolveUIConfig } from './configuration';
 import { createControlGrid, type AddControlPayload, type AddElementPayload, type Control } from './control';
 import { bindCenterOverlay } from './events';
 import { createCenterOverlayDom } from './overlay';
-import { getActiveMedia } from './playback';
+import { isActivePlaying } from './playback';
 
 let srId = 0;
 
@@ -246,10 +246,7 @@ export function createUI(
   };
 
   // The media on screen: during a linear ad that is the ad video, while the content sits paused under it.
-  const activePausedOrEnded = (): boolean => {
-    const media = getActiveMedia(core);
-    return media.paused || media.ended;
-  };
+  const activePausedOrEnded = (): boolean => !isActivePlaying(core);
 
   const hideControls = (): void => {
     if (activePausedOrEnded()) return;

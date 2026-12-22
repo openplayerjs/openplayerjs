@@ -2,6 +2,7 @@
 
 import type { PluginContext } from '@openplayerjs/core';
 import { EventBus } from '@openplayerjs/core';
+import { setSafeHTMLFn } from '../src/ad-dom';
 import { AdsPlugin } from '../src/ads';
 
 describe('AdsPlugin HTML sanitizer', () => {
@@ -50,5 +51,18 @@ describe('AdsPlugin HTML sanitizer', () => {
     // onclick removed
     const div = host.querySelector('div') as HTMLDivElement | null;
     expect(div?.getAttribute('onclick')).toBeFalsy();
+  });
+
+  test('strips SVG and MathML, whose tag names are not upper-cased', () => {
+    const host = document.createElement('div');
+
+    setSafeHTMLFn(
+      host,
+      `<svg><a><animate attributeName="href" values="javascript:alert(1)"/><rect/></a></svg>
+       <math><mi>x</mi></math><button form="page" formaction="javascript:alert(1)">ok</button>`
+    );
+
+    expect(host.querySelector('svg, math, a')).toBeNull();
+    expect(host.querySelector('button')?.hasAttribute('formaction')).toBe(false);
   });
 });

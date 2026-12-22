@@ -210,6 +210,21 @@ export function findAdElement(rawDoc: XMLDocument, creative: VastParsed): XMLDoc
 }
 
 /**
+ * An ad tag's URL for an iframe, or undefined unless it is http(s): a `javascript:` URL would run
+ * with the page's origin.
+ */
+export function frameUrl(raw: unknown): string | undefined {
+  const url = String(raw ?? '').trim();
+  if (!url) return undefined;
+  try {
+    const { href } = new URL(url, document.baseURI);
+    return href.startsWith('https://') || href.startsWith('http://') ? href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Looks for a SIMID MediaFile in a VAST creative or raw XMLDocument.
  * SIMID MediaFiles have `apiFramework="SIMID"` and `type="text/html"`.
  * Returns the URL of the first SIMID creative found, or undefined.
@@ -234,7 +249,7 @@ export function extractSimidUrl(creative: VastParsed, rawDoc?: XMLDocument | nul
   for (const mf of mediaFiles) {
     const framework = String(mf?.apiFramework || mf?.APIFramework || '').toLowerCase();
     if (framework === 'simid') {
-      const url = String(mf?.fileURL || mf?.url || mf?.src || '').trim();
+      const url = frameUrl(mf?.fileURL || mf?.url || mf?.src);
       if (url) return url;
     }
   }
@@ -249,7 +264,7 @@ export function extractSimidUrl(creative: VastParsed, rawDoc?: XMLDocument | nul
       for (const el of els) {
         const framework = (el.getAttribute('apiFramework') || '').toLowerCase();
         if (framework === 'simid') {
-          const url = (el.textContent || '').trim();
+          const url = frameUrl(el.textContent);
           if (url) return url;
         }
       }
@@ -483,9 +498,7 @@ export function collectPodAdsFromXml(doc: XMLDocument, preferredMediaTypes: stri
 export function extractSimidNonLinear(nl: VastParsed): { url: string; adParameters: string } | undefined {
   if (String(nl?.apiFramework ?? '').toLowerCase() !== 'simid') return undefined;
   const resource = nl?.iframeResource ?? nl?.iFrameResource ?? nl?.IFrameResource;
-  const url = String(
-    (typeof resource === 'object' ? (resource?.value ?? resource?.url ?? resource?.uri) : resource) ?? ''
-  ).trim();
+  const url = frameUrl(typeof resource === 'object' ? (resource?.value ?? resource?.url ?? resource?.uri) : resource);
   if (!url) return undefined;
   const params = nl?.adParameters;
   return { url, adParameters: String((typeof params === 'object' ? params?.value : params) ?? '') };

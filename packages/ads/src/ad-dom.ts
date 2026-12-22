@@ -1,7 +1,7 @@
 import { EVENT_OPTIONS } from '@openplayerjs/core';
 import { NON_LINEAR_DEFAULT_DURATION_S, SEEK_NEAR_END_DELTA_S, SKIP_NEAR_END_THRESHOLD_S } from './constants';
 import type { AdsPluginConfig, VastParsed } from './types';
-import { computeSkipAtSeconds, extractSkipOffsetFromCreative, parseTimecodeToSeconds } from './vast-parser';
+import { computeSkipAtSeconds, extractSkipOffsetFromCreative, frameUrl, parseTimecodeToSeconds } from './vast-parser';
 
 // ─── Standalone export (no class state needed) ────────────────────────────────
 
@@ -34,7 +34,8 @@ export function setSafeHTMLFn(el: HTMLElement, html: string) {
 
   while (walker.nextNode()) {
     const node = walker.currentNode as Element;
-    if (SAFE_HTML_BLOCKED_TAGS.has(node.tagName)) {
+    // SVG and MathML elements keep the case they were written in.
+    if (SAFE_HTML_BLOCKED_TAGS.has(node.tagName.toUpperCase())) {
       toRemove.push(node);
       continue;
     }
@@ -53,7 +54,7 @@ export function setSafeHTMLFn(el: HTMLElement, html: string) {
         const isSafeDataImage = isData && /^data:image\/(png|gif|jpe?g|webp|svg\+xml);/i.test(value);
         if (isJs || isVbscript || (!isHttp && !isSafeDataImage)) node.removeAttribute(attr.name);
       }
-      if (name === 'srcdoc') node.removeAttribute(attr.name);
+      if (name === 'srcdoc' || name === 'formaction') node.removeAttribute(attr.name);
     });
   }
   toRemove.forEach((n) => n.remove());
@@ -193,10 +194,21 @@ export class AdDomManager {
     this.sessionUnsubs.push(() => wrap.remove());
   }
 
+  /** Set while the ad outlasts its media: the skip countdown runs on the ad's clock, not the playhead. */
+  private skipClock?: number;
+  private refreshSkipUi?: () => void;
+
+  setSkipClock(seconds: number) {
+    this.skipClock = seconds;
+    this.refreshSkipUi?.();
+  }
+
   hideSkipUi() {
     if (this.skipWrap) this.skipWrap.style.display = 'none';
     this.skipOffsetRaw = undefined;
     this.skipAtSeconds = undefined;
+    this.skipClock = undefined;
+    this.refreshSkipUi = undefined;
   }
 
   setupSkipUIForPodItem(
@@ -221,7 +233,7 @@ export class AdDomManager {
       const skipAt = computeSkipAtSeconds(skipOffset, dur);
       if (skipAt == null) return;
       this.skipAtSeconds = skipAt;
-      const cur = v.currentTime || 0;
+      const cur = this.skipClock ?? (v.currentTime || 0);
       const remaining = Math.max(0, skipAt - cur);
       if (this.skipWrap) this.skipWrap.style.display = 'block';
       if (this.skipBtn) {
@@ -231,6 +243,7 @@ export class AdDomManager {
       }
     };
 
+    this.refreshSkipUi = update;
     v.addEventListener('timeupdate', update);
     v.addEventListener('loadedmetadata', update);
     update();
@@ -246,7 +259,7 @@ export class AdDomManager {
     log: (...a: unknown[]) => void
   ): boolean {
     if (this.skipOffsetRaw && this.skipAtSeconds != null && adVideo) {
-      const cur = adVideo.currentTime || 0;
+      const cur = this.skipClock ?? (adVideo.currentTime || 0);
       if (cur + 0.01 < this.skipAtSeconds) {
         log('skip requested too early', { cur, skipAt: this.skipAtSeconds, reason });
         return false;
@@ -365,8 +378,10 @@ export class AdDomManager {
       img.style.height = 'auto';
       node = img;
     } else if (iframeRes) {
+      const url = frameUrl(iframeRes?.url || iframeRes?.uri || iframeRes?.value || iframeRes);
+      if (!url) return null;
       const ifr = document.createElement('iframe');
-      ifr.src = String(iframeRes?.url || iframeRes?.uri || iframeRes?.value || iframeRes);
+      ifr.src = url;
       ifr.style.border = '0';
       ifr.style.width = '100%';
       ifr.style.height = '100%';
@@ -464,8 +479,10 @@ export class AdDomManager {
       img.style.height = 'auto';
       node = img;
     } else if (iframeRes) {
+      const url = frameUrl(iframeRes?.url || iframeRes?.uri || iframeRes?.value || iframeRes);
+      if (!url) return null;
       const ifr = document.createElement('iframe');
-      ifr.src = String(iframeRes?.url || iframeRes?.uri || iframeRes?.value || iframeRes);
+      ifr.src = url;
       ifr.style.border = '0';
       ifr.style.width = '100%';
       ifr.style.height = '100%';

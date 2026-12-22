@@ -13,6 +13,7 @@ import {
   extractAdsFromParsed,
   extractClosedCaptions,
   extractSimidUrl,
+  frameUrl,
   extractSkipOffsetFromCreative,
   getVastXmlText,
   isXmlString,
@@ -280,6 +281,35 @@ describe('extractSimidUrl', () => {
     const doc = new DOMParser().parseFromString(xml, 'text/xml');
     expect(extractSimidUrl({}, doc)).toBeUndefined();
   });
+
+  it('refuses a creative URL that is not http(s), in the parsed ad and in the raw XML', () => {
+    const file = (fileURL: string) => ({ apiFramework: 'SIMID', fileURL });
+    expect(extractSimidUrl({ mediaFiles: [file('javascript:alert(1)')] })).toBeUndefined();
+    expect(extractSimidUrl({ mediaFiles: [file('JavaScript:alert(1)'), file('https://example.com/simid.html')] })).toBe(
+      'https://example.com/simid.html'
+    );
+
+    const xml = `<VAST><MediaFile apiFramework="SIMID">java\nscript:alert(1)</MediaFile></VAST>`;
+    expect(extractSimidUrl({}, new DOMParser().parseFromString(xml, 'text/xml'))).toBeUndefined();
+  });
+});
+
+describe('frameUrl', () => {
+  it.each([
+    'javascript:alert(1)',
+    ' javascript:alert(1)',
+    'java\tscript:alert(1)',
+    'data:text/html,x',
+    'http://',
+    '',
+    null,
+  ])('refuses %j', (raw) => expect(frameUrl(raw)).toBeUndefined());
+
+  it.each([
+    ['https://example.com/a?b=c%20d', 'https://example.com/a?b=c%20d'],
+    ['//example.com/a', 'http://example.com/a'],
+    ['/a.html', 'http://localhost/a.html'],
+  ])('resolves %j', (raw, expected) => expect(frameUrl(raw)).toBe(expected));
 });
 
 // ─── extractAdVerifications ───────────────────────────────────────────────────
