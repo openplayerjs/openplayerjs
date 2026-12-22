@@ -336,6 +336,27 @@ describe('AdsPlugin (ultimate patch)', () => {
     expect(t1.mode).toBe('disabled');
   });
 
+  test.each([
+    ['unset', {}, true],
+    ['false', { resumeContent: false }, false],
+  ])('content resumes after a linear ad unless resumeContent is false (%s)', async (_label, cfg, resumes) => {
+    vastGetMock.mockResolvedValueOnce(linearParsed('00:00:00'));
+
+    const { ctx } = makeCtx();
+    const p = new AdsPlugin({ allowNativeControls: false, ...cfg });
+    p.setup(ctx);
+
+    const onPlay = jest.fn();
+    const run = p.playAds('https://example.com/vast.xml');
+    const adVideo = await waitForAdVideo();
+    ctx.events.on('cmd:play', onPlay);
+    adVideo.dispatchEvent(new Event('loadedmetadata'));
+    adVideo.dispatchEvent(new Event('ended'));
+    await run;
+
+    expect(onPlay).toHaveBeenCalledTimes(resumes ? 1 : 0);
+  });
+
   test('rejects linear playback if playback lease is already owned', async () => {
     vastGetMock.mockResolvedValueOnce(linearParsed('00:00:00'));
 

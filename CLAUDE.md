@@ -110,10 +110,11 @@ context (Safari autoplay). Engines call `media.play()` immediately in the handle
 preroll interceptor must not `await` anything before acquiring the lease/pausing content.
 Never insert an `await`, microtask, or setTimeout upstream of these emits.
 
-**R6 — `resumeContent !== false`, never `=== true`.**
-It is opt-out. `=== true` makes unset config default to false → content never resumes after
-ads. Tested in `ads.test.ts`; the same opt-out pattern applies to other `Xxx !== false` checks
-you'll find — do not "simplify" them.
+**R6 — `resumeContent` is opt-out: unset means `true`.**
+The default lives in the config normalization in `packages/ads/src/strategies/csai.ts`
+(`merged.resumeContent ?? true`). Changing it to `false` means content never resumes after ads.
+Tested in `ads.test.ts`. Keep `!== false` where the value is read, and do not "simplify" other
+`Xxx !== false` checks: not every option is normalized first.
 
 **R7 — Cross-package imports use the package name.**
 `import { EventBus } from '@openplayerjs/core'` — never `../../core/src/…`. Aliases are wired
@@ -283,7 +284,7 @@ deliverable done with a failing test, a skipped gate, or an unverified claim.
 ## 8. Behavioral decisions ledger (why the code looks "wrong" but isn't)
 
 - `cmd:play` synchronous before `await` — Safari user-gesture (R5).
-- `resumeContent !== false` — opt-out semantics (R6).
+- `resumeContent` defaults to `true` — opt-out semantics (R6).
 - VMAP with `preload="none"` fetches synchronously at the top of the first `cmd:play`
   handler, not in `rebuildSchedule()` — so `vmapPending=true` beats the eager-pause check.
 - `playedBreaks.add(id)` after `startBreak()` regardless of success — prevents infinite retry.
