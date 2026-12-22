@@ -1,0 +1,108 @@
+/** @jest-environment jsdom */
+
+/** While a pre-roll is being fetched, nothing but the end of its break starts the content. */
+
+import { adVideo, flush, linearVast, nonLinearVast, setupAds } from './mocks/harness';
+import { vastGetMock } from './mocks/vast-client';
+
+const vast = (path: string) => ({ type: 'VAST' as const, src: `https://ads.test/${path}` });
+
+/** A player whose content follows the play and pause commands, as with a media engine. */
+function setup(config: Parameters<typeof setupAds>[0]) {
+  const t = setupAds(config);
+  let playing = false;
+  jest.spyOn(t.media, 'pause').mockImplementation(() => {
+    playing = false;
+  });
+  const start = () => {
+    if (t.ctx.leases.owner('playback')) return;
+    playing = true;
+    t.media.dispatchEvent(new Event('play'));
+  };
+  t.bus.on('cmd:play', start);
+  t.bus.on('cmd:pause', () => (playing = false));
+  return { ...t, contentPlays: () => playing };
+}
+
+function pendingTags() {
+  const settle: { resolve(value: unknown): void; reject(error: Error): void }[] = [];
+  vastGetMock.mockReset();
+  vastGetMock.mockImplementation(() => new Promise((resolve, reject) => settle.push({ resolve, reject })));
+  return settle;
+}
+
+afterEach(() => {
+  document.body.innerHTML = '';
+});
+
+test('an engine that plays the content after the ads plugin paused it is held too', async () => {
+  pendingTags();
+  const t = setup({ breaks: [{ at: 'preroll', source: vast('p') }] });
+  t.bus.emit('cmd:play');
+  await flush();
+  expect(t.contentPlays()).toBe(false);
+});
+
+test('a second play while the pre-roll loads leaves the content paused until the ad ends', async () => {
+  const tags = pendingTags();
+  const t = setup({ breaks: [{ at: 'preroll', source: vast('p') }] });
+  t.bus.emit('cmd:play');
+  await flush();
+  t.bus.emit('cmd:play');
+  await flush();
+  expect(t.contentPlays()).toBe(false);
+
+  tags[0].resolve(linearVast());
+  await flush();
+  expect(adVideo()).not.toBeNull();
+  await t.endAd();
+  expect(t.contentPlays()).toBe(true);
+});
+
+test('the content plays when the pre-roll fails after a second play', async () => {
+  const tags = pendingTags();
+  const t = setup({ breaks: [{ at: 'preroll', sources: [vast('a'), vast('b')] }] });
+  t.bus.emit('cmd:play');
+  await flush();
+  tags[0].reject(new Error('no ad'));
+  await flush();
+  t.bus.emit('cmd:play');
+  expect(t.contentPlays()).toBe(false);
+  tags[1].reject(new Error('no ad'));
+  await flush();
+  expect(t.contentPlays()).toBe(true);
+});
+
+test('a non-linear pre-roll releases the content as soon as it shows', async () => {
+  const tags = pendingTags();
+  const t = setup({ breaks: [{ at: 'preroll', source: vast('banner') }] });
+  t.bus.emit('cmd:play');
+  await flush();
+  t.bus.emit('cmd:play');
+  expect(t.contentPlays()).toBe(false);
+  tags[0].resolve(nonLinearVast());
+  await flush();
+  expect(t.contentPlays()).toBe(true);
+});
+
+test('a new source is not held for the pre-roll of the old one', async () => {
+  pendingTags();
+  const t = setup({ breaks: [{ at: 'preroll', source: vast('p') }] });
+  t.bus.emit('cmd:play');
+  await flush();
+  t.bus.emit('source:set', 'next.mp4');
+  t.plugin.resolvedBreaks = [];
+  t.media.currentTime = 5;
+  t.bus.emit('cmd:play');
+  await flush();
+  expect(t.contentPlays()).toBe(true);
+});
+
+test('a mid-roll that loads does not hold the content', async () => {
+  pendingTags();
+  const t = setup({ breaks: [{ at: 5, source: vast('m') }] });
+  t.bus.emit('cmd:play');
+  await t.contentAt(5);
+  t.bus.emit('cmd:play');
+  expect(t.contentPlays()).toBe(true);
+});

@@ -48,6 +48,8 @@ Opt-out: unset means `true`. The default is set during config normalization in `
 
 `cmd:play` is emitted synchronously by `Core.play()` before any `await`. The preroll interceptor must not `await` anything before acquiring the playback lease or pausing content, or it will miss the user-gesture window.
 
+The engine's own `cmd:play` handler can run after the interceptor and start the content anyway, and a viewer can press play again while the pre-roll loads. `prerollHoldsContent` keeps the content paused on every `cmd:play` and native `play` until the break resumes it, and must be cleared before that `cmd:play` is emitted: `startingBreak` is still true then. It stays set between waterfall sources. A mid-roll never holds the content while it loads.
+
 ### VMAP deferral (preload="none")
 
 When `preload="none"`, the VMAP fetch starts **synchronously** at the top of the `cmd:play` handler (not in `rebuildSchedule()`). This ensures `vmapPending = true` is set before the eager-pause check runs.

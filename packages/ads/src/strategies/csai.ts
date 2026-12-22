@@ -259,6 +259,8 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   private houseAdsActive = false;
   private clientAdsBlocked = false;
   private userPlayIntent = false;
+  /** The content waits for a pre-roll that is loading. Cleared before the break itself resumes the content. */
+  private prerollHoldsContent = false;
   /** @internal */ forcedMuteUntilInteraction = false;
   private syncingVolume = false;
 
@@ -414,6 +416,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
   private abandonWork(): void {
     this.sourceGeneration++;
+    this.prerollHoldsContent = false;
     this.abortAd?.();
   }
 
@@ -575,7 +578,8 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       const vmapWasPending = this.scheduler.vmapPending;
       const shouldInterceptNow = this.shouldInterceptPreroll();
 
-      if (shouldInterceptNow || (vmapWasPending && !this.active && !this.startingBreak)) {
+      const held = this.prerollHoldsContent && !this.active;
+      if (shouldInterceptNow || held || (vmapWasPending && !this.active && !this.startingBreak)) {
         try {
           media.pause();
         } catch {
@@ -594,7 +598,9 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         while (guard++ < 10 && generation === this.sourceGeneration) {
           const pre = this.scheduler.getPrerollBreak();
           if (!pre) break;
+          this.prerollHoldsContent = true;
           await this._dispatchStartBreak(pre, 'preroll');
+          if (generation === this.sourceGeneration) this.prerollHoldsContent = false;
         }
       })();
     };
@@ -1478,6 +1484,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   private startContentUnderNonLinear(meta: { kind: string }): void {
     this.active = false;
     this.userPlayIntent = false;
+    this.prerollHoldsContent = false;
     // After a post-roll the content has ended, and playing it would start it over.
     if (meta.kind !== 'postroll') this.ctx.events.emit('cmd:play');
   }
@@ -2227,6 +2234,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     }
 
     if (!opts.suppressResume) {
+      this.prerollHoldsContent = false;
       if (opts.resume) events.emit('cmd:play');
       else events.emit('cmd:pause');
     }
