@@ -132,7 +132,8 @@ function semverBump(version, bump) {
 /** package.json fields that change nothing a consumer installs. */
 const UNPUBLISHED_FIELDS = new Set(['version', 'devDependencies', 'scripts']);
 
-function openRepo(cwd) {
+/** @param {string} [ignoredVersion] Look at the history as it was before this version was tagged. */
+function openRepo(cwd, ignoredVersion) {
   const cache = new Map();
   const git = (...args) =>
     execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 2 ** 28, stdio: ['pipe', 'pipe', 'pipe'] }).trim();
@@ -153,7 +154,8 @@ function openRepo(cwd) {
 
   const lastTag = (pattern) => {
     try {
-      return git('describe', '--tags', '--match', pattern, '--abbrev=0');
+      return git('describe', '--tags', '--match', pattern, '--abbrev=0',
+        ...(ignoredVersion ? ['--exclude', `@openplayerjs/*@${ignoredVersion}`] : []));
     } catch {
       return null;
     }
@@ -260,7 +262,9 @@ function openRepo(cwd) {
     return { since, entries: entriesSince(since).filter(e => !e.packages.length) };
   }
 
-  return { git, readVersion, getLastTag, releasedVersion, unpushedTags, shippedChanges, packageEntries, generalEntries };
+  const before = version => openRepo(cwd, version);
+
+  return { git, before, readVersion, getLastTag, releasedVersion, unpushedTags, shippedChanges, packageEntries, generalEntries };
 }
 
 // ─── Release plan ────────────────────────────────────────────────────────────
@@ -369,6 +373,29 @@ function generateReleaseNotes(repo, releases, { coreRelease = false, general = t
   return blocks.join('\n').trim();
 }
 
+/**
+ * Notes for finishing a core release that stopped part-way. Commits made since then ship with the packages still
+ * to come, so those sections and General are written again. Released packages keep theirs, and hand-written notes
+ * stay as they are.
+ */
+function resumeReleaseNotes(repo, existing, releases) {
+  const { version } = releases[0];
+  const sections = notes => notes.split(/^(?=### )/m).map(part => part.trim());
+  const headingOf = section => section.split('\n', 1)[0];
+  const packageHeading = pkg => `### \`@openplayerjs/${pkg}@${version}\``;
+
+  const family = PACKAGES.map(pkg => ({ pkg, version }));
+  const fresh = generateReleaseNotes(repo.before(version), family, { coreRelease: true });
+  if (!existing) return fresh;
+  const [intro, ...old] = sections(existing);
+  if (!old.some(s => headingOf(s) === packageHeading('core'))) return existing;
+
+  const rewritten = new Set(['### General', ...releases.map(r => packageHeading(r.pkg))]);
+  const kept = new Map(old.map(s => [headingOf(s), s]));
+  const [, ...current] = sections(fresh);
+  return [intro, ...current.map(s => (rewritten.has(headingOf(s)) ? s : kept.get(headingOf(s)) ?? s))].join('\n\n');
+}
+
 // ─── Changelog file ──────────────────────────────────────────────────────────
 
 const releaseUrl = tag => `${REPO_URL}/releases/tag/${tag.replace(/(.)@/, '$1%40')}`;
@@ -403,6 +430,7 @@ module.exports = {
   parseLog,
   planRelease,
   readChangelogEntry,
+  resumeReleaseNotes,
   semverBump,
   semverCompare,
 };

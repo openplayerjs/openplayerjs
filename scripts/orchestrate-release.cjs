@@ -41,10 +41,12 @@ const {
   openRepo,
   planRelease,
   readChangelogEntry,
+  resumeReleaseNotes,
 } = require('./release-lib.cjs');
 
 const ROOT = resolve(__dirname, '..');
 const CHANGELOG = join(ROOT, 'CHANGELOG.md');
+const RELEASE_BRANCH = 'master';
 const CURATED_NOTES = join(ROOT, 'RELEASE_NOTES.md');
 
 /** Root files that shape every package's build. They release nothing by themselves; see --include. */
@@ -95,6 +97,17 @@ function checkTagAncestry() {
       );
     }
   }
+}
+
+/** A pushed tag publishes whatever it points at, so only reviewed code may be tagged. */
+function preflightBranch() {
+  const branch = repo.git('rev-parse', '--abbrev-ref', 'HEAD');
+  if (isDryRun || branch === RELEASE_BRANCH) return;
+  console.error(
+    `\n✖ Releases run from ${RELEASE_BRANCH}, but this is ${branch}.\n` +
+    `  Aborting BEFORE publishing — nothing has been released.\n`,
+  );
+  process.exit(1);
 }
 
 /** Release exactly what is committed: an uncommitted edit is not in the tag that gets published. */
@@ -393,7 +406,9 @@ function releaseFamily({ mode, releases }) {
   let notes;
   if (mode === 'resume') {
     console.log(`Core ${version} is released, but not every package followed. Finishing that release.`);
-    notes = readChangelogEntry(readFileSync(CHANGELOG, 'utf8'), entry) ?? '';
+    const existing = readChangelogEntry(readFileSync(CHANGELOG, 'utf8'), entry);
+    notes = resumeReleaseNotes(repo, existing, releases);
+    if (notes !== existing) writeChangelog({ ...entry, notes });
   } else {
     notes = takeCuratedNotes() ?? generateReleaseNotes(repo, releases, { coreRelease: true });
     writeChangelog({ ...entry, notes });
@@ -424,6 +439,7 @@ function main() {
   const [increment = null] = option('--increment', ['major', 'minor', 'patch']);
   const include = option('--include', PACKAGES);
 
+  preflightBranch();
   preflightPackages();
   preflightCleanTree();
   preflightUpstream();

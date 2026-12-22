@@ -127,7 +127,8 @@ Copy `packages/hls/.release-it.cjs` into the new package and replace the package
 to `PACKAGES` in `scripts/changelog-config.cjs`, and to `BUNDLED_DEPS` there if its bundles include
 third-party code.
 
-Releases always run from the repo root, on an up-to-date `master` with no uncommitted changes:
+Releases run from the repo root, on an up-to-date `master` with no uncommitted changes. The script refuses anything
+else; only the dry run works on other branches.
 
 | Command | What it does |
 | --- | --- |

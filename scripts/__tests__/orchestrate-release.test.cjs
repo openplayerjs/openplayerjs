@@ -7,8 +7,8 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
-const { mkdtempSync, rmSync } = require('node:fs');
+const { execFileSync, spawnSync } = require('node:child_process');
+const { cpSync, mkdtempSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { commitsBehindUpstream } = require('../orchestrate-release.cjs');
@@ -43,6 +43,18 @@ test('commitsBehindUpstream fetches and counts what HEAD lacks', t => {
   assert.equal(commitsBehindUpstream(local), 1);
   git(local, 'pull', '-q', '--rebase');
   assert.equal(commitsBehindUpstream(local), 0);
+});
+
+test('a release refuses to run outside master', t => {
+  const { local } = staleClone(t);
+  cpSync(join(ROOT, 'scripts'), join(local, 'scripts'), { recursive: true });
+  git(local, 'checkout', '-q', '-b', 'feature');
+  const run = () => spawnSync(process.execPath, ['scripts/orchestrate-release.cjs'], { cwd: local, encoding: 'utf8' });
+  const refused = run();
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /Releases run from master, but this is feature/);
+  git(local, 'checkout', '-q', 'master');
+  assert.doesNotMatch(run().stderr, /Releases run from master/);
 });
 
 const CONFIGS = ['ads', 'core', 'hls', 'player', 'youtube'].map(p => `packages/${p}`);

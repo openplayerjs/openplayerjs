@@ -13,6 +13,7 @@ const { dirname, join, resolve } = require('node:path');
 const { BUNDLED_DEPS, PACKAGES } = require('../changelog-config.cjs');
 const {
   addChangelogEntry, commitEntries, generateReleaseNotes, openRepo, planRelease, readChangelogEntry,
+  resumeReleaseNotes,
 } = require('../release-lib.cjs');
 
 const ROOT = resolve(__dirname, '..', '..');
@@ -208,6 +209,27 @@ test('General starts at the last release of any package, so releases do not repe
   const notes = generateReleaseNotes(repo(), planRelease(repo()).releases);
   assert.match(notes, /new/);
   assert.doesNotMatch(notes, /old/);
+});
+
+test('finishing a core release lists what was committed since it stopped, only where it ships', t => {
+  const { commit, release, repo } = releasedRepo(t);
+  commit('feat(core): a', { 'packages/core/src/index.ts': '1' });
+  commit('ci(ci): first', { 'ci.yml': '1' });
+  const original = generateReleaseNotes(repo(), planRelease(repo()).releases, { coreRelease: true });
+  release('core', '1.1.0');
+  release('player', '1.1.0');
+  const { releases } = planRelease(repo());
+  assert.equal(resumeReleaseNotes(repo(), original, releases), original);
+  assert.equal(resumeReleaseNotes(repo(), 'hand-written', releases), 'hand-written');
+
+  commit('fix(player,ads): late', { 'packages/ads/src/index.ts': '1', 'packages/player/src/index.ts': '1' });
+  commit('ci(ci): second', { 'ci.yml': '2' });
+  const notes = resumeReleaseNotes(repo(), original, planRelease(repo()).releases);
+  const section = name => notes.split(/^### /m).find(part => part.startsWith(name));
+  assert.match(section('`@openplayerjs/core@1.1.0'), /\*\*\[core\]\*\* a/);
+  assert.doesNotMatch(section('`@openplayerjs/player@'), /late/);
+  assert.match(section('`@openplayerjs/ads@1.1.0'), /late/);
+  assert.match(section('General'), /second[\s\S]*first/);
 });
 
 test('a changelog entry goes on top, and a retry replaces it', () => {
