@@ -2,6 +2,7 @@ import type { PluginContext } from '@openplayerjs/core';
 import { getOverlayManager } from '@openplayerjs/core';
 
 import type { AdLifecycleEvent, AdSessionStrategy, AdsPluginConfig } from '../types';
+import { SsaiBeaconTracker } from './ssai-tracking';
 import { decodeSplice, isAdSegmentationEnd, isAdSegmentationStart, type SpliceCommand } from './scte35';
 
 type SsaiBreak = {
@@ -71,8 +72,9 @@ function asSpliceSource(v: unknown): ArrayBuffer | Uint8Array | string | null {
  *  - Fetch VAST/VMAP (no outbound ad-tagged network requests — ad-blocker-proof).
  *  - Render an ad <video> element (the content stream IS the ad stream).
  *  - Acquire a playback lease (the stream is continuous).
- *  - Fire ad-server beacons: stitching services report them server-side, or the integrator
- *    does it from `eventSink`.
+ *  - Fire ad-server beacons from the cues: with `ssai.tracking` set, `SsaiBeaconTracker` fires
+ *    them from the stitcher's tracking metadata on its own timeline; otherwise the stitching
+ *    service reports server-side, or the integrator does it from `eventSink`.
  */
 export class SsaiAdStrategy implements AdSessionStrategy {
   readonly mode = 'ssai' as const;
@@ -89,6 +91,7 @@ export class SsaiAdStrategy implements AdSessionStrategy {
   private cancelledEvents = new Set<number>();
   private cleanups: (() => void)[] = [];
   private overlayShown = false;
+  private beacons?: SsaiBeaconTracker;
 
   init(ctx: PluginContext, config: AdsPluginConfig): void {
     this.ctx = ctx;
@@ -96,6 +99,12 @@ export class SsaiAdStrategy implements AdSessionStrategy {
     this.label = config.labels?.advertisement || 'Ad';
 
     const { media } = ctx.core;
+    if (config.ssai?.tracking) {
+      const beacons = new SsaiBeaconTracker(config.ssai.tracking);
+      this.beacons = beacons;
+      this.cleanups.push(() => beacons.destroy());
+      beacons.load(media.currentSrc || media.src || '');
+    }
 
     // Scan tracks already present (e.g. when hls.js loaded before setup()).
     this.scanTracks(media);
@@ -117,11 +126,13 @@ export class SsaiAdStrategy implements AdSessionStrategy {
     let seeking = false;
     const onSeeking = () => {
       seeking = true;
+      this.beacons?.onSeeking();
     };
     media.addEventListener('seeking', onSeeking);
     this.cleanups.push(() => media.removeEventListener('seeking', onSeeking));
 
     const onTimeUpdate = () => {
+      this.beacons?.onTimeUpdate(media.currentTime);
       if (!seeking) this.checkProgress(media.currentTime);
     };
     media.addEventListener('timeupdate', onTimeUpdate);
@@ -129,13 +140,15 @@ export class SsaiAdStrategy implements AdSessionStrategy {
 
     const onSeeked = () => {
       seeking = false;
+      this.beacons?.onSeeked(media.currentTime);
       this.onSeeked(media.currentTime);
     };
     media.addEventListener('seeked', onSeeked);
     this.cleanups.push(() => media.removeEventListener('seeked', onSeeked));
 
     this.cleanups.push(
-      ctx.on('source:set', () => {
+      ctx.on('source:set', (src) => {
+        this.beacons?.load(src);
         for (const id of [...this.activeBreaks.keys()]) this.endBreak(id, 'source');
         this.finishedBreaks.clear();
         this.cancelledEvents.clear();
@@ -146,6 +159,7 @@ export class SsaiAdStrategy implements AdSessionStrategy {
   destroy(): void {
     for (const off of this.cleanups) off();
     this.cleanups = [];
+    this.beacons = undefined;
     this.boundTracks.clear();
     this.activeBreaks.clear();
     this.finishedBreaks.clear();

@@ -68,4 +68,10 @@ export type {
   ScteOutCue,
   ScteSource,
   SsaiAdConfig,
+  SsaiAvail,
+  SsaiAvailList,
+  SsaiTrackedAd,
+  SsaiTrackingConfig,
+  SsaiTrackingEvent,
+  SsaiTrackingEventName,
 } from './types';
