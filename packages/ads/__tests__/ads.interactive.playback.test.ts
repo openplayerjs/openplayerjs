@@ -763,4 +763,210 @@ describe('SIMID: the creative changes the ad duration', () => {
     expect(stopCodes(ad)).toEqual([2]);
     expect(ad.seen).toContain('ads:allAdsCompleted');
   });
+
+  const elapse = async (ms: number) => {
+    jest.advanceTimersByTime(ms);
+    await flush();
+  };
+  const skipButton = () => document.querySelector('.op-ads__skip-btn') as HTMLButtonElement;
+
+  describe('skip offset past the media end', () => {
+    async function heldSkippableAd(duration: number, skipDelay: number, config = {}) {
+      const ad = await playAd([{ creatives: [{ ...simidCreative, skipDelay }] }], config);
+      await ad.fromCreative('createSession');
+      await ad.fromCreative(SIMID_CREATIVE.REQUEST_CHANGE_AD_DURATION, { duration });
+      Object.defineProperty(ad.video, 'currentTime', { value: 30, writable: true, configurable: true });
+      ad.fire('playing');
+      ad.fire('timeupdate');
+      ad.fire('ended');
+      await flush();
+      return ad;
+    }
+
+    test.each([45, -2])('unlocks while the ad is held (duration %s)', async (duration) => {
+      const ad = await heldSkippableAd(duration, 40, { simidMaxExtension: 0 });
+
+      await elapse(8000);
+      expect(skipButton().textContent).toBe('2');
+      ad.plugin.requestSkip('button');
+      expect(ad.seen).not.toContain('ads:skip');
+
+      await elapse(2000);
+      expect(skipButton().textContent).toBe('Skip Ad');
+      expect(skipButton().style.pointerEvents).toBe('auto');
+      ad.plugin.requestSkip('button');
+      await flush();
+      await elapse(500);
+
+      expect(ad.seen).toContain('ads:skip');
+      expect(ad.seen).toContain('ads:allAdsCompleted');
+    });
+  });
+
+  describe('pausing while the ad is held', () => {
+    async function heldAd(config = {}) {
+      const ad = await extendedAd(45, config);
+      const states: string[] = [];
+      ad.bus.on('ads:pause', () => states.push('pause'));
+      ad.bus.on('ads:resume', () => states.push('resume'));
+      await playMedia(ad);
+      await elapse(2000);
+      ad.posted.length = 0;
+      return { ...ad, states };
+    }
+    const mediaMessages = (ad: { posted: Posted[] }) =>
+      ad.posted.map((m) => m.type).filter((t) => t === SIMID_PLAYER.AD_PAUSED || t === SIMID_PLAYER.AD_PLAYING);
+
+    test.each([true, false])('cmd:pause stops the countdown until cmd:play (native controls: %s)', async (native) => {
+      const ad = await heldAd({ allowNativeControls: native });
+      const play = jest.mocked(ad.video.play);
+      play.mockClear();
+
+      ad.bus.emit('cmd:pause');
+      ad.bus.emit('cmd:pause');
+      await elapse(60_000);
+      expect(ad.overlay()).toMatchObject({ value: 13 });
+      expect(ad.seen).not.toContain('ads:allAdsCompleted');
+
+      ad.bus.emit('cmd:play');
+      ad.bus.emit('cmd:play');
+      await elapse(12_000);
+      expect(ad.seen).not.toContain('ads:allAdsCompleted');
+      await elapse(1000);
+      await elapse(500);
+
+      expect(ad.seen).toContain('ads:allAdsCompleted');
+      expect(ad.states).toEqual(['pause', 'resume']);
+      expect(mediaMessages(ad)).toEqual([SIMID_PLAYER.AD_PAUSED, SIMID_PLAYER.AD_PLAYING]);
+      expect(play).not.toHaveBeenCalled();
+    });
+
+    test('the creative can pause, then resume with requestPlay', async () => {
+      const ad = await heldAd();
+
+      await ad.fromCreative(SIMID_CREATIVE.REQUEST_PAUSE);
+      await elapse(60_000);
+      expect(ad.overlay()).toMatchObject({ value: 13 });
+      ad.posted.length = 0;
+
+      await ad.fromCreative(SIMID_CREATIVE.REQUEST_PLAY);
+      expect(ad.posted.find((m) => m.args.messageId === 7)?.type).toBe('resolve');
+      await elapse(13_000);
+      await elapse(500);
+      expect(ad.seen).toContain('ads:allAdsCompleted');
+    });
+
+    test('a creative that pauses itself cannot outlast simidMaxExtension', async () => {
+      const ad = await playAd();
+      await ad.fromCreative('createSession');
+      await ad.fromCreative(SIMID_CREATIVE.REQUEST_CHANGE_AD_DURATION, { duration: -2 });
+      await playMedia(ad);
+      await elapse(10_000);
+      await ad.fromCreative(SIMID_CREATIVE.REQUEST_PAUSE);
+      await elapse(10_000);
+      await ad.fromCreative(SIMID_CREATIVE.REQUEST_PLAY);
+      await ad.fromCreative(SIMID_CREATIVE.REQUEST_PAUSE);
+      await elapse(9000);
+      expect(ad.seen).not.toContain('ads:allAdsCompleted');
+
+      await elapse(1000);
+      await elapse(500);
+
+      expect(stopCodes(ad)).toEqual([3]);
+      expect(ad.seen).toContain('ads:allAdsCompleted');
+    });
+
+    test('tells the player UI whether the held ad is running', async () => {
+      const ad = await extendedAd(45);
+      const states: string[] = [];
+      for (const e of ['playing', 'pause'] as const) ad.bus.on(e, () => states.push(e));
+      ad.fire('playing');
+      expect(ad.overlay()?.playing).toBeUndefined();
+      states.length = 0;
+
+      ad.playTo(30);
+      ad.fire('pause');
+      ad.fire('ended');
+      expect(ad.overlay()?.playing).toBe(true);
+      ad.bus.emit('cmd:pause');
+      expect(ad.overlay()?.playing).toBe(false);
+      ad.bus.emit('cmd:play');
+      expect(ad.overlay()?.playing).toBe(true);
+
+      expect(states).toEqual(['pause', 'playing', 'pause', 'playing']);
+    });
+
+    test('a replay through native controls ends a pause', async () => {
+      const ad = await heldAd();
+      ad.bus.emit('cmd:pause');
+
+      ad.fire('ended');
+      await elapse(13_000);
+      await elapse(500);
+
+      expect(ad.seen).toContain('ads:allAdsCompleted');
+    });
+
+    test('paused time does not count towards simidMaxExtension', async () => {
+      const ad = await heldAd({ simidMaxExtension: 15 });
+
+      ad.bus.emit('cmd:pause');
+      await elapse(60_000);
+      ad.bus.emit('cmd:play');
+      await elapse(12_000);
+
+      expect(ad.seen).not.toContain('ads:allAdsCompleted');
+    });
+  });
+
+  describe('ads:timeupdate', () => {
+    type Update = { currentTime: number; duration: number; remainingTime?: number };
+    async function watched(duration: number, config = {}) {
+      const ad = await extendedAd(duration, config);
+      const updates: Update[] = [];
+      ad.bus.on('ads:timeupdate', ({ currentTime, duration, remainingTime }) =>
+        updates.push({ currentTime, duration, remainingTime })
+      );
+      return { ...ad, updates };
+    }
+
+    test('follows the extended duration, during the media and while held', async () => {
+      const ad = await watched(45);
+      ad.fire('playing');
+      ad.playTo(10);
+      expect(ad.updates.at(-1)).toEqual({ currentTime: 10, duration: 45, remainingTime: 35 });
+
+      await playMedia(ad);
+      await elapse(5000);
+      expect(ad.updates.at(-1)).toEqual({ currentTime: 35, duration: 45, remainingTime: 10 });
+
+      await elapse(10_000);
+      expect(ad.updates.at(-1)).toEqual({ currentTime: 45, duration: 45, remainingTime: 0 });
+    });
+
+    test('a listener can skip the held ad from ads:timeupdate', async () => {
+      const ad = await watched(-2);
+      await playMedia(ad);
+      Object.defineProperty(ad.video, 'currentTime', { value: 30, writable: true, configurable: true });
+      ad.bus.on('ads:timeupdate', () => ad.plugin.requestSkip('api'));
+
+      await elapse(250);
+      await elapse(500);
+
+      expect(ad.seen.filter((e) => e === 'ads:skip')).toHaveLength(1);
+      expect(ad.seen).toContain('ads:allAdsCompleted');
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    test('with an unknown duration, keeps counting and omits the remaining time', async () => {
+      const ad = await watched(-2);
+      ad.fire('playing');
+      ad.playTo(10);
+      expect(ad.updates.at(-1)).toEqual({ currentTime: 10, duration: 30, remainingTime: undefined });
+
+      await playMedia(ad);
+      await elapse(5000);
+      expect(ad.updates.at(-1)).toEqual({ currentTime: 35, duration: 35, remainingTime: undefined });
+    });
+  });
 });
