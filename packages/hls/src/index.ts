@@ -13,3 +13,4 @@
  */
 
 export { HlsMediaEngine } from './hls';
+export type { HlsInterstitialProgress, HlsInterstitialSignal } from './hls';

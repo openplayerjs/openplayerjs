@@ -146,9 +146,36 @@ attached, so you can still retry it with `getAdapter()?.startLoad()` when no fal
 
 ## HLS Interstitials
 
-In-stream interstitials (`EXT-X-DATERANGE` with `CLASS="com.apple.hls.interstitial"`) are **off** by
-default, because hls.js schedules them outside the player's controls and ads plugin. Turn them on
-with `new HlsMediaEngine({ enableInterstitialPlayback: true })`.
+In-stream interstitials (`EXT-X-DATERANGE` with `CLASS="com.apple.hls.interstitial"`, with an
+`X-ASSET-URI` or an `X-ASSET-LIST`) are **off** by default. Turn them on with
+`new HlsMediaEngine({ enableInterstitialPlayback: true })`. hls.js then plays each asset in the player's
+`<video>`, and it also handles `X-RESUME-OFFSET`, `X-PLAYOUT-LIMIT`, `X-RESTRICT` and `X-SNAP`. If an
+asset fails, it moves on to the next asset or back to the content. The setting never applies to ad creatives
+played through `attachMedia()`.
+
+With `@openplayerjs/ads` installed, each interstitial is reported as an ad break (`kind: 'interstitial'`)
+and the ad overlay blocks seeking while it plays. See the ads README, "HLS Interstitials".
+
+Without the ads plugin, read them from the engine's `onInterstitial` callback. It receives an
+`HlsInterstitialSignal` (exported type) for each step: `start`, `asset:start` (with a live `progress()`),
+`asset:end`, `asset:error` (an asset hls.js gave up on, or with `index` -1 a whole `X-ASSET-LIST`, which can
+come before any `start`) and `end`. The `id` is the date range's `ID`. Only
+one callback is kept; the ads plugin uses it when present and calls any callback set before it.
+
+```ts
+const engine = new HlsMediaEngine({ enableInterstitialPlayback: true });
+engine.onInterstitial = (signal) => console.log(signal.type, signal.id);
+```
+
+Each asset plays in the `<video>` on its own, so the `<video>`'s `currentTime`, `duration` and `ended` are the
+ad's meanwhile. The player keeps the content's position and duration, and emits `ended` once, when the content
+and any post-roll are over. Code that uses the `<video>` element directly still sees the ad's clock and events.
+
+Seeking through the player during an ad moves the content and leaves the ad, unless the interstitial has
+`X-RESTRICT="SKIP"`; `end` then carries `skipped: true`. The ads plugin's overlay disables the seek bar.
+
+hls.js can also append an asset to the content's buffer (`interstitialAppendInPlace: true`), for a smoother
+switch. It is off here because hls.js 1.7 can freeze a live stream that way.
 
 ## AirPlay
 

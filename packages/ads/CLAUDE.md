@@ -15,6 +15,7 @@ Ad delivery plugin supporting CSAI (client-side), SSAI (server-side), and Hybrid
 - `src/ad-dom.ts` — `AdDomManager`: ad overlay DOM, skip button, non-linear, companions
 - `src/types.ts` — all public types + `PluginBus<E>`
 - `src/vast-parser.ts` — VAST XML parsing utilities (pure functions)
+- `src/interstitial-bridge.ts` — `InterstitialBridge`: reports HLS Interstitials played by hls.js as ad breaks
 - `src/events.ts` — declaration-merging augmentation that adds all `ads:*` event payloads to core's `PlayerEventPayloadMap`. Side-effect-imported from `index.ts`. Keep in sync with the `AdsEvent` union in `types.ts`.
 
 ## Critical rules
@@ -91,7 +92,7 @@ All ad events (`ads:X`) are emitted on the **shared EventBus** (`ctx.events`) re
 
 - Events with a `break` property carry `{ id: string; kind: string }` as the break descriptor.
 - `ads:quartile` uses `{ breakId: string; quartile: 25|50|75|100 }` (no `break` property) — consistent across CSAI and SSAI.
-- SSAI break events use `kind: 'ssai'`; CSAI uses `'preroll'|'midroll'|'postroll'|'auto'|'manual'`.
+- SSAI break events use `kind: 'ssai'`; HLS Interstitials use `kind: 'interstitial'`; CSAI uses `'preroll'|'midroll'|'postroll'|'auto'|'manual'`.
 - No dot-notation `ads.*` events exist on the shared EventBus.
 
 ## Test patterns
@@ -130,6 +131,18 @@ All ad events (`ads:X`) are emitted on the **shared EventBus** (`ctx.events`) re
 ## Hybrid notes
 
 `ScteBridge` (`src/scte-bridge.ts`) owns `engine.onCue` for `AdsPlugin`. Engines announce cues when the playlist lists them, so a cue with `startTime` waits for the playhead (checked on content `timeupdate`/`seeked`), one the playhead is past by more than its `plannedDuration` is dropped, and cues due during an ad wait for it. The break is played through `playBreakFromVast` as `{ kind: 'midroll', id: cue.id }` (not `playAds`, whose `manual` break kind analytics can't use). After an ad that played, the content seeks to `startTime + plannedDuration`, clamped to the seekable end. The HLS engine supplies `startTime` and also reports `EXT-X-CUE-OUT` from segment `tagList`s (see `packages/hls/CLAUDE.md`).
+
+## HLS Interstitials notes
+
+`InterstitialBridge` (`src/interstitial-bridge.ts`) owns the HLS engine's `onInterstitial` (chaining any earlier callback and restoring it on `destroy()`). It runs in **every** delivery mode, outside the strategy, so the ad-blocker strategy swap leaves it alone. `AdsPlugin.setup()` finds the engine with `ctx.core.getPlugin('hls-engine')`. Plugins listed after the ads plugin are registered later in the same task, so a miss is retried once in a microtask (before `Core`'s queued `maybeAutoLoad`). Don't make that lookup lazy on `source:set` or later: hls.js can start an interstitial (a preroll) as soon as it attaches.
+
+- hls.js plays the ad media in the content `<video>`. There is no lease, no ad `<video>`, no VAST and no beacons. Never re-implement scheduling, X-ASSET-LIST, `X-RESTRICT` or fallback here; it is hls.js's job.
+- Break = interstitial (date range `ID`, `kind: 'interstitial'`, `at` = `startTime`); ad = asset (`index`). A `start` for a different id ends the open break as `skip`; `source:set` ends it as `skip` (reason `source`). Only `end` completes it (`ads:allAdsCompleted`, sink `complete`), and only if an ad had its impression; otherwise the sink gets `skip` (reason `error`). `end` with `skipped` (the viewer sought out of it) is a `skip` too.
+- Impression on the first `timeupdate`/`playing` where the asset's `progress().currentTime > 0` (first frame), never on `asset:start`. Quartiles 25/50/75 from asset progress. 100 (and any missed ones) only when `asset:end` reports the position within `COMPLETE_SLACK_S` of the duration and the ad had an impression.
+- `asset:error` → `ads:error` (`reason: 'interstitial'`, `owner: 'interstitial'`) and ends that ad without completing it. `index` -1 is a failed `X-ASSET-LIST`: reported even when no break is open, and it closes the break if one is waiting for the list, because hls.js does not always end that one.
+- While a break is open (`isPlaying()`), the `<video>`'s clock and `ended` may be the ad's. `CsaiAdStrategy` listens to the element directly, so its scheduler, post-roll and pre-roll checks go through `contentSuspended()`, and `ScteBridge` through `isBusy`. Gate any new direct listener the same way.
+- Overlay `ads-interstitial` (`canSeek: false`, countdown over the whole interstitial from `breakTime`/`breakDuration`), removed on break end and `destroy()`.
+- `e2e/ads-interstitials.spec.ts` plays `e2e/fixtures/interstitials/primary.m3u8` (generated with ffmpeg, MPEG-TS segments named `.m2ts` so lint-staged leaves them alone: 12 s of content, two interstitials, one by `X-ASSET-URI` with `X-RESTRICT`, one by `X-ASSET-LIST` with two assets) through the real hls.js. `at` carries the MPEG-TS start offset (~0.02 s), so compare it with `toBeCloseTo`.
 
 ## SIMID and OMID
 

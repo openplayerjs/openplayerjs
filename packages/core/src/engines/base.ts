@@ -111,7 +111,7 @@ export abstract class BaseMediaEngine {
       events.on('cmd:seek', (t: number) => {
         if (!this.canHandlePlayback(ctx)) return;
         try {
-          ctx.surface.currentTime = t;
+          this.seekImpl(ctx.surface, t);
         } catch {
           // ignore
         }
@@ -173,6 +173,11 @@ export abstract class BaseMediaEngine {
         this.pauseImpl(ctx.surface);
       })
     );
+  }
+
+  /** Override when the surface's clock is not always the content's. */
+  protected seekImpl(surface: MediaSurface, time: number): void {
+    surface.currentTime = time;
   }
 
   private playImpl(surface: MediaSurface): void {

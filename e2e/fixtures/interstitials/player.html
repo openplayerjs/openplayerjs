@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>OpenPlayerJS HLS Interstitials E2E harness</title>
+  <link rel="stylesheet" href="/packages/player/dist/openplayer.css" />
+  <style>
+    body { margin: 0; }
+    #wrap { width: 640px; }
+  </style>
+</head>
+<body>
+  <div id="wrap">
+    <video id="player" class="op-player__media" playsinline muted>
+      <source src="/e2e/fixtures/interstitials/primary.m3u8" type="application/x-mpegURL" />
+    </video>
+  </div>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "@openplayerjs/core":   "/packages/core/dist/index.js",
+        "@openplayerjs/player": "/packages/player/dist/index.js",
+        "@openplayerjs/hls":    "/packages/hls/dist/index.js",
+        "@openplayerjs/ads":    "/packages/ads/dist/index.js"
+      }
+    }
+  </script>
+  <script type="module">
+    import { Core, getOverlayManager } from '@openplayerjs/core';
+    import { createUI, buildControls } from '@openplayerjs/player';
+    import { HlsMediaEngine } from '@openplayerjs/hls';
+    import { AdsPlugin } from '@openplayerjs/ads';
+
+    const events = [
+      'ads:break:start', 'ads:break:end', 'ads:ad:start', 'ads:ad:end', 'ads:impression',
+      'ads:quartile', 'ads:allAdsCompleted', 'ads:error', 'ended',
+    ];
+
+    const media = document.querySelector('#player');
+    // ?preload=none and ?ads=<AdsPlugin config as JSON> select the scenario.
+    const params = new URLSearchParams(location.search);
+    if (params.has('preload')) media.preload = params.get('preload');
+    window.adLog = [];
+    // AdsPlugin is listed first on purpose: it must still find the engine registered after it.
+    const core = new Core(media, {
+      plugins: [new AdsPlugin(JSON.parse(params.get('ads') ?? '{}')), new HlsMediaEngine({ enableInterstitialPlayback: true })],
+    });
+    window.core = core;
+    window.overlay = () => {
+      const a = getOverlayManager(core).active;
+      return a ? { id: a.id, canSeek: a.canSeek, label: a.label } : null;
+    };
+    for (const name of events) core.on(name, (data) => window.adLog.push({ name, data }));
+    // The furthest the content's position went back, and the durations the player reported.
+    window.clock = { rewind: 0, last: 0, durations: [] };
+    core.on('timeupdate', () => {
+      window.clock.rewind = Math.max(window.clock.rewind, window.clock.last - core.currentTime);
+      window.clock.last = core.currentTime;
+      const d = Math.round(core.duration);
+      if (!window.clock.durations.includes(d)) window.clock.durations.push(d);
+    });
+    createUI(core, media, buildControls({
+      top: ['progress'],
+      'bottom-left': ['play', 'time', 'volume'],
+      'bottom-right': ['fullscreen'],
+    }));
+  </script>
+</body>
+</html>
