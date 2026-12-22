@@ -50,6 +50,8 @@ Opt-out: unset means `true`. The default is set during config normalization in `
 
 The engine's own `cmd:play` handler can run after the interceptor and start the content anyway, and a viewer can press play again while the pre-roll loads. `contentHeld` keeps the content paused on every `cmd:play` and native `play` until the break resumes it, and must be cleared before that `cmd:play` is emitted: `startingBreak` is still true then. It stays set between waterfall sources, and from a linear ad to the next break of its group. A mid-roll does not hold the content while it loads.
 
+An ad's `play()` can be pending for a while (WebKit), and a pause then rejects it with `AbortError`. `startAdPlayback()` must not take that for refused autoplay, or it restarts the ad muted.
+
 ### VMAP deferral (preload="none")
 
 When `preload="none"`, the VMAP fetch starts **synchronously** at the top of the `cmd:play` handler (not in `rebuildSchedule()`). This ensures `vmapPending = true` is set before the eager-pause check runs.

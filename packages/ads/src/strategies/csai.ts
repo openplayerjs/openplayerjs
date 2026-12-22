@@ -2023,9 +2023,13 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       }
     };
 
+    let paused = false;
+    v.addEventListener('pause', () => (paused = true), { once: true });
     const p = tryPlay(false);
     if (p) {
-      p.catch(() => {
+      p.catch((err: unknown) => {
+        // Paused before it started, which is not autoplay being refused.
+        if (paused && (err as { name?: string } | undefined)?.name === 'AbortError') return;
         const p2 = tryPlay(true);
         if (p2)
           p2.catch(() => {
