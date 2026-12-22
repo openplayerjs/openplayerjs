@@ -34,7 +34,8 @@ export function setSafeHTMLFn(el: HTMLElement, html: string) {
 
   while (walker.nextNode()) {
     const node = walker.currentNode as Element;
-    if (SAFE_HTML_BLOCKED_TAGS.has(node.tagName)) {
+    // SVG and MathML elements keep the case they were written in.
+    if (SAFE_HTML_BLOCKED_TAGS.has(node.tagName.toUpperCase())) {
       toRemove.push(node);
       continue;
     }
@@ -53,7 +54,7 @@ export function setSafeHTMLFn(el: HTMLElement, html: string) {
         const isSafeDataImage = isData && /^data:image\/(png|gif|jpe?g|webp|svg\+xml);/i.test(value);
         if (isJs || isVbscript || (!isHttp && !isSafeDataImage)) node.removeAttribute(attr.name);
       }
-      if (name === 'srcdoc') node.removeAttribute(attr.name);
+      if (name === 'srcdoc' || name === 'formaction') node.removeAttribute(attr.name);
     });
   }
   toRemove.forEach((n) => n.remove());
