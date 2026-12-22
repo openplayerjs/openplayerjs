@@ -1942,7 +1942,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     change.pausedAt = Date.now();
     clearInterval(change.timer);
     this.simidSession?.pause();
-    if (this.currentBreakMeta) this.bus.emit('ads:pause', { break: this.currentBreakMeta });
+    this.bus.emit('ads:pause', { break: this.currentBreakMeta! });
   }
 
   private resumeHeldAd(): void {
@@ -1952,7 +1952,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     change.pausedAt = undefined;
     this.startAdClock();
     this.simidSession?.resume();
-    if (this.currentBreakMeta) this.bus.emit('ads:resume', { break: this.currentBreakMeta });
+    this.bus.emit('ads:resume', { break: this.currentBreakMeta! });
   }
 
   /**
@@ -1977,7 +1977,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   private adElapsedSeconds(): number {
     const change = this.adDurationChange;
     if (change?.mediaEndedAt === undefined) return this.adVideo?.currentTime || 0;
-    return (change.mediaDuration ?? 0) + ((change.pausedAt ?? Date.now()) - change.mediaEndedAt) / 1000;
+    return change.mediaDuration! + ((change.pausedAt ?? Date.now()) - change.mediaEndedAt) / 1000;
   }
 
   /** Updates the countdown for a SIMID-set duration, and ends the ad when it runs out. */
@@ -2003,7 +2003,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     }
     if (change.mediaEndedAt !== undefined) {
       this.dom.setSkipClock(elapsed);
-      if (this.currentBreakMeta) this.emitAdTime(this.currentBreakMeta, elapsed, change.mediaDuration ?? 0);
+      this.emitAdTime(this.currentBreakMeta!, elapsed, change.mediaDuration!);
       // A listener may have skipped the ad.
       if (this.adDurationChange !== change) return;
     }
@@ -2012,7 +2012,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       return;
     }
     const limit = this.cfg.simidMaxExtension;
-    if (limit > 0 && change.mediaEndedAt !== undefined && elapsed - (change.mediaDuration ?? 0) >= limit) {
+    if (limit > 0 && change.mediaEndedAt !== undefined && elapsed - change.mediaDuration! >= limit) {
       this.simidStopCode = SIMID_STOP_CODE.PLAYER_INITIATED;
       this.endAd?.();
     }

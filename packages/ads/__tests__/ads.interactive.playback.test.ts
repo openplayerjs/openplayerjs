@@ -893,6 +893,20 @@ describe('SIMID: the creative changes the ad duration', () => {
       expect(ad.updates.at(-1)).toEqual({ currentTime: 45, duration: 45, remainingTime: 0 });
     });
 
+    test('a listener can skip the held ad from ads:timeupdate', async () => {
+      const ad = await watched(-2);
+      await playMedia(ad);
+      Object.defineProperty(ad.video, 'currentTime', { value: 30, writable: true, configurable: true });
+      ad.bus.on('ads:timeupdate', () => ad.plugin.requestSkip('api'));
+
+      await elapse(250);
+      await elapse(500);
+
+      expect(ad.seen.filter((e) => e === 'ads:skip')).toHaveLength(1);
+      expect(ad.seen).toContain('ads:allAdsCompleted');
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
     test('with an unknown duration, keeps counting and omits the remaining time', async () => {
       const ad = await watched(-2);
       ad.fire('playing');
