@@ -4,6 +4,9 @@ import type { ErrorData, HlsConfig, LevelLoadedData, LevelUpdatedData } from 'hl
 import Hls from 'hls.js';
 
 const ERROR_RECOVERY_THROTTLE_MS = 3000;
+/** How often a `<video>` that says it is playing is checked for a frozen clock, and how many times. */
+const FROZEN_CLOCK_CHECK_MS = 500;
+const FROZEN_CLOCK_CHECKS = 4;
 
 // hls.js types `.on`/`.off` per-event via its `Events` enum. The generic forwarder is
 // event-agnostic, so handlers use a `never[]` param list: by parameter contravariance this
@@ -100,6 +103,25 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
     }
   }
 
+  /**
+   * WebKit can fire `playing` with data buffered and never start its clock, when `play()` came before any data and
+   * hls.js then seeks over the gap at the start of the stream (seen when several players start at once). Seeking
+   * to the same position starts it.
+   */
+  private watchFrozenClock(media: HTMLMediaElement): void {
+    clearTimeout(this.frozenClockTimer);
+    const from = media.currentTime;
+    let checks = 0;
+    const check = () => {
+      if (media.paused || media.ended || media.currentTime !== from || ++checks > FROZEN_CLOCK_CHECKS) return;
+      if (!media.seeking && media.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) media.currentTime = from;
+      this.frozenClockTimer = setTimeout(check, FROZEN_CLOCK_CHECK_MS);
+    };
+    this.frozenClockTimer = setTimeout(check, FROZEN_CLOCK_CHECK_MS);
+  }
+
+  private frozenClockTimer?: ReturnType<typeof setTimeout>;
+
   getAdapter<T = Hls>(): T | undefined {
     return this.adapter as T;
   }
@@ -165,6 +187,7 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
 
     this.addMediaListener(ctx.media, 'play', onPlay);
     this.addMediaListener(ctx.media, 'pause', onPause);
+    this.addMediaListener(ctx.media, 'playing', () => this.watchFrozenClock(ctx.media));
 
     this.commands.push(
       ctx.events.on('cmd:startLoad', () => {
@@ -318,6 +341,7 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
     this.attemptedErrorRecovery = null;
     this.recoverSwapAudioCodecTimestamp = null;
     this.session++;
+    clearTimeout(this.frozenClockTimer);
   }
 
   private onAdapterEvent(event: string, handler: HlsEventHandler) {

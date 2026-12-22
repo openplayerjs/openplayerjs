@@ -309,3 +309,67 @@ describe('HlsMediaEngine: AirPlay alongside ManagedMediaSource', () => {
     expect(ctx.media.querySelectorAll('source')).toHaveLength(0);
   });
 });
+
+describe('HlsMediaEngine: a clock that never starts (WebKit)', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  const setup = (state: Partial<Record<'paused' | 'ended' | 'seeking', boolean>> & { readyState?: number } = {}) => {
+    const ctx = createTestMediaEngineContext();
+    const media = ctx.media;
+    const seeks: number[] = [];
+    let clock = 0.12;
+    const props = { paused: false, ended: false, seeking: false, readyState: 4, ...state };
+    for (const [key, value] of Object.entries(props)) {
+      Object.defineProperty(media, key, { value, configurable: true });
+    }
+    const engine = new HlsMediaEngine();
+    engine.attach(ctx);
+    Object.defineProperty(media, 'currentTime', {
+      get: () => clock,
+      set: (t: number) => seeks.push(t),
+      configurable: true,
+    });
+    media.dispatchEvent(new Event('playing'));
+    return { engine, ctx, seeks, tick: (t: number) => (clock = t) };
+  };
+
+  test('seeks to the same position until the clock moves, then stops', () => {
+    const t = setup();
+    jest.advanceTimersByTime(1000);
+    expect(t.seeks).toEqual([0.12, 0.12]);
+    t.tick(0.3);
+    jest.advanceTimersByTime(10_000);
+    expect(t.seeks).toHaveLength(2);
+  });
+
+  test('gives up after a few tries', () => {
+    const t = setup();
+    jest.advanceTimersByTime(60_000);
+    expect(t.seeks).toHaveLength(4);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  test('leaves normal playback alone', () => {
+    const t = setup();
+    t.tick(0.6);
+    jest.advanceTimersByTime(10_000);
+    expect(t.seeks).toEqual([]);
+  });
+
+  test.each([{ paused: true }, { ended: true }, { seeking: true }, { readyState: 2 }])(
+    'does not seek when %p',
+    (state) => {
+      const t = setup(state);
+      jest.advanceTimersByTime(10_000);
+      expect(t.seeks).toEqual([]);
+    }
+  );
+
+  test('stops when the source is detached', () => {
+    const t = setup();
+    t.engine.detach(t.ctx);
+    jest.advanceTimersByTime(10_000);
+    expect(t.seeks).toEqual([]);
+  });
+});
