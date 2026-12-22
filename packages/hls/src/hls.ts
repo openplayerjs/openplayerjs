@@ -296,7 +296,7 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
       listFailed(data.interstitial, data.error);
       // A post-roll that fails this late may never open, let alone end.
       queueMicrotask(() => {
-        if (this.endHeld && !this.playingInterstitial) this.endContent(media);
+        if (this.endHeld && !this.playingInterstitial) this.endContent(media, data.interstitial);
       });
     });
     this.onAdapterEvent(Events.INTERSTITIAL_ENDED, (_: unknown, data: InterstitialEndedData) => {
@@ -307,7 +307,7 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
       const last = !schedule[scheduleIndex] && schedule.at(-1)?.event === event;
       this.playingInterstitial = null;
       send({ type: 'end', id: event.identifier });
-      if (this.endHeld || (ownedVideo && last)) this.endContent(media);
+      if (this.endHeld || (ownedVideo && last)) this.endContent(media, event);
     });
 
     // The browser may end the content just before hls.js starts a post-roll. The content is over after it.
@@ -331,19 +331,57 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
   private endHeld = false;
 
   /** hls.js re-attaches the content after a post-roll without playing it, so the browser fires no `ended`. */
-  private endContent(media: HTMLMediaElement): void {
+  private endContent(media: HTMLMediaElement, postroll?: InterstitialStartedData['event']): void {
     this.endHeld = false;
     const session = this.session;
     const settle = () => {
       clearTimeout(timer);
       media.removeEventListener('durationchange', onDuration);
-      if (session === this.session) media.dispatchEvent(new Event('ended'));
+      if (session !== this.session) return;
+      // It comes back at 0 with nothing loaded at its end, so the browser neither shows it as ended nor rewinds it.
+      if (media.duration > 0 && Number.isFinite(media.duration)) {
+        media.currentTime = media.duration;
+        media.dispatchEvent(new Event('timeupdate'));
+      }
+      this.leaveEndOnPlay(media, postroll);
+      media.dispatchEvent(new Event('ended'));
     };
+    // hls.js leaves the content detached after a post-roll with CUE="ONCE", which is no longer in its schedule.
+    queueMicrotask(() => {
+      if (session === this.session && this.adapter && !this.adapter.media) this.adapter.attachMedia(media);
+    });
     const onDuration = () => {
       if (media.duration > 0) settle();
     };
     const timer = setTimeout(settle, POSTROLL_SETTLE_MS);
     media.addEventListener('durationchange', onDuration);
+  }
+
+  /**
+   * After a post-roll hls.js still counts it as playing: it loads nothing and ignores the `<video>`'s position.
+   * When the viewer plays again, hand it the position they chose, or the start. The `<video>` has no data then,
+   * so a seek before that fires no `seeking` to act on.
+   */
+  private leaveEndOnPlay(media: HTMLMediaElement, postroll?: InterstitialStartedData['event']): void {
+    const onPlay = () => {
+      const { adapter } = this;
+      const manager = adapter?.interstitialsManager;
+      if (!adapter || media.ended) return;
+      const time = media.currentTime < media.duration - 0.1 ? media.currentTime : 0;
+      media.currentTime = time;
+      if (!postroll || manager?.playingItem?.event !== postroll) {
+        adapter.startLoad(time);
+        return;
+      }
+      // Its X-RESTRICT no longer applies: it has been watched.
+      const { restrictions } = postroll;
+      postroll.restrictions = { skip: false, jump: false };
+      manager.primary.currentTime = time;
+      postroll.restrictions = restrictions;
+      // It is due again at the end. hls.js marks it as played while leaving it.
+      postroll.hasPlayed = false;
+    };
+    this.addMediaListener(media, 'play', onPlay, { once: true });
   }
 
   getAdapter<T = Hls>(): T | undefined {

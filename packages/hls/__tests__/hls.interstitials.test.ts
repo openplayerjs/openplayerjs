@@ -13,7 +13,8 @@ type Handler = (event: string, data: unknown) => void;
 const handlers = new Map<string, Handler>();
 let withInterstitialEvents = true;
 let lastConfig: Record<string, unknown> | undefined;
-let lastHls: { startLoad: jest.Mock; stopLoad: jest.Mock; interstitialsManager: unknown } | undefined;
+let lastHls:
+  { attachMedia: jest.Mock; startLoad: jest.Mock; stopLoad: jest.Mock; interstitialsManager: unknown } | undefined;
 
 jest.mock('hls.js', () => {
   const base: Record<string, string> = {
@@ -361,6 +362,45 @@ describe('HlsMediaEngine — HLS Interstitials', () => {
       await Promise.resolve();
       jest.runAllTimers();
       expect(t.ended).toHaveBeenCalledTimes(1);
+    });
+
+    describe('playing again after it', () => {
+      const setupEnded = async (playing: boolean) => {
+        const t = setupPostroll({ restrictions: { skip: true, jump: true } });
+        const primary = { currentTime: 12 };
+        const manager = {
+          schedule: [{}, { event: t.event }],
+          playingItem: playing ? { event: t.event } : null,
+          primary,
+        };
+        if (lastHls) lastHls.interstitialsManager = manager;
+        t.run();
+        await Promise.resolve();
+        Object.defineProperty(t.media, 'duration', { value: 12, configurable: true });
+        t.media.dispatchEvent(new Event('durationchange'));
+        expect(t.media.currentTime).toBe(12);
+        return { ...t, primary };
+      };
+
+      test.each([
+        [undefined, 0],
+        [7, 7],
+      ])('hands hls.js the position (seek to %p)', async (seek, expected) => {
+        const t = await setupEnded(true);
+        if (seek !== undefined) t.media.currentTime = seek;
+        t.media.dispatchEvent(new Event('play'));
+        expect(t.media.currentTime).toBe(expected);
+        expect(t.primary.currentTime).toBe(expected);
+        // Due again at the end, with its restrictions intact.
+        expect(t.event).toMatchObject({ hasPlayed: false, restrictions: { skip: true, jump: true } });
+      });
+
+      test('re-attaches and loads the content when hls.js dropped the post-roll (CUE="ONCE")', async () => {
+        const t = await setupEnded(false);
+        expect(lastHls?.attachMedia).toHaveBeenLastCalledWith(t.media);
+        t.media.dispatchEvent(new Event('play'));
+        expect(lastHls?.startLoad).toHaveBeenLastCalledWith(0);
+      });
     });
 
     test('going back into the content drops the held end', async () => {

@@ -172,11 +172,15 @@ test.describe('Ads — HLS Interstitials', () => {
       page,
       'ID="last",START-DATE="2026-01-01T00:00:12.000Z",CUE="POST",DURATION=4.0,X-ASSET-URI="ad.m3u8"'
     );
-    expect(names(await playToEnd(page))).toEqual([
-      'ads:break:start last',
-      'ads:break:end last',
-      'ads:allAdsCompleted',
-      'ended',
-    ]);
+    const viewing = ['ads:break:start last', 'ads:break:end last', 'ads:allAdsCompleted', 'ended'];
+    expect(names(await playToEnd(page))).toEqual(viewing);
+
+    // Playing again, from near the end to keep this short, shows the content and the post-roll again.
+    await page.evaluate(() => {
+      const { core } = window as unknown as { core: { currentTime: number; play(): Promise<void> } };
+      core.currentTime = 9;
+      void core.play();
+    });
+    await expect.poll(async () => names(await log(page)), { timeout: 20_000 }).toEqual([...viewing, ...viewing]);
   });
 });
