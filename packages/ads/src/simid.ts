@@ -238,7 +238,9 @@ export class SimidSession extends SimidRpcChannel {
 
       case SIMID_CREATIVE.REQUEST_RESIZE:
         this.sendResolve(incomingId);
-        void this.resize(this.iframe.offsetWidth || window.innerWidth, this.iframe.offsetHeight || window.innerHeight);
+        this.resize(this.iframe.offsetWidth || window.innerWidth, this.iframe.offsetHeight || window.innerHeight).catch(
+          () => undefined
+        );
         break;
 
       case SIMID_CREATIVE.EXPAND_NONLINEAR: {

@@ -316,7 +316,8 @@ at load) is dropped. A cue that comes due while an ad plays waits for it. The br
 after the cue id, and after the ad the content moves past the break the ad replaced (`plannedDuration`),
 as far as the stream is seekable.
 `HybridAdStrategy` extends `CsaiAdStrategy`, so every CSAI option (`breaks`, `requestInterceptor`,
-`labels`, `omid`, etc.) is available alongside the two required hybrid fields.
+`labels`, `omid`, etc.) is available alongside the two required hybrid fields. An option set in several places is
+taken from `hybrid`, then `csai`, then the top level.
 
 #### Minimal setup
 
@@ -549,7 +550,7 @@ All fields are optional. When provided under `csai`, these override the flat equ
 | `nonLinearContainer`      | `HTMLElement`                                                 | —                                  | Where non-linear (overlay) ads are shown                                                                                                                                                  |
 | `nonLinearSelector`       | `string`                                                      | —                                  | CSS selector for the non-linear container (used when `nonLinearContainer` is not provided)                                                                                                |
 | `allowNativeControls`     | `boolean`                                                     | `false`                            | Show the browser's own controls on the ad video                                                                                                                                           |
-| `resumeContent`           | `boolean`                                                     | `true`                             | Resume content playback after a non-postroll break ends                                                                                                                                   |
+| `resumeContent`           | `boolean`                                                     | `true`                             | Resume content playback after a non-postroll break ends. When no ad played, content the viewer started plays either way                                                                   |
 | `preferredMediaTypes`     | `string[]`                                                    | `['video/mp4', 'video/webm', ...]` | Ordered list of media MIME types for selecting the ad media file. Types the browser cannot play are passed over; of the rest, the narrowest rendition at least as wide as the player wins |
 | `breakTolerance`          | `number`                                                      | `0.25`                             | Seconds of tolerance when matching a midroll cue point to the current time                                                                                                                |
 | `adSourcesMode`           | `'waterfall' \| 'playlist'`                                   | `'waterfall'`                      | How multiple sources in a break are handled. See below                                                                                                                                    |
@@ -587,13 +588,13 @@ Extends `CsaiAdConfig` with two required fields:
 
 ### `AdsBreakConfig`
 
-| Field     | Type                                | Description                                                                                        |
-| --------- | ----------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `at`      | `'preroll' \| 'postroll' \| number` | When to play the break. Numbers are seconds from content start                                     |
-| `source`  | `AdsSource`                         | Single VAST/VMAP/NONLINEAR source                                                                  |
-| `sources` | `AdsSource[]`                       | Multiple sources (used with `adSourcesMode`)                                                       |
-| `id`      | `string`                            | Optional break ID. Breaks whose `id` contains `"bumper"` (case-insensitive) are treated as bumpers |
-| `once`    | `boolean`                           | Play this break only once per page load                                                            |
+| Field     | Type                                | Description                                                                                                                                                                                       |
+| --------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `at`      | `'preroll' \| 'postroll' \| number` | When to play the break. Numbers are seconds from content start                                                                                                                                    |
+| `source`  | `AdsSource`                         | Single VAST/VMAP/NONLINEAR source                                                                                                                                                                 |
+| `sources` | `AdsSource[]`                       | Multiple sources (used with `adSourcesMode`)                                                                                                                                                      |
+| `id`      | `string`                            | Optional break ID. Breaks whose `id` contains `"bumper"` (case-insensitive) are treated as bumpers                                                                                                |
+| `once`    | `boolean`                           | Default `true`: play this break only once per source. `false`: play it again each time the content reaches it: a mid-roll after a seek back, a pre-roll or post-roll when the content is replayed |
 
 ### `AdsSource`
 
@@ -690,28 +691,28 @@ core.on('ads:error', ({ reason, error }) => {
 
 ### Event reference
 
-| Event                         | Payload                                                          | When it fires                                                                                                 |
-| ----------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `ads:requested`               | `string` (URL or `'[xml]'`)                                      | An ad tag request was sent                                                                                    |
-| `ads:loaded`                  | `{ break: { id, kind }, count }`                                 | VAST/VMAP parsed; ads are ready                                                                               |
-| `ads:break:start`             | `{ id, kind, at? }`                                              | An ad break is starting; content pauses                                                                       |
-| `ads:break:end`               | `{ id, kind, at? }`                                              | An ad break finished; content resumes                                                                         |
-| `ads:ad:start`                | `{ break: { id, kind }, index, sequence? }`                      | An individual ad started                                                                                      |
-| `ads:ad:end`                  | `{ break: { id, kind }, index, sequence? }`                      | An individual ad finished                                                                                     |
-| `ads:impression`              | `{ break: { id, kind }, index?, event? }`                        | First frame of an ad shown (with the VAST impression)                                                         |
-| `ads:quartile`                | `{ breakId, quartile: 25\|50\|75\|100 }`                         | Playback reached 25 / 50 / 75 / 100 %                                                                         |
-| `ads:timeupdate`              | `{ break: { id, kind }, currentTime, remainingTime?, duration }` | Ad time updated                                                                                               |
-| `ads:duration`                | `{ break: { id, kind }, duration }`                              | Ad total duration became known                                                                                |
-| `ads:skip`                    | `{ break: { id, kind } \| null, reason }`                        | Ad was skipped                                                                                                |
-| `ads:clickthrough`            | `{ break: { id, kind }, url }`                                   | User clicked the ad                                                                                           |
-| `ads:pause`                   | `{ break: { id, kind } }`                                        | Ad was paused                                                                                                 |
-| `ads:resume`                  | `{ break: { id, kind } }`                                        | Paused ad was resumed                                                                                         |
-| `ads:mute`                    | `{ break: { id, kind } }`                                        | Ad was muted                                                                                                  |
-| `ads:unmute`                  | `{ break: { id, kind } }`                                        | Ad was unmuted                                                                                                |
-| `ads:volumeChange`            | `{ break: { id, kind }, volume, muted }`                         | Volume changed during ad                                                                                      |
-| `ads:allAdsCompleted`         | `{ break: { id, kind } }`                                        | All scheduled breaks have finished                                                                            |
-| `ads:adblocker:ssai_fallback` | `{ break: { id, kind } }`                                        | Client-side ads were blocked; now SSAI                                                                        |
-| `ads:error`                   | `{ reason?, error?, message?, owner? }`                          | Error during request, parse, or playback (`reason`: `'timeout'`, `'media_timeout'`, `'vmap_parse_failed'`, …) |
+| Event                         | Payload                                                          | When it fires                                                                                                                  |
+| ----------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `ads:requested`               | `string` (URL or `'[xml]'`)                                      | An ad tag request was sent                                                                                                     |
+| `ads:loaded`                  | `{ break: { id, kind }, count }`                                 | VAST/VMAP parsed; ads are ready                                                                                                |
+| `ads:break:start`             | `{ id, kind, at? }`                                              | An ad break is starting; content pauses                                                                                        |
+| `ads:break:end`               | `{ id, kind, at? }`                                              | An ad break finished; content resumes                                                                                          |
+| `ads:ad:start`                | `{ break: { id, kind }, index, sequence? }`                      | An individual ad started                                                                                                       |
+| `ads:ad:end`                  | `{ break: { id, kind }, index, sequence? }`                      | An individual ad finished                                                                                                      |
+| `ads:impression`              | `{ break: { id, kind }, index?, event? }`                        | First frame of an ad shown (with the VAST impression)                                                                          |
+| `ads:quartile`                | `{ breakId, quartile: 0\|25\|50\|75\|100 }`                      | Playback reached 25 / 50 / 75 / 100 % (`0`: first frame, client-side ads only)                                                 |
+| `ads:timeupdate`              | `{ break: { id, kind }, currentTime, remainingTime?, duration }` | Ad time updated                                                                                                                |
+| `ads:duration`                | `{ break: { id, kind }, duration }`                              | Ad total duration became known                                                                                                 |
+| `ads:skip`                    | `{ break: { id, kind } \| null, reason }`                        | Ad was skipped                                                                                                                 |
+| `ads:clickthrough`            | `{ break: { id, kind }, url }`                                   | User clicked the ad                                                                                                            |
+| `ads:pause`                   | `{ break: { id, kind } }`                                        | Ad was paused                                                                                                                  |
+| `ads:resume`                  | `{ break: { id, kind } }`                                        | Paused ad was resumed                                                                                                          |
+| `ads:mute`                    | `{ break: { id, kind } }`                                        | Ad was muted                                                                                                                   |
+| `ads:unmute`                  | `{ break: { id, kind } }`                                        | Ad was unmuted                                                                                                                 |
+| `ads:volumeChange`            | `{ break: { id, kind }, volume, muted }`                         | Volume changed during ad                                                                                                       |
+| `ads:allAdsCompleted`         | `{ break: { id, kind } }`                                        | All scheduled breaks have finished                                                                                             |
+| `ads:adblocker:ssai_fallback` | `{ break: { id, kind } }`                                        | Client-side ads were blocked; now SSAI                                                                                         |
+| `ads:error`                   | `{ reason?, error?, message?, owner? }`                          | Error during request, parse, or playback (`reason`: `'timeout'`, `'media_timeout'`, `'media_error'`, `'vmap_parse_failed'`, …) |
 
 `kind` is `'preroll' | 'midroll' | 'postroll' | 'auto' | 'manual'` for CSAI/Hybrid, `'ssai'` for SSAI, or
 `'interstitial'` for HLS Interstitials.
@@ -731,6 +732,10 @@ new AdsPlugin({
   },
 });
 ```
+
+For client-side ads, `request` is each ad tag (`metadata.url`), `impression` and `quartile` (25/50/75/100) come once
+per ad, `skip` when an ad is skipped, and `error` for each `ads:error`. `complete` comes once per break of linear ads, and only
+if none of its ads was skipped or failed.
 
 ---
 

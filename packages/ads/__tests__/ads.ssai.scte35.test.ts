@@ -266,3 +266,40 @@ describe('SSAI — lifecycle', () => {
     expect(getOverlayManager(t.core).active).toBeNull();
   });
 });
+
+describe('SSAI — cues listed again while still active', () => {
+  const start = (id: string, eventId: number, typeId: number) =>
+    dateRange(id, 'SCTE35-CMD', timeSignal([{ eventId, typeId }]).slice().buffer);
+
+  test('an ad is one impression, however often its cue is listed', () => {
+    const t = makeStrategy();
+    const break_ = start('po', 1, 0x34);
+    const ad1 = start('ad1', 2, 0x30);
+    const other = cue('id3', 12, 13, { value: { key: 'TIT2', data: 'x' } });
+    t.cues(break_, ad1);
+    t.cues(break_, ad1, other);
+    t.cues(break_, ad1);
+    expect(t.log).toEqual(['break:start', 'ad:start', 'impression']);
+  });
+
+  test('the first ad starting and ending again does not touch the second', () => {
+    const t = makeStrategy();
+    const break_ = start('po', 1, 0x34);
+    const ad1 = [start('ad1', 2, 0x30), start('ad1-end', 2, 0x31)];
+    t.cues(break_, ad1[0]);
+    t.cues(break_, ...ad1);
+    t.cues(break_, ...ad1, start('ad2', 3, 0x30));
+    t.cues(break_, ...ad1, start('ad2', 3, 0x30));
+    expect(t.log.filter((e) => e === 'impression')).toHaveLength(2);
+    expect(t.log.filter((e) => e === 'ad:end')).toHaveLength(1);
+  });
+
+  test('an ad cue still active after its break ended does not open a break', () => {
+    const t = makeStrategy();
+    const ad1 = start('ad1', 2, 0x30);
+    t.cues(start('po', 1, 0x34), ad1);
+    t.cues(ad1, start('po-end', 1, 0x35));
+    t.cues(ad1);
+    expect(t.log.filter((e) => e === 'break:start')).toHaveLength(1);
+  });
+});

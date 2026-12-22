@@ -362,6 +362,7 @@ export class AdDomManager {
     const iframeRes =
       companion?.iFrameResource ||
       companion?.IFrameResource ||
+      companion?.iframeResources?.[0] ||
       companion?.iFrameResources?.[0] ||
       companion?.IFrameResources?.[0];
     const htmlRes =

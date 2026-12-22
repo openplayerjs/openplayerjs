@@ -1,6 +1,14 @@
 import VMAP from '@dailymotion/vmap';
 import type { PluginContext } from '@openplayerjs/core';
-import type { AdsBreakConfig, AdsPluginConfig, AdsSource, AdsSourceType, VastInput, VastParsed } from './types';
+import type {
+  AdsBreakConfig,
+  AdsPluginConfig,
+  AdsSource,
+  AdsSourceType,
+  BreakAt,
+  VastInput,
+  VastParsed,
+} from './types';
 import { withTimeout } from './ad-tag';
 import { parseTimecodeToSeconds } from './vast-parser';
 
@@ -105,6 +113,15 @@ export class AdScheduler {
   vmapLoadPromise: Promise<void> | null = null;
   pendingVmapSrc?: string;
 
+  /** `once: false` breaks played in the current pass over the content, with their cue points. */
+  private playedThisPass = new Map<string, BreakAt>();
+  /** Where the content ended, until it is played again. */
+  private endedAt?: number;
+  /** An ad-blocker fallback replaced the schedule: the configured breaks and sources no longer count. */
+  private replaced = false;
+  /** Bumped by `reset()`: a VMAP response for an earlier source is dropped. */
+  private generation = 0;
+
   // resolvedBreaks/cfg.breaks entries are never mutated after creation (source/sources/id
   // are fixed at construction), so the derived input/sourceType/id triple is safe to cache
   // by object identity. getDueMidrollBreaks runs on every native `timeupdate` while content
@@ -173,25 +190,77 @@ export class AdScheduler {
     return this.resolveBreakMeta(b).id;
   }
 
+  /** Whether a break has had its turn: for good, or with `once: false` until the content reaches it again. */
+  isSpent(b: AdsBreakConfig, id = this.getBreakId(b)): boolean {
+    return b.once !== false ? this.playedBreaks.has(id) : this.playedThisPass.has(id);
+  }
+
+  markPlayed(b: AdsBreakConfig): void {
+    const id = this.getBreakId(b);
+    if (b.once !== false) this.playedBreaks.add(id);
+    else this.playedThisPass.set(id, b.at);
+  }
+
+  /** The content's playhead moved: `once: false` breaks it is now before can play again. */
+  contentAt(time: number): void {
+    const tolerance = this.cfg.breakTolerance ?? 0.25;
+    if (this.endedAt !== undefined && time < this.endedAt - tolerance) {
+      this.contentRestarted();
+      return;
+    }
+    for (const [id, at] of this.playedThisPass) {
+      if (typeof at === 'number' && time < at - tolerance) this.playedThisPass.delete(id);
+    }
+  }
+
+  /**
+   * The content is asked to play. Replaying it starts a new pass, whether it is still at its end or, as with
+   * the play button, was rewound just before: no `timeupdate` has reported that yet.
+   */
+  contentPlays(time: number, ended: boolean): void {
+    if (ended && this.endedAt !== undefined) this.contentRestarted();
+    else this.contentAt(time);
+  }
+
+  contentEnded(time: number): void {
+    this.endedAt = time;
+  }
+
+  private contentRestarted(): void {
+    this.endedAt = undefined;
+    this.playedThisPass.clear();
+  }
+
+  /** Swaps the whole schedule, the configured breaks and sources included, for `breaks`. */
+  replaceSchedule(breaks: AdsBreakConfig[]): void {
+    this.resolvedBreaks = [...breaks];
+    this.pendingPercentBreaks = [];
+    this.replaced = true;
+  }
+
   getPrerollBreak(): AdsBreakConfig | undefined {
     for (const b of this.resolvedBreaks) {
       if (b.at !== 'preroll') continue;
       const { input, id } = this.resolveBreakMeta(b);
       if (!input) continue;
-      if (b.once !== false && this.playedBreaks.has(id)) continue;
+      if (this.isSpent(b, id)) continue;
       return b;
     }
+
+    if (this.replaced) return undefined;
 
     for (const b of this.cfg.breaks) {
       if (b.at !== 'preroll') continue;
       const { input, id } = this.resolveBreakMeta(b);
       if (!input) continue;
-      if (b.once !== false && this.playedBreaks.has(id)) continue;
+      if (this.isSpent(b, id)) continue;
       return b;
     }
 
+    // `rebuild()` already made prerolls of the sources, a waterfall's backups included.
+    const madeFromSources = !this.cfg.breaks.length && this.resolvedBreaks.some((b) => b.at === 'preroll');
     const hasExplicitPrerolls = this.cfg.breaks.some((b) => b.at === 'preroll');
-    if (!hasExplicitPrerolls) {
+    if (!hasExplicitPrerolls && !madeFromSources) {
       const primary = this.getPrimaryVastLikeSource();
       if (primary?.src) {
         const b: AdsBreakConfig = { at: 'preroll', source: { type: primary.type, src: primary.src }, once: true };
@@ -207,7 +276,7 @@ export class AdScheduler {
       if (b.at !== 'postroll') continue;
       const { input, id } = this.resolveBreakMeta(b);
       if (!input) continue;
-      if (b.once !== false && this.playedBreaks.has(id)) continue;
+      if (this.isSpent(b, id)) continue;
       return b;
     }
     return undefined;
@@ -231,7 +300,7 @@ export class AdScheduler {
       if (typeof b.at !== 'number') continue;
       const { input, id } = this.resolveBreakMeta(b);
       if (!input) continue;
-      if (b.once !== false && this.playedBreaks.has(id)) continue;
+      if (this.isSpent(b, id)) continue;
       if (currentTime + (this.cfg.breakTolerance ?? 0.25) >= b.at) due.push(b);
     }
     due.sort((a, b) => (a.at as number) - (b.at as number));
@@ -291,6 +360,7 @@ export class AdScheduler {
   }
 
   async loadVmapAndMerge(existing: AdsBreakConfig[], vmapSrc?: string) {
+    const { generation } = this;
     let requestedSrc = '';
     try {
       const src = (vmapSrc || this.getSource('VMAP')?.src || '').trim();
@@ -306,6 +376,7 @@ export class AdScheduler {
             }),
             this.requestTimeout
           );
+      if (generation !== this.generation) return;
 
       const xmlDoc = new DOMParser().parseFromString(xmlText, 'text/xml');
       const vmapBreaks: AdsBreakConfig[] = [];
@@ -393,10 +464,11 @@ export class AdScheduler {
 
       this.resolvedBreaks = [...existing, ...vmapBreaks];
     } catch (err) {
+      if (generation !== this.generation) return;
       this.warn('VMAP load/parse failed', err);
       await this.onVmapError(err, requestedSrc);
     } finally {
-      this.vmapPending = false;
+      if (generation === this.generation) this.vmapPending = false;
     }
   }
 
@@ -470,6 +542,9 @@ export class AdScheduler {
   }
 
   reset() {
+    this.generation++;
+    this.replaced = false;
+    this.contentRestarted();
     this.playedBreaks.clear();
     this.vmapLoadPromise = null;
     this.vmapPending = false;

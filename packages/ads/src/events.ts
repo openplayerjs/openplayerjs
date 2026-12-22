@@ -24,7 +24,8 @@ declare module '@openplayerjs/core' {
     'ads:ad:start': { break: AdBreakRef; index: number; sequence?: number };
     'ads:ad:end': { break: AdBreakRef; index: number; sequence?: number };
     'ads:impression': { break: AdBreakRef; index?: number; event?: unknown };
-    'ads:quartile': { breakId: string; quartile: 25 | 50 | 75 | 100 };
+    /** `0` is the ad's first frame, for client-side ads only. */
+    'ads:quartile': { breakId: string; quartile: 0 | 25 | 50 | 75 | 100 };
     'ads:timeupdate': { break: AdBreakRef; currentTime: number; remainingTime?: number; duration: number };
     'ads:duration': { break: AdBreakRef; duration: number };
     'ads:skip': { break: AdBreakRef | null; reason: string };

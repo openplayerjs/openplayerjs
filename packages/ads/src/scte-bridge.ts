@@ -29,6 +29,8 @@ export class ScteBridge {
   private readonly seen = new Set<string>();
   private pending: ScteOutCue[] = [];
   private playing = false;
+  /** Bumped by a new source and `destroy()`: a cue being resolved for an earlier one is dropped. */
+  private generation = 0;
   private readonly unsubs: (() => void)[] = [];
 
   constructor(
@@ -58,6 +60,8 @@ export class ScteBridge {
     }
     this.unsubs.push(
       ctx.events.on('source:set', () => {
+        this.generation++;
+        this.playing = false;
         this.seen.clear();
         this.pending = [];
       })
@@ -65,6 +69,7 @@ export class ScteBridge {
   }
 
   destroy(): void {
+    this.generation++;
     for (const off of this.unsubs.splice(0)) off();
     this.pending = [];
   }
@@ -99,15 +104,22 @@ export class ScteBridge {
   }
 
   private async trigger(cue: ScteOutCue): Promise<void> {
+    const { generation } = this;
     this.playing = true;
     try {
       const url = await this.resolveUrl(cue);
-      if (!url) return;
+      if (!url || generation !== this.generation) return;
       const played = await this.deps.play(url, cue);
-      if (played) this.skipBreak(cue);
+      if (played && generation === this.generation) this.skipBreak(cue);
+    } catch (error) {
+      if (generation !== this.generation) return;
+      const message = error instanceof Error ? error.message : String(error);
+      this.ctx.events.emit('ads:error', { message, error });
     } finally {
-      this.playing = false;
-      this.check();
+      if (generation === this.generation) {
+        this.playing = false;
+        this.check();
+      }
     }
   }
 
