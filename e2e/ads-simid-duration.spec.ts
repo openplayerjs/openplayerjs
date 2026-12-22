@@ -94,12 +94,15 @@ test.describe('Ads — SIMID ad duration', () => {
       await serveAds(page, {
         pre: vast({ id: 'ad', media: LONG_AD_CLIP, simid: CREATIVE, skipOffset: skipOffset as string | undefined }),
       });
+      const received: string[] = [];
+      page.on('console', (message) => received.push(message.text()));
       await openPlayer(page, {
         ...config,
         breaks: [{ id: 'pre', at: 'preroll', source: { type: 'VAST', src: `${ADS}/pre` } }],
       });
       await page.click(sel.play);
-      await waitForAdEvent(page, 'ads:quartile');
+      // The ad can start before its creative has loaded.
+      await expect.poll(() => received, { timeout: 15_000 }).toContain('simid:SIMID:Player:startCreative');
       const creative = page.frame({ url: CREATIVE })!;
       const post = (type: string, args = {}) =>
         creative.evaluate(
