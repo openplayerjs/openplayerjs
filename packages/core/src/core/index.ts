@@ -42,7 +42,9 @@ export class Core {
   private readyPromise?: Promise<void>;
   private readyResolve?: () => void;
   private readyReject?: (e?: unknown) => void;
-  private playRequestPromise?: Promise<void>;
+  /** Playback was asked for and not paused since. Carries over to the next source on fallback. */
+  private playRequested = false;
+  private destroyed = false;
 
   constructor(media: HTMLMediaElement | string, config: PlayerConfig = {}) {
     if (typeof media === 'string') {
@@ -150,12 +152,11 @@ export class Core {
       this.isLive = false;
       this.state.transition('idle');
       this._currentTime = 0;
-      this.readyPromise = undefined;
-      this.readyResolve = undefined;
-      this.readyReject = undefined;
-      this.playRequestPromise = undefined;
+      this.playRequested = false;
+      // A pending promise is kept, so that whoever awaits it is answered by the new source.
+      if (!this.readyResolve) this.readyPromise = undefined;
 
-      queueMicrotask(() => this.load());
+      queueMicrotask(() => this.loadOrFail());
     }
   }
 
@@ -205,7 +206,11 @@ export class Core {
   }
 
   load() {
-    if (this.state.current !== 'idle') return;
+    if (this.destroyed) return;
+    // Nothing could play the sources last time, but an engine may have been registered since.
+    const retry = this.state.current === 'error' && !this.activeEngine;
+    if (this.state.current !== 'idle' && !retry) return;
+    if (retry) this.readyPromise = undefined;
 
     this.isLive = false;
     this.emit('cmd:startLoad');
@@ -226,10 +231,12 @@ export class Core {
 
     this.activeEngine.attach(this.playerContext);
 
-    this.emit('cmd:setVolume', this._volume);
-    this.emit('cmd:setMuted', this._muted);
-    this.emit('cmd:setRate', this._playbackRate);
-    if (this._currentTime !== 0) this.emit('cmd:seek', this._currentTime);
+    // Read first: an iframe surface reports each change at once, which overwrites the cached values not yet sent.
+    const { _volume: volume, _muted: muted, _playbackRate: rate, _currentTime: time } = this;
+    this.emit('cmd:setVolume', volume);
+    this.emit('cmd:setMuted', muted);
+    this.emit('cmd:setRate', rate);
+    if (time !== 0) this.emit('cmd:seek', time);
   }
 
   async whenReady(): Promise<void> {
@@ -250,22 +257,17 @@ export class Core {
   }
 
   async play() {
-    if (this.playRequestPromise) return this.playRequestPromise;
-
     if (!this.activeEngine) this.load();
 
     // Emit cmd:play synchronously while the user-gesture task is still active.
     // Browsers (especially Safari) require media.play() to be called in the same
     // microtask/task as the user interaction; any await before this would cause
     // the autoplay policy to reject the play() call on unmuted media.
+    // Emit on every call, even while loading: an earlier one may have been blocked.
     this.emit('cmd:play');
 
     // Await readiness for state-machine consistency (does not re-emit cmd:play).
-    this.playRequestPromise = this.whenReady().finally(() => {
-      this.playRequestPromise = undefined;
-    });
-
-    return this.playRequestPromise;
+    return this.whenReady();
   }
 
   async determineAutoplaySupport(): Promise<{ autoplay: boolean; muted: boolean }> {
@@ -278,6 +280,8 @@ export class Core {
     const media = this.media;
     const defaultVol = media.volume;
     const defaultMuted = media.muted;
+    // Playback that is already running must survive the probe.
+    const pauseProbe = media.paused ? () => media.pause() : () => undefined;
 
     const restore = () => {
       try {
@@ -302,7 +306,7 @@ export class Core {
           const playPromise = media.play();
           if (playPromise !== undefined) await playPromise;
           try {
-            media.pause();
+            pauseProbe();
           } catch {
             // ignore
           }
@@ -324,7 +328,7 @@ export class Core {
             const playPromiseMuted = media.play();
             if (playPromiseMuted !== undefined) await playPromiseMuted;
             try {
-              media.pause();
+              pauseProbe();
             } catch {
               // ignore
             }
@@ -348,13 +352,14 @@ export class Core {
   }
 
   pause() {
-    if (this.state.current === 'idle' || this.state.current === 'loading') {
-      return;
-    }
+    this.playRequested = false;
+    // While loading there may be a play() to call off, so only a player with nothing loaded ignores this.
+    if (this.state.current === 'idle') return;
     this.emit('cmd:pause');
   }
 
   destroy() {
+    this.destroyed = true;
     this.events.emit('player:destroy');
     if (this.playerContext) this.activeEngine?.detach?.(this.playerContext);
     this.playerContext = null;
@@ -419,16 +424,32 @@ export class Core {
     return this;
   }
 
+  /** For loads nobody awaits: a failure is reported as `error`, like any other source that cannot be played. */
+  private loadOrFail() {
+    try {
+      this.load();
+    } catch (e) {
+      this.events.emit('error', e as MediaError | null);
+    }
+  }
+
   private tryNextSource(): boolean {
-    if (!this.config.sourceFallback || !this.detectedSources || this.detectedSources.length <= 1) {
+    if (!this.config.sourceFallback || !this.detectedSources) return false;
+
+    // The source in use is not always the first one: load() skips those no engine can play.
+    const active = this.playerContext?.activeSource;
+    const index = active ? Math.max(0, this.detectedSources.indexOf(active)) : 0;
+    const failed = this.detectedSources[index]?.src;
+    const remaining = this.detectedSources.slice(index + 1);
+
+    let next: string;
+    try {
+      next = this.resolveMediaEngine(remaining).source.src;
+    } catch {
       return false;
     }
 
-    const failed = this.detectedSources[0].src;
-    const next = this.detectedSources[1].src;
-
-    // Drop the failed source; the next one becomes index 0.
-    this.detectedSources = this.detectedSources.slice(1);
+    this.detectedSources = remaining;
 
     if (this.playerContext) {
       try {
@@ -447,7 +468,15 @@ export class Core {
     this.state.transition('idle');
 
     this.events.emit('source:fallback', { failed, next });
-    this.load();
+    try {
+      this.load();
+    } catch {
+      return this.tryNextSource();
+    }
+
+    // An engine that fails while attaching has already moved on to another source, or run out of them.
+    const settled = this.detectedSources !== remaining || (this.state.current as PlaybackState) === 'error';
+    if (this.playRequested && !settled) this.emit('cmd:play');
     return true;
   }
 
@@ -512,11 +541,24 @@ export class Core {
 
     // IMPORTANT: state transitions only on observed playback events (not on commands).
     this.events.on('playing', () => this.state.transition('playing'));
-    this.events.on('pause', () => this.state.transition('paused'));
+    this.events.on('pause', () => {
+      this.playRequested = false;
+      this.state.transition('paused');
+    });
     this.events.on('waiting', () => this.state.transition('waiting'));
     this.events.on('seeking', () => this.state.transition('seeking'));
     this.events.on('seeked', () => this.state.transition('ready'));
-    this.events.on('ended', () => this.state.transition('ended'));
+    this.events.on('ended', () => {
+      this.playRequested = false;
+      this.state.transition('ended');
+    });
+
+    this.events.on('cmd:play', () => {
+      this.playRequested = true;
+    });
+    this.events.on('cmd:pause', () => {
+      this.playRequested = false;
+    });
 
     this.events.on('error', (e: MediaError | null) => {
       if (this.tryNextSource()) return;
@@ -627,14 +669,15 @@ export class Core {
   }
 
   private maybeAutoLoad() {
-    if (this.state.current !== 'idle') return;
+    if (this.destroyed || this.state.current !== 'idle') return;
 
     const hasEngines = this.plugins.all().some((p) => p.capabilities?.includes('media-engine'));
     if (!hasEngines) return;
 
     const sources = this.readMediaSources(this.media);
     if (sources.length === 0) return;
-    this.detectedSources = sources;
+    // A `src` set since construction wins over the markup.
+    if (!this._src) this.detectedSources = sources;
 
     // Capture autoplay intent before we clear the src attribute.
     const wantsAutoplay = this.media.autoplay;
@@ -644,20 +687,20 @@ export class Core {
       sources.forEach((s) => s.remove());
       if (this.media.getAttribute('src')) this.media.removeAttribute('src');
       if (this.media.src) this.media.src = '';
-
-      this.load();
-
-      if (wantsAutoplay) {
-        // Programmatic media.load() above resets the element and causes some browsers
-        // (notably Chromium) not to re-trigger native autoplay after the src is restored.
-        // Disable the autoplay attribute to prevent a native-vs-plugin race, then
-        // propagate the play intent through Core's event system so plugins (e.g. AdsPlugin)
-        // can intercept the preroll before content begins.
-        this.media.autoplay = false;
-        queueMicrotask(() => this.emit('cmd:play'));
-      }
     } catch {
       // best effort; don't block attach
+    }
+
+    this.loadOrFail();
+
+    if (wantsAutoplay && (this.state.current as PlaybackState) !== 'error') {
+      // Programmatic media.load() above resets the element and causes some browsers
+      // (notably Chromium) not to re-trigger native autoplay after the src is restored.
+      // Disable the autoplay attribute to prevent a native-vs-plugin race, then
+      // propagate the play intent through Core's event system so plugins (e.g. AdsPlugin)
+      // can intercept the preroll before content begins.
+      this.media.autoplay = false;
+      queueMicrotask(() => this.emit('cmd:play'));
     }
   }
 }

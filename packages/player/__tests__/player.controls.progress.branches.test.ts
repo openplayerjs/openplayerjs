@@ -106,9 +106,25 @@ describe('ProgressControl branch coverage', () => {
     buffer.value = 60;
 
     p.events.emit('ended');
-    expect(slider.max).toBe('0');
+    expect(slider.max).toBe('50');
+    expect(slider.value).toBe('0');
     expect(buffer.value).toBe(0);
     expect(slider.style.backgroundSize).toBe('0% 100%');
+  });
+
+  test('the slider still seeks after the end', () => {
+    const p = makeCore();
+    setDuration(p.media, 50);
+    const el = createProgressControl().create(p);
+    document.body.appendChild(el);
+    const slider = nn(el.querySelector('input[type="range"]')) as HTMLInputElement;
+    p.media.currentTime = 50;
+    p.events.emit('timeupdate');
+    p.events.emit('ended');
+
+    slider.value = '20';
+    slider.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(p.currentTime).toBe(20);
   });
 
   test('rail tap-to-seek works when tap lands on progress overlays (mobile touchstart)', () => {

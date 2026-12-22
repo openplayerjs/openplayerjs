@@ -497,6 +497,21 @@ describe('HlsMediaEngine — HLS Interstitials', () => {
     );
   });
 
+  test('preload="none": the content put back after an ad is not taken for a media error recovery', () => {
+    const { ctx, media } = setup('none');
+    const event = makeEvent({ appendInPlace: false });
+    fire('MEDIA_ATTACHED', {});
+    fire('hlsInterstitialAssetStarted', { event, asset: { uri: 'a.m3u8' }, assetListIndex: 0, player: {} });
+    Object.defineProperty(media, 'readyState', { value: 4, configurable: true });
+    media.currentTime = 3;
+    media.dispatchEvent(new Event('timeupdate'));
+    fire('hlsInterstitialEnded', { event, schedule: [{ event }, {}], scheduleIndex: 1 });
+    Object.defineProperty(media, 'readyState', { value: 0, configurable: true });
+    fire('MEDIA_ATTACHED', {});
+    expect(lastHls?.startLoad).not.toHaveBeenCalled();
+    ctx.media.remove();
+  });
+
   test('an interstitial at the live edge does not end a live stream', () => {
     jest.useFakeTimers({ doNotFake: ['queueMicrotask'] });
     const { ctx } = setup();

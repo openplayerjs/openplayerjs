@@ -5,6 +5,9 @@ import type { Control } from '../control';
 import { getActiveMedia, togglePlayback } from '../playback';
 import { BaseControl } from './base';
 
+/** How close to the end, in seconds, still counts as the end. */
+const END_TOLERANCE_S = 0.1;
+
 export class PlayControl extends BaseControl {
   id = 'play';
   placement: Control['placement'] = { v: 'bottom', h: 'left' };
@@ -58,6 +61,14 @@ export class PlayControl extends BaseControl {
       setA11yLabel(btn, newLabel);
     };
 
+    // Back in the content, the button plays from there instead of restarting. Compares positions because an engine
+    // can report the end (HLS after a post-roll) while its media does not say `ended`.
+    this.onPlayer('seeking', () => {
+      const { currentTime, duration } = core.surface;
+      if (!isEnded || !(currentTime < duration - END_TOLERANCE_S)) return;
+      isEnded = false;
+      setPlaying(false);
+    });
     this.onPlayer('source:set', () => {
       isEnded = false;
       setPlaying(false);

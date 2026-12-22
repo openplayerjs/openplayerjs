@@ -188,7 +188,7 @@ describe('core/player branches', () => {
     document.body.innerHTML = '';
   });
 
-  test('pause() is a no-op when player is idle or loading', () => {
+  test('pause() is a no-op when idle and reaches the engine while loading', () => {
     const media = document.createElement('video');
     const p = new Core(media);
 
@@ -199,11 +199,11 @@ describe('core/player branches', () => {
     p.pause();
     expect(spy).not.toHaveBeenCalled();
 
-    // loading state — early return
+    // loading state — a play() may be pending
     p.events.emit('loadstart');
     expect(p.state.current).toBe('loading');
     p.pause();
-    expect(spy).not.toHaveBeenCalled();
+    expect(spy).toHaveBeenCalledTimes(1);
 
     p.destroy();
   });

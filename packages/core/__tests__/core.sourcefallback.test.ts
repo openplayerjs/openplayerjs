@@ -285,4 +285,142 @@ describe('source fallback', () => {
     await expect(ready).rejects.toBeDefined();
     expect(p.state.current).toBe('error');
   });
+
+  // ── play intent ───────────────────────────────────────────────────────────
+
+  // Records what it attaches and plays; the test decides when a source fails.
+  class RecordingEngine {
+    name = 'recording-engine';
+    version = '0';
+    capabilities = ['media-engine'];
+    priority = 100;
+    attached: string[] = [];
+    played: string[] = [];
+    private off?: () => boolean;
+    constructor(private readonly playable: (src: string) => boolean = () => true) {}
+    canPlay(s: MediaSource) {
+      return this.playable(s.src);
+    }
+    attach(ctx: MediaEngineContext) {
+      const src = ctx.activeSource!.src;
+      this.attached.push(src);
+      this.off = ctx.events.on('cmd:play', () => this.played.push(src));
+    }
+    detach() {
+      this.off?.();
+    }
+  }
+
+  const url = (n: number) => `https://example.com/video-${n}.mp4`;
+
+  function makeMedia(count: number): HTMLVideoElement {
+    const media = document.createElement('video');
+    for (let n = 1; n <= count; n++) media.appendChild(makeVideoSource(n));
+    document.body.appendChild(media);
+    return media;
+  }
+
+  test('autoplay carries over to the next source', async () => {
+    const media = makeMedia(2);
+    media.autoplay = true;
+    const engine = new RecordingEngine();
+    const p = new Core(media, { plugins: [engine] });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(engine.played).toEqual([url(1)]);
+
+    p.events.emit('error', null);
+    expect(engine.played).toEqual([url(1), url(2)]);
+  });
+
+  test('play() requested while loading carries over to the next source', async () => {
+    const engine = new RecordingEngine();
+    const p = new Core(makeMedia(2), { plugins: [engine] });
+    await Promise.resolve();
+    void p.play();
+
+    p.events.emit('error', null);
+    expect(engine.played).toEqual([url(1), url(2)]);
+  });
+
+  test('the next source does not play when playback was never requested, or was paused', async () => {
+    const engine = new RecordingEngine();
+    const p = new Core(makeMedia(3), { plugins: [engine] });
+    await Promise.resolve();
+    p.events.emit('error', null);
+    expect(engine.attached).toEqual([url(1), url(2)]);
+    expect(engine.played).toEqual([]);
+
+    void p.play();
+    p.events.emit('playing');
+    p.pause();
+    p.events.emit('error', null);
+    expect(engine.attached).toEqual([url(1), url(2), url(3)]);
+    expect(engine.played).toEqual([url(2)]);
+  });
+
+  test('play is requested once when several sources fail while attaching', async () => {
+    const engine = new RecordingEngine();
+    const media = makeMedia(1);
+    media.appendChild(makeAudioSource(1));
+    media.appendChild(makeAudioSource(2));
+    media.appendChild(makeVideoSource(2));
+    engine.canPlay = (s) => s.type === 'video/mp4';
+    const p = new Core(media, { plugins: [engine, new FailingEngine()] });
+    await Promise.resolve();
+    void p.play();
+
+    p.events.emit('error', null);
+    expect(engine.played).toEqual([url(1), url(2)]);
+  });
+
+  // ── which source is next ──────────────────────────────────────────────────
+
+  describe('with sources no engine can play', () => {
+    beforeEach(() => {
+      (HTMLMediaElement.prototype.canPlayType as jest.Mock).mockReturnValue('');
+    });
+    afterEach(() => {
+      (HTMLMediaElement.prototype.canPlayType as jest.Mock).mockReturnValue('probably');
+    });
+
+    test('the failed source is not retried when an unplayable one precedes it', async () => {
+      const engine = new RecordingEngine((src) => src !== url(1));
+      const p = new Core(makeMedia(3), { plugins: [engine] });
+      const payloads: unknown[] = [];
+      p.on('source:fallback', (payload) => payloads.push(payload));
+      await Promise.resolve();
+
+      p.events.emit('error', null);
+      expect(engine.attached).toEqual([url(2), url(3)]);
+      expect(payloads).toEqual([{ failed: url(2), next: url(3) }]);
+    });
+
+    test('ends in the error state when no remaining source is playable', async () => {
+      const p = new Core(makeMedia(2), { plugins: [new RecordingEngine((src) => src === url(1))] });
+      await Promise.resolve();
+      const ready = p.whenReady();
+      const onError = jest.fn();
+      p.on('error', onError);
+
+      expect(() => p.events.emit('error', null)).not.toThrow();
+      expect(p.state.current).toBe('error');
+      expect(onError).toHaveBeenCalledTimes(1);
+      await expect(ready).rejects.toBeNull();
+    });
+  });
+
+  test('moves on when the engine throws while attaching the next source', async () => {
+    const engine = new RecordingEngine();
+    const attach = engine.attach.bind(engine);
+    engine.attach = (ctx) => {
+      if (ctx.activeSource!.src === url(2)) throw new Error('boom');
+      attach(ctx);
+    };
+    const p = new Core(makeMedia(3), { plugins: [engine] });
+    await Promise.resolve();
+
+    p.events.emit('error', null);
+    expect(engine.attached).toEqual([url(1), url(3)]);
+  });
 });

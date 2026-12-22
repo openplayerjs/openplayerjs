@@ -264,7 +264,7 @@ describe('IframeMediaSurface – onAdapterState', () => {
     // Set a finite duration of 100s and push currentTime=50 via timeupdate event
     adapter.getDurationFn.mockReturnValue(100);
     adapter.emit('durationchange', 100); // sets _duration=100
-    adapter.emit('timeupdate', 50);       // sets _currentTime=50
+    adapter.emit('timeupdate', 50); // sets _currentTime=50
 
     const emitted: string[] = [];
     surface.on('ended', () => emitted.push('ended'));
@@ -572,4 +572,107 @@ describe('IframeMediaSurface – bridgeSurfaceEvents integration', () => {
 
     expect(seen).toEqual(expect.arrayContaining(['play', 'pause', 'ended', 'waiting']));
   });
+});
+
+describe('IframeMediaSurface lifecycle regressions', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  test('volume, mute and rate set before ready are sent on ready and not overwritten by the adapter', () => {
+    const { adapter, surface } = makeSurface();
+    const withGetters = adapter as unknown as IframeMediaAdapter;
+    withGetters.getVolume = () => 1;
+    withGetters.isMuted = () => false;
+    withGetters.getPlaybackRate = () => 1;
+    surface.volume = 0.3;
+    surface.muted = true;
+    surface.playbackRate = 1.5;
+    adapter.setVolumeFn.mockClear();
+    adapter.muteFn.mockClear();
+    adapter.setPlaybackRateFn.mockClear();
+
+    adapter.emit('ready');
+    expect(adapter.setVolumeFn).toHaveBeenCalledWith(0.3);
+    expect(adapter.muteFn).toHaveBeenCalledTimes(1);
+    expect(adapter.setPlaybackRateFn).toHaveBeenCalledWith(1.5);
+    expect([surface.volume, surface.muted, surface.playbackRate]).toEqual([0.3, true, 1.5]);
+  });
+
+  test('a position set before ready is kept, and sent when playback starts', () => {
+    const { adapter, surface } = makeSurface();
+    surface.currentTime = 30;
+    adapter.seekToFn.mockClear();
+
+    adapter.emit('ready');
+    jest.advanceTimersByTime(500);
+    expect(surface.currentTime).toBe(30);
+    // Seeking a cued YouTube video would start it.
+    expect(adapter.seekToFn).not.toHaveBeenCalled();
+
+    adapter.emit('state', 'playing');
+    adapter.emit('state', 'playing');
+    expect(adapter.seekToFn).toHaveBeenCalledTimes(1);
+    expect(adapter.seekToFn).toHaveBeenCalledWith(30);
+  });
+
+  test('a later seek replaces the position set before ready', () => {
+    const { adapter, surface } = makeSurface();
+    surface.currentTime = 30;
+    adapter.emit('ready');
+    surface.currentTime = 60;
+    adapter.seekToFn.mockClear();
+
+    adapter.emit('state', 'playing');
+    expect(adapter.seekToFn).not.toHaveBeenCalled();
+  });
+
+  test('seeking back after the end leaves the ended state and accepts playing', () => {
+    const { adapter, surface } = makeSurface();
+    adapter.emit('durationchange', 100);
+    adapter.emit('state', 'playing');
+    adapter.emit('timeupdate', 100);
+    adapter.emit('state', 'ended');
+    const onPlaying = jest.fn();
+    surface.on('playing', onPlaying);
+
+    surface.currentTime = 100;
+    adapter.emit('state', 'playing');
+    expect(surface.ended).toBe(true);
+    expect(onPlaying).not.toHaveBeenCalled();
+
+    surface.currentTime = 10;
+    expect(surface.ended).toBe(false);
+    adapter.emit('state', 'playing');
+    expect(surface.paused).toBe(false);
+    expect(onPlaying).toHaveBeenCalledTimes(1);
+  });
+
+  test('ended is accepted when the last poll is stale but the adapter is at the end', () => {
+    const { adapter, surface } = makeSurface();
+    adapter.emit('durationchange', 100);
+    adapter.emit('state', 'playing');
+    adapter.emit('timeupdate', 95);
+    adapter.getCurrentTimeFn.mockReturnValue(100);
+
+    adapter.emit('state', 'ended');
+    expect(surface.ended).toBe(true);
+    expect(surface.currentTime).toBe(100);
+  });
+
+  test.each(['timeupdate', 'durationchange', 'ratechange'] as const)(
+    'destroying the surface from a %s listener ends polling',
+    (event) => {
+      const { adapter, surface } = makeSurface();
+      (adapter as unknown as IframeMediaAdapter).getPlaybackRate = () => 2;
+      adapter.emit('state', 'playing');
+      adapter.getDurationFn.mockReturnValue(100);
+      surface.on(event, () => surface.destroy());
+
+      jest.advanceTimersByTime(250);
+      expect(adapter.destroyFn).toHaveBeenCalledTimes(1);
+      adapter.getCurrentTimeFn.mockClear();
+      jest.advanceTimersByTime(5000);
+      expect(adapter.getCurrentTimeFn).not.toHaveBeenCalled();
+    }
+  );
 });
