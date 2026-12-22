@@ -20,6 +20,13 @@ describe('core/events', () => {
     expect(bus.listenerCount('custom:event')).toBe(1);
   });
 
+  test('unsubscribing after clear() is a no-op', () => {
+    const bus = new EventBus();
+    const off = bus.on('playing', jest.fn());
+    bus.clear();
+    expect(off()).toBe(false);
+  });
+
   test('clear removes all listeners', () => {
     const bus = new EventBus();
     const cb = jest.fn();

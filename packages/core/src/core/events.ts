@@ -82,7 +82,8 @@ export class EventBus {
       this.listeners.set(event, new Set());
     }
     this.listeners.get(event)!.add(cb as Listener);
-    return () => this.listeners.get(event)!.delete(cb as Listener);
+    // The set is gone once clear() has run, e.g. when a consumer unsubscribes after Core.destroy().
+    return () => this.listeners.get(event)?.delete(cb as Listener) ?? false;
   }
 
   emit<E extends PlayerEvent>(event: E, payload?: PlayerEventPayloadMap[E]): void;
