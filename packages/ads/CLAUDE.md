@@ -41,7 +41,7 @@ The linear VAST impression and `ads:impression` fire on the ad video's first `pl
 
 ### resumeContent default
 
-`resumeContent !== false` (opt-out). Using `=== true` makes it always `false` when the field is unset, causing content to never resume after ads. This is tested in `ads.test.ts`.
+Opt-out: unset means `true`. The default is set during config normalization in `src/strategies/csai.ts` (`merged.resumeContent ?? true`); changing it to `false` means content never resumes after ads. This is tested in `ads.test.ts`.
 
 ### cmd:play is synchronous
 
