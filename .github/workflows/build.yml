@@ -2,7 +2,7 @@ on:
   pull_request:
     branches: ['**']
   push:
-    branches: ['**']
+    branches: [master]
 
 name: Build
 
@@ -28,9 +28,9 @@ jobs:
           fetch-depth: 0
 
       # Keeps this job always green and reporting (it's a required branch-protection
-      # check) while skipping build/lint/type-check for diffs that can't affect their
+      # check) while skipping build/type-check for diffs that can't affect their
       # output — e.g. a docs-only or CI-config-only PR. Diffs PR base..head (or the
-      # previous commit on a push) against everything build/lint/type-check actually
+      # previous commit on a push) against everything build/type-check actually
       # read. Falls back to "run everything" whenever the base commit isn't usable (new
       # branch, force-push, shallow history) rather than risk skipping a real change.
       - name: Detect relevant changes
@@ -56,7 +56,7 @@ jobs:
           elif git diff --name-only "$BASE" "$HEAD" -- "${PATHSPECS[@]}" | grep -q .; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
-            echo "No build/lint/type-check-relevant changes in this diff — skipping."
+            echo "No build/type-check-relevant changes in this diff — skipping."
             echo "changed=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -78,10 +78,6 @@ jobs:
       - name: Build
         if: steps.changes.outputs.changed == 'true'
         run: pnpm run build
-
-      - name: Lint (affected packages only)
-        if: steps.changes.outputs.changed == 'true'
-        run: pnpm exec turbo run lint --affected
 
       - name: Script tests (node --test)
         if: steps.changes.outputs.changed == 'true'

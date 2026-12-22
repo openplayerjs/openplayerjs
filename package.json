@@ -15,7 +15,7 @@
   "type": "module",
   "scripts": {
     "prepare": "husky",
-    "postinstall": "playwright install chromium",
+    "postinstall": "node -e \"process.env.CI || require('child_process').execSync('playwright install chromium', { stdio: 'inherit' })\"",
     "build": "pnpm run clean && pnpm run build:types && turbo run build:bundles build:css",
     "build:types": "tsc -b tsconfig.references.json && node scripts/add-dts-extensions.cjs",
     "build:bundles": "turbo run build:bundles",
