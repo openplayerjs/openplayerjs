@@ -405,7 +405,7 @@ const player = new OpenPlayerJS('video', {
 
 #### `alwaysVisible`
 
-By default the control bar auto-hides after 3 seconds of inactivity during playback. Set `alwaysVisible: true` to keep the controls permanently visible:
+By default the control bar auto-hides after 3 seconds of inactivity during playback (6.5 seconds after keyboard use), also during linear ads. It hides even when one of its controls has focus: focus moves to the player, and the next Tab or Shift+Tab shows the bar and moves on from the control that had focus. Set `alwaysVisible: true` to keep the controls permanently visible:
 
 ```js
 const player = new OpenPlayerJS('video', {
@@ -1232,7 +1232,7 @@ player.addControl({
 | Event              | Payload                                            | Description                                                                                                                                                                                                                                         |
 | ------------------ | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ui:controls:show` | —                                                  | Fired when the control bar becomes visible (auto-hide timer cancelled, user interaction, or playback paused/ended).                                                                                                                                 |
-| `ui:controls:hide` | —                                                  | Fired when the control bar is hidden by the auto-hide timer. Not emitted when hiding is prevented (e.g. controls have keyboard focus, or playback is paused).                                                                                       |
+| `ui:controls:hide` | —                                                  | Fired when the control bar is hidden by the auto-hide timer. Not emitted when hiding is prevented (playback paused or ended, a menu open, or `alwaysVisible`).                                                                                      |
 | `ui:menu:open`     | —                                                  | Fired when any settings or captions menu is opened. Cancels the auto-hide timer while the menu is open.                                                                                                                                             |
 | `ui:menu:close`    | —                                                  | Fired when the open menu is closed. Restarts the auto-hide timer.                                                                                                                                                                                   |
 | `ui:addElement`    | `{ el: HTMLElement; placement: ControlPlacement }` | Imperative API — emitting this event places an arbitrary element into the player grid. Prefer `core.controls.addElement()` (ESM) or `player.addElement()` (UMD) over emitting this event directly.                                                  |

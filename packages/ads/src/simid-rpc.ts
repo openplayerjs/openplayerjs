@@ -4,7 +4,8 @@
  * Handles the wire-protocol details for a single SIMID creative session:
  *   - Outgoing message counter and pending-promise map
  *   - Format auto-detection ('plain' objects vs JSON-string encoding)
- *   - Target-origin pinning from the first valid message
+ *   - Sender check: only the creative's own iframe is listened to
+ *   - Target-origin pinning from the creative's first valid message
  *   - send() / sendResolve() / sendReject() / postMsg()
  *   - Inbound message parsing (handles both plain objects and JSON strings)
  *   - Window message listener lifecycle
@@ -29,8 +30,6 @@ export class SimidRpcChannel {
    */
   private outgoingFormat: 'plain' | 'json-string' = 'plain';
   private _targetOrigin: string | null = null;
-  /** Authoritative window to postMessage to — pinned from event.source on first valid message. */
-  private creativeWindow: Window | null = null;
 
   protected sessionId = '';
 
@@ -75,7 +74,7 @@ export class SimidRpcChannel {
    * - 'json-string': postMessage(JSON.stringify(payload), origin)
    */
   protected postMsg(payload: Record<string, unknown>): void {
-    const target = this.creativeWindow ?? this.iframe.contentWindow;
+    const target = this.iframe.contentWindow;
     if (!target) return;
     const data = this.outgoingFormat === 'json-string' ? JSON.stringify(payload) : payload;
     target.postMessage(data, this.getTargetOrigin());
@@ -201,17 +200,13 @@ export class SimidRpcChannel {
   // ─── Raw message dispatch ────────────────────────────────────────────────────
 
   private handleRawMessage(event: MessageEvent): void {
+    // Any frame on the page can post to this window. `contentWindow` stays the same
+    // object across redirects and navigations inside the creative's iframe.
+    if (!event.source || event.source !== this.iframe.contentWindow) return;
+
     const data = this.parseMessageData(event.data);
     if (!data || !data.type) return;
 
-    // Pin the target window and origin from event.source/event.origin on the
-    // first valid message. Using event.source (rather than iframe.contentWindow)
-    // is resilient to redirects and click-through navigations that replace the
-    // iframe's content after the session starts.
-    /* istanbul ignore next — event.source is always null for synthetic MessageEvents in jsdom */
-    if (this.creativeWindow === null && event.source instanceof Window) {
-      this.creativeWindow = event.source;
-    }
     if (this._targetOrigin === null && event.origin && event.origin !== 'null') {
       this._targetOrigin = event.origin;
     }

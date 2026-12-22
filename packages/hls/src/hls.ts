@@ -51,7 +51,54 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
     this.hlsConfig = hlsConfig;
   }
 
-  onCue?: (cue: { id: string; scte35Out: string; plannedDuration?: number; startDate?: Date }) => void;
+  /**
+   * SCTE-35 splice-out points for the ads plugin's hybrid mode: `EXT-X-DATERANGE` with `SCTE35-OUT`, and
+   * `EXT-X-CUE-OUT` (with its `EXT-OATCLS-SCTE35` payload when present). Fired when the playlist lists them,
+   * which is ahead of the playhead; `startTime` is where they sit on the media timeline.
+   */
+  onCue?: (cue: {
+    id: string;
+    scte35Out: string;
+    plannedDuration?: number;
+    startDate?: Date;
+    startTime?: number;
+  }) => void;
+
+  private emitScteCues(details: LevelUpdatedData['details']): void {
+    const onCue = this.onCue;
+    if (!onCue) return;
+    const finite = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) ? n : undefined);
+    for (const [id, range] of Object.entries(details.dateRanges ?? {})) {
+      if (!range || this.seenCueIds.has(id)) continue;
+      const scte35Out = range.attr?.['SCTE35-OUT'];
+      if (!scte35Out) continue;
+      this.seenCueIds.add(id);
+      onCue({
+        id,
+        scte35Out,
+        plannedDuration: finite(range.plannedDuration),
+        startDate: range.startDate instanceof Date ? range.startDate : undefined,
+        startTime: finite(range.startTime),
+      });
+    }
+    // EXT-X-CUE-OUT[:[DURATION=]<seconds>] is not a date range; hls.js keeps it in the segment's tagList.
+    for (const frag of details.fragments ?? []) {
+      const tags = frag.tagList ?? [];
+      const out = tags.find(([tag]) => tag === 'EXT-X-CUE-OUT');
+      if (!out) continue;
+      const id = `cue-out-${frag.sn}`;
+      if (this.seenCueIds.has(id)) continue;
+      this.seenCueIds.add(id);
+      const duration = Number(/(?:DURATION=)?([\d.]+)/i.exec(out[1] ?? '')?.[1]);
+      onCue({
+        id,
+        scte35Out: tags.find(([tag]) => tag === 'EXT-OATCLS-SCTE35')?.[1] ?? '',
+        plannedDuration: duration > 0 ? duration : undefined,
+        startDate: frag.programDateTime ? new Date(frag.programDateTime) : undefined,
+        startTime: finite(frag.start),
+      });
+    }
+  }
 
   getAdapter<T = Hls>(): T | undefined {
     return this.adapter as T;
@@ -144,21 +191,7 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
     // cues for the hybrid ad strategy.
     this.onAdapterEvent(this.HlsClass.Events.LEVEL_UPDATED, (_, { details }: LevelUpdatedData) => {
       ctx.core.isLive = details.live;
-      if (this.onCue && details?.dateRanges) {
-        for (const [id, range] of Object.entries(details.dateRanges)) {
-          if (!range || this.seenCueIds.has(id)) continue;
-          const attr = range.attr;
-          const scte35Out = attr?.['SCTE35-OUT'];
-          if (!scte35Out) continue;
-          this.seenCueIds.add(id);
-          this.onCue({
-            id,
-            scte35Out,
-            plannedDuration: typeof range.plannedDuration === 'number' ? range.plannedDuration : undefined,
-            startDate: range.startDate instanceof Date ? range.startDate : undefined,
-          });
-        }
-      }
+      if (this.onCue && details) this.emitScteCues(details);
     });
     this.onAdapterEvent(this.HlsClass.Events.SUBTITLE_TRACKS_UPDATED, () => ctx.events.emit('texttrack:listchange'));
     this.onAdapterEvent(this.HlsClass.Events.ERROR, (_: unknown, data: ErrorData) => {

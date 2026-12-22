@@ -210,3 +210,45 @@ describe('HlsMediaEngine — SCTE-35 OUT cue detection', () => {
     engine.detach();
   });
 });
+
+describe('HlsMediaEngine — cue position and EXT-X-CUE-OUT', () => {
+  test('a date range cue carries its media-timeline start', () => {
+    const engine = new HlsMediaEngine();
+    const cues: { id: string; startTime?: number }[] = [];
+    engine.onCue = (c) => cues.push(c);
+    engine.attach(makeCtx());
+    emitLevelUpdated({ 'ad-t': makeDateRange('ad-t', '0xFC', { startTime: 42.5 }) });
+    expect(cues[0].startTime).toBe(42.5);
+    engine.detach();
+  });
+
+  test('EXT-X-CUE-OUT on a segment fires once with its duration, position and OATCLS payload', () => {
+    const engine = new HlsMediaEngine();
+    const cues: { id: string; scte35Out: string; plannedDuration?: number; startTime?: number }[] = [];
+    engine.onCue = (c) => cues.push(c);
+    engine.attach(makeCtx());
+    const details = {
+      dateRanges: {},
+      fragments: [
+        {
+          sn: 7,
+          start: 60,
+          tagList: [
+            ['INF', '6'],
+            ['EXT-OATCLS-SCTE35', '/DAlAAAA'],
+            ['EXT-X-CUE-OUT', '30'],
+          ],
+        },
+        { sn: 8, start: 66, tagList: [['EXT-X-CUE-OUT', 'DURATION=15.5']] },
+        { sn: 9, start: 72, tagList: [['EXT-X-CUE-IN']] },
+      ],
+    };
+    capturedLevelUpdatedHandler?.('LEVEL_UPDATED', { details });
+    capturedLevelUpdatedHandler?.('LEVEL_UPDATED', { details });
+    expect(cues).toEqual([
+      { id: 'cue-out-7', scte35Out: '/DAlAAAA', plannedDuration: 30, startDate: undefined, startTime: 60 },
+      { id: 'cue-out-8', scte35Out: '', plannedDuration: 15.5, startDate: undefined, startTime: 66 },
+    ]);
+    engine.detach();
+  });
+});

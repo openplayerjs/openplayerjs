@@ -16,6 +16,7 @@ export type AdsEvent =
   | 'ads:timeupdate'
   | 'ads:duration'
   | 'ads:allAdsCompleted'
+  | 'ads:adblocker:ssai_fallback'
   | 'ads:skip'
   | 'ads:pause'
   | 'ads:resume'
@@ -52,9 +53,13 @@ export type CaptionResource = {
 /** A SCTE-35 splice-out cue surfaced by an HLS (or DASH) engine. */
 export type ScteOutCue = {
   id: string;
+  /** The splice_info_section (hex or base64); empty for a bare `EXT-X-CUE-OUT`. */
   scte35Out: string;
+  /** Seconds the break lasts; the content skips this far ahead after the ad. */
   plannedDuration?: number;
   startDate?: Date;
+  /** Where the break starts on the media timeline. Without it the ad plays as soon as the cue arrives. */
+  startTime?: number;
 };
 
 /**
@@ -107,11 +112,41 @@ export type AdsBreakConfig = {
   timeOffset?: string;
 };
 
+/**
+ * `limited` (default) runs verification scripts in a sandboxed iframe. `domain` is no longer supported by the
+ * OM SDK, which treats it as `limited`. `full` runs them in your page with access to all of it: opt in only for
+ * vendors you trust.
+ */
+export type OmidAccessMode = 'limited' | 'domain' | 'full';
+
 export type OmidConfig = {
-  accessMode?: 'domain' | 'limited';
+  accessMode?: OmidAccessMode;
+  /**
+   * URL that best represents the content of the page showing the ad, for verification vendors. Not sent unless
+   * set; leave out anything personal (IAB's guidance).
+   */
+  contentUrl?: string;
 };
 
 // ─── Strategy sub-configs ─────────────────────────────────────────────────────
+
+export type AdTagResolverContext = {
+  /** Tag URL with targeting macros applied, before `requestInterceptor`. */
+  url: string;
+  breakId?: string;
+  /** The break's timing; `'preroll'` for `playAds()`. */
+  at: BreakAt;
+  adType: AdsSourceType;
+};
+
+/** What to do when a VAST tag request cannot reach the ad server. */
+export type AdBlockerFallbackConfig =
+  /** Skip the break without an `ads:error`. */
+  | { mode: 'skip' }
+  /** Stop client-side ads and watch for SSAI cues for the rest of the session. */
+  | { mode: 'ssai' }
+  /** Replace the break schedule, e.g. with house ads, and play the first break now. */
+  | { mode: 'custom'; breaks: AdsBreakConfig[] };
 
 /** Options specific to CSAI (client-side ad insertion) delivery. */
 export type CsaiAdConfig = {
@@ -130,8 +165,26 @@ export type CsaiAdConfig = {
   breakTolerance?: number;
   adSourcesMode?: 'waterfall' | 'playlist';
   omid?: OmidConfig;
-  labels?: { skip?: string; advertisement?: string; adEnded?: string };
+  labels?: { skip?: string; advertisement?: string; adEnded?: string; closeAd?: string };
   requestInterceptor?: (req: AdTagRequest) => AdTagRequest | null | Promise<AdTagRequest | null>;
+  /** Replaces `{KEY}` macros in tag URLs; other entries are appended as query parameters. */
+  targeting?: Record<string, string>;
+  /** Publisher-provided ID: replaces `{USER_ID}`, else appended as `ppid`. */
+  userId?: string | (() => string | Promise<string>);
+  /** Returns the tag URL to fetch (e.g. after header bidding); `''` skips the request. */
+  adTagResolver?: (ctx: AdTagResolverContext) => string | Promise<string>;
+  adBlockerFallback?: AdBlockerFallbackConfig;
+  /** Milliseconds to wait for the ad server's VAST response before giving up on the source (default 8000; 0: no limit). */
+  adRequestTimeout?: number;
+  /** Milliseconds for an ad's media file to load before it is abandoned with VAST error 402 (default 8000; 0: no limit). */
+  mediaLoadTimeout?: number;
+  /**
+   * Mid-rolls the viewer seeks (or starts) past: `'all'` (default) plays every one, back to back;
+   * `'last'` plays only the latest and marks the others played.
+   */
+  seekPastMidrolls?: 'all' | 'last';
+  /** Longest a non-linear ad stays up when the tag suggests longer, in seconds (default 30). */
+  nonLinearMaxDuration?: number;
   eventSink?: (event: AdLifecycleEvent) => void;
 };
 
@@ -201,10 +254,28 @@ export type AdsPluginConfig = {
   breakTolerance?: number;
   adSourcesMode?: 'waterfall' | 'playlist';
   omid?: OmidConfig;
-  labels?: { skip?: string; advertisement?: string; adEnded?: string };
+  labels?: { skip?: string; advertisement?: string; adEnded?: string; closeAd?: string };
 
   /** Optional interceptor called before every ad tag fetch. */
   requestInterceptor?: (req: AdTagRequest) => AdTagRequest | null | Promise<AdTagRequest | null>;
+  /** Replaces `{KEY}` macros in tag URLs; other entries are appended as query parameters. */
+  targeting?: Record<string, string>;
+  /** Publisher-provided ID: replaces `{USER_ID}`, else appended as `ppid`. */
+  userId?: string | (() => string | Promise<string>);
+  /** Returns the tag URL to fetch (e.g. after header bidding); `''` skips the request. */
+  adTagResolver?: (ctx: AdTagResolverContext) => string | Promise<string>;
+  adBlockerFallback?: AdBlockerFallbackConfig;
+  /** Milliseconds to wait for the ad server's VAST response before giving up on the source (default 8000; 0: no limit). */
+  adRequestTimeout?: number;
+  /** Milliseconds for an ad's media file to load before it is abandoned with VAST error 402 (default 8000; 0: no limit). */
+  mediaLoadTimeout?: number;
+  /**
+   * Mid-rolls the viewer seeks (or starts) past: `'all'` (default) plays every one, back to back;
+   * `'last'` plays only the latest and marks the others played.
+   */
+  seekPastMidrolls?: 'all' | 'last';
+  /** Longest a non-linear ad stays up when the tag suggests longer, in seconds (default 30). */
+  nonLinearMaxDuration?: number;
 
   /** Optional sink for structured ad lifecycle events. */
   eventSink?: (event: AdLifecycleEvent) => void;

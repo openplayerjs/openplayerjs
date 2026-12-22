@@ -7,6 +7,7 @@ import {
   normalizeVmapAdSourceFn,
   parseVmapTimeOffsetFn,
 } from './schedule';
+import { ScteBridge } from './scte-bridge';
 import { CsaiAdStrategy } from './strategies/csai';
 import { HybridAdStrategy } from './strategies/hybrid';
 import { SsaiAdStrategy } from './strategies/ssai';
@@ -81,7 +82,8 @@ export class AdsPlugin implements PlayerPlugin {
 
   private readonly rawConfig: AdsPluginConfig;
   private strategy?: AdSessionStrategy;
-  private scteUnsub?: () => void;
+  private scteBridge?: ScteBridge;
+  private adBlockUnsub?: () => void;
 
   constructor(config: AdsPluginConfig = {}) {
     this.rawConfig = config;
@@ -102,6 +104,16 @@ export class AdsPlugin implements PlayerPlugin {
 
     this.strategy.init(ctx, cfg);
 
+    // `adBlockerFallback: { mode: 'ssai' }`: swap strategies for the rest of the session.
+    this.adBlockUnsub = ctx.events.on('ads:adblocker:ssai_fallback', () => {
+      this.adBlockUnsub?.();
+      this.scteBridge?.destroy();
+      this.scteBridge = undefined;
+      this.strategy?.destroy();
+      this.strategy = new SsaiAdStrategy();
+      this.strategy.init(ctx, cfg);
+    });
+
     // Install dispatch proxies so that scheduler-initiated calls go through
     // AdsPlugin's own methods — enabling jest.spyOn(plugin, 'startBreak') etc.
     if (this.csai) {
@@ -117,7 +129,7 @@ export class AdsPlugin implements PlayerPlugin {
     if (mode !== 'ssai') {
       const scteSource = cfg.hybrid?.scteSource ?? cfg.scteSource;
       const resolveUrl = cfg.hybrid?.resolveScteUrl ?? cfg.resolveScteUrl;
-      if (scteSource && resolveUrl) this.bindScteSource(scteSource, resolveUrl);
+      if (scteSource && resolveUrl) this.bindScteSource(ctx, scteSource, resolveUrl);
     }
   }
 
@@ -143,26 +155,28 @@ export class AdsPlugin implements PlayerPlugin {
   }
 
   destroy(): void {
-    this.scteUnsub?.();
-    this.scteUnsub = undefined;
+    this.adBlockUnsub?.();
+    this.scteBridge?.destroy();
+    this.scteBridge = undefined;
     this.strategy?.destroy();
     this.strategy = undefined;
   }
 
   private bindScteSource(
+    ctx: PluginContext,
     source: ScteSource,
     resolveUrl: (cue: ScteOutCue) => string | null | undefined | Promise<string | null | undefined>
   ): void {
-    const prev = source.onCue;
-    source.onCue = (cue) => {
-      prev?.(cue);
-      void Promise.resolve(resolveUrl(cue)).then((url) => {
-        if (url) void this.playAds(url);
-      });
-    };
-    this.scteUnsub = () => {
-      source.onCue = prev;
-    };
+    const tolerance = this.csai?.cfg.breakTolerance ?? 0.25;
+    this.scteBridge = new ScteBridge(ctx, source, resolveUrl, {
+      tolerance,
+      isBusy: () => !!this.csai?.isBusy(),
+      play: (url, cue) =>
+        this.playBreakFromVast(
+          { kind: 'url', value: url },
+          { kind: 'midroll', id: cue.id, sourceType: this.csai?.scheduler?.inferSourceTypeForUrl(url) }
+        ),
+    });
   }
 
   // ─── Private helpers ──────────────────────────────────────────────────────

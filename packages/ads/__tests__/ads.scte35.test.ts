@@ -1,162 +1,174 @@
 /** @jest-environment jsdom */
 
 /**
- * packages/ads/__tests__/ads.scte35.test.ts
- *
- * Unit tests for the decodeSplice() SCTE-35 parser.
- * Covers: ArrayBuffer input, Uint8Array input, base64-string input,
- * splice_insert with/without duration, time_signal, unknown command type,
- * and error/null cases.
+ * decodeSplice() against the ANSI/SCTE 35 §9 layout: the standard's own samples (§14) and
+ * sections built field by field in `mocks/scte35.ts`.
  */
 
-import { decodeSplice } from '../src/strategies/scte35';
+import { decodeSplice, isAdSegmentationEnd, isAdSegmentationStart } from '../src/strategies/scte35';
+import {
+  SPEC_SPLICE_INSERT_B64,
+  SPEC_TIME_SIGNAL_B64,
+  spliceInsert,
+  timeSignal,
+  toBase64,
+  toHex,
+} from './mocks/scte35';
 
-// ─── Helpers ──────────────────────────────────────────────────────────────────
-
-/**
- * Build a minimal splice_info_section as a Uint8Array.
- *
- * Layout (byte offsets from the 0xFC start):
- *   0        table_id           = 0xFC
- *   1-12     ignored fields
- *   13       splice_command_type
- *   14       flags (splice_insert only)
- *   15-18    ignored
- *   19       break_duration byte 0 (bits: auto_return[7], reserved[6..1], dur_33[0])
- *   20-23    break_duration bytes 1-4 (28 low bits of 33-bit tick count)
- */
-function makeSpliceInsert(opts: {
-  outOfNetwork?: boolean;
-  hasDuration?: boolean;
-  durationTicks?: number;
-  autoReturn?: boolean;
-}): Uint8Array {
-  const { outOfNetwork = true, hasDuration = false, durationTicks = 0, autoReturn = false } = opts;
-
-  const buf = new Uint8Array(32);
-  buf[0] = 0xfc; // table_id
-  buf[13] = 0x05; // splice_insert command
-
-  let flags = 0;
-  if (outOfNetwork) flags |= 0x80;
-  if (hasDuration) flags |= 0x02;
-  buf[14] = flags;
-
-  if (hasDuration) {
-    // 33-bit ticks split: bit 32 in d0[0], bits 31..0 in bytes 20-23
-    const hi = (durationTicks / 2 ** 32) & 0x01;
-    const lo = durationTicks >>> 0;
-    buf[19] = (autoReturn ? 0x80 : 0x00) | hi;
-    buf[20] = (lo >>> 24) & 0xff;
-    buf[21] = (lo >>> 16) & 0xff;
-    buf[22] = (lo >>> 8) & 0xff;
-    buf[23] = lo & 0xff;
-  }
-
-  return buf;
-}
-
-function toBase64(buf: Uint8Array): string {
-  let binary = '';
-  for (const b of buf) binary += String.fromCharCode(b);
-  return btoa(binary);
-}
-
-// ─── splice_insert — basic ────────────────────────────────────────────────────
-
-describe('decodeSplice — splice_insert', () => {
-  test('detects out-of-network splice without duration (Uint8Array)', () => {
-    const buf = makeSpliceInsert({ outOfNetwork: true, hasDuration: false });
-    const cmd = decodeSplice(buf);
-    expect(cmd).toEqual({ type: 'splice_insert', outOfNetwork: true, durationSecs: null, autoReturn: false });
+describe('decodeSplice — SCTE 35 §14 samples', () => {
+  test('splice_insert OUT with a 60.29 s auto-return break', () => {
+    const cmd = decodeSplice(SPEC_SPLICE_INSERT_B64);
+    expect(cmd).toMatchObject({
+      type: 'splice_insert',
+      outOfNetwork: true,
+      autoReturn: true,
+      eventId: 0x4800008f,
+      cancelled: false,
+    });
+    expect((cmd as { durationSecs: number }).durationSecs).toBeCloseTo(0x0052ccf5 / 90_000, 4);
   });
 
-  test('detects in-network splice (splice-in)', () => {
-    const buf = makeSpliceInsert({ outOfNetwork: false, hasDuration: false });
-    const cmd = decodeSplice(buf);
-    expect(cmd).toEqual({ type: 'splice_insert', outOfNetwork: false, durationSecs: null, autoReturn: false });
+  test('the same section as a 0x-prefixed hex string (EXT-X-DATERANGE SCTE35-OUT)', () => {
+    const bytes = Uint8Array.from(atob(SPEC_SPLICE_INSERT_B64), (c) => c.charCodeAt(0));
+    expect(decodeSplice(toHex(bytes))).toMatchObject({
+      type: 'splice_insert',
+      outOfNetwork: true,
+      eventId: 0x4800008f,
+    });
   });
 
-  test('decodes break_duration in seconds (30s = 2_700_000 ticks)', () => {
-    const ticks = 30 * 90_000; // 2_700_000
-    const buf = makeSpliceInsert({ outOfNetwork: true, hasDuration: true, durationTicks: ticks, autoReturn: true });
-    const cmd = decodeSplice(buf);
-    expect(cmd).toEqual({ type: 'splice_insert', outOfNetwork: true, durationSecs: 30, autoReturn: true });
-  });
-
-  test('decodes 60-second break', () => {
-    const ticks = 60 * 90_000;
-    const buf = makeSpliceInsert({ outOfNetwork: true, hasDuration: true, durationTicks: ticks });
-    const cmd = decodeSplice(buf);
-    expect(cmd?.type).toBe('splice_insert');
-    expect((cmd as { durationSecs?: number }).durationSecs).toBeCloseTo(60, 4);
-  });
-
-  test('autoReturn flag is preserved', () => {
-    const buf = makeSpliceInsert({ hasDuration: true, durationTicks: 90_000, autoReturn: true });
-    const cmd = decodeSplice(buf);
-    expect((cmd as { autoReturn?: boolean }).autoReturn).toBe(true);
-  });
-
-  test('autoReturn defaults to false when not set', () => {
-    const buf = makeSpliceInsert({ hasDuration: true, durationTicks: 90_000, autoReturn: false });
-    const cmd = decodeSplice(buf);
-    expect((cmd as { autoReturn?: boolean }).autoReturn).toBe(false);
+  test('time_signal with a provider placement opportunity start', () => {
+    const cmd = decodeSplice(SPEC_TIME_SIGNAL_B64);
+    expect(cmd?.type).toBe('time_signal');
+    const [seg] = (cmd as { segmentations: { typeId: number; eventId: number; durationSecs: number }[] }).segmentations;
+    expect(seg).toMatchObject({ typeId: 0x34, eventId: 0x4800008e, cancelled: false });
+    expect(seg.durationSecs).toBeCloseTo(307, 3);
   });
 });
 
-// ─── Input format variants ────────────────────────────────────────────────────
-
-describe('decodeSplice — input formats', () => {
-  test('accepts Uint8Array', () => {
-    const buf = makeSpliceInsert({ outOfNetwork: true });
-    expect(decodeSplice(buf)?.type).toBe('splice_insert');
+describe('decodeSplice — splice_insert fields', () => {
+  test('OUT without duration', () => {
+    expect(decodeSplice(spliceInsert({ eventId: 7 }))).toEqual({
+      type: 'splice_insert',
+      outOfNetwork: true,
+      durationSecs: null,
+      autoReturn: false,
+      eventId: 7,
+      cancelled: false,
+    });
   });
 
-  test('accepts ArrayBuffer', () => {
-    const buf = makeSpliceInsert({ outOfNetwork: true });
-    expect(decodeSplice(buf.buffer)?.type).toBe('splice_insert');
+  test('IN carries the OUT event id', () => {
+    expect(decodeSplice(spliceInsert({ eventId: 7, outOfNetwork: false }))).toMatchObject({
+      outOfNetwork: false,
+      eventId: 7,
+    });
   });
 
-  test('accepts base64 string', () => {
-    const buf = makeSpliceInsert({ outOfNetwork: true });
-    const b64 = toBase64(buf);
-    expect(decodeSplice(b64)?.type).toBe('splice_insert');
+  test('break_duration after a timed splice_time', () => {
+    const cmd = decodeSplice(spliceInsert({ durationTicks: 30 * 90_000, autoReturn: true }));
+    expect(cmd).toMatchObject({ durationSecs: 30, autoReturn: true });
   });
 
-  test('accepts base64 string with 0x prefix', () => {
-    const buf = makeSpliceInsert({ outOfNetwork: true });
-    const b64 = '0x' + toBase64(buf);
-    expect(decodeSplice(b64)?.type).toBe('splice_insert');
+  test('break_duration of an immediate splice (no splice_time)', () => {
+    expect(decodeSplice(spliceInsert({ durationTicks: 15 * 90_000, immediate: true }))).toMatchObject({
+      durationSecs: 15,
+    });
   });
 
-  test('accepts base64 string with 0X prefix', () => {
-    const buf = makeSpliceInsert({ outOfNetwork: true });
-    const b64 = '0X' + toBase64(buf);
-    expect(decodeSplice(b64)?.type).toBe('splice_insert');
+  test('break_duration after component-level splice times', () => {
+    expect(decodeSplice(spliceInsert({ durationTicks: 20 * 90_000, components: 2 }))).toMatchObject({
+      durationSecs: 20,
+    });
   });
 
-  test('scans past prefix bytes to find 0xFC', () => {
-    // Simulate an ID3 frame header before the splice_info_section.
-    const splice = makeSpliceInsert({ outOfNetwork: true });
-    const withPrefix = new Uint8Array(10 + splice.length);
-    withPrefix.set([0x49, 0x44, 0x33, 0, 0, 0, 0, 0, 0, 0]); // fake ID3 header
-    withPrefix.set(splice, 10);
-    expect(decodeSplice(withPrefix)?.type).toBe('splice_insert');
+  test('33-bit durations', () => {
+    const ticks = 2 ** 32 + 90_000;
+    expect((decodeSplice(spliceInsert({ durationTicks: ticks })) as { durationSecs: number }).durationSecs).toBeCloseTo(
+      ticks / 90_000,
+      4
+    );
+  });
+
+  test('a cancelled event', () => {
+    expect(decodeSplice(spliceInsert({ eventId: 9, cancelled: true }))).toMatchObject({
+      outOfNetwork: false,
+      cancelled: true,
+      eventId: 9,
+    });
+  });
+
+  test('a truncated command is rejected', () => {
+    expect(decodeSplice(spliceInsert({ durationTicks: 90_000 }).subarray(0, 24))).toBeNull();
   });
 });
 
-// ─── Other command types ──────────────────────────────────────────────────────
+describe('decodeSplice — time_signal segmentation', () => {
+  test('reads every segmentation descriptor', () => {
+    const cmd = decodeSplice(
+      timeSignal([
+        { eventId: 1, typeId: 0x30, durationTicks: 30 * 90_000, upid: [1, 2, 3] },
+        { eventId: 2, typeId: 0x35 },
+      ])
+    );
+    expect(cmd).toEqual({
+      type: 'time_signal',
+      segmentations: [
+        { eventId: 1, cancelled: false, typeId: 0x30, durationSecs: 30, segmentNum: 1, segmentsExpected: 1 },
+        { eventId: 2, cancelled: false, typeId: 0x35, durationSecs: null, segmentNum: 1, segmentsExpected: 1 },
+      ],
+    });
+  });
 
-describe('decodeSplice — other command types', () => {
-  test('returns { type: "time_signal" } for command 0x06', () => {
+  test('a cancelled segmentation event', () => {
+    const cmd = decodeSplice(timeSignal([{ eventId: 4, typeId: 0x34, cancelled: true }]));
+    expect((cmd as { segmentations: unknown[] }).segmentations).toEqual([
+      expect.objectContaining({ eventId: 4, cancelled: true }),
+    ]);
+  });
+
+  test('a section with no descriptor loop still decodes', () => {
     const buf = new Uint8Array(16);
     buf[0] = 0xfc;
     buf[13] = 0x06;
-    expect(decodeSplice(buf)).toEqual({ type: 'time_signal' });
+    expect(decodeSplice(buf)).toEqual({ type: 'time_signal', segmentations: [] });
   });
 
-  test('returns { type: "unknown" } for unrecognised command', () => {
+  test('ad start and end segmentation types', () => {
+    expect([0x22, 0x30, 0x34, 0x36].every(isAdSegmentationStart)).toBe(true);
+    expect([0x23, 0x31, 0x35, 0x37].every(isAdSegmentationEnd)).toBe(true);
+    expect(isAdSegmentationStart(0x10)).toBe(false); // program start
+    expect(isAdSegmentationEnd(0x34)).toBe(false);
+  });
+});
+
+describe('decodeSplice — input formats', () => {
+  test('Uint8Array, ArrayBuffer and base64', () => {
+    const buf = spliceInsert();
+    expect(decodeSplice(buf)?.type).toBe('splice_insert');
+    expect(decodeSplice(buf.slice().buffer)?.type).toBe('splice_insert');
+    expect(decodeSplice(toBase64(buf))?.type).toBe('splice_insert');
+  });
+
+  test('hex with 0X prefix', () => {
+    expect(decodeSplice(toHex(spliceInsert()).replace('0x', '0X'))?.type).toBe('splice_insert');
+  });
+
+  test('scans past an ID3 frame header to find 0xFC', () => {
+    const splice = spliceInsert();
+    const withPrefix = new Uint8Array(10 + splice.length);
+    withPrefix.set([0x49, 0x44, 0x33, 0, 0, 0, 0, 0, 0, 0]);
+    withPrefix.set(splice, 10);
+    expect(decodeSplice(withPrefix)?.type).toBe('splice_insert');
+  });
+
+  test('encrypted sections are not decoded', () => {
+    const buf = spliceInsert();
+    buf[4] |= 0x80;
+    expect(decodeSplice(buf)).toEqual({ type: 'unknown', commandType: 0x05 });
+  });
+
+  test('unrecognised command type', () => {
     const buf = new Uint8Array(16);
     buf[0] = 0xfc;
     buf[13] = 0xff;
@@ -164,25 +176,18 @@ describe('decodeSplice — other command types', () => {
   });
 });
 
-// ─── Null / error cases ───────────────────────────────────────────────────────
-
 describe('decodeSplice — null cases', () => {
-  test('returns null for empty buffer', () => {
-    expect(decodeSplice(new Uint8Array(0))).toBeNull();
-  });
-
-  test('returns null for buffer shorter than 14 bytes after table_id', () => {
-    const buf = new Uint8Array(10);
-    buf[0] = 0xfc;
+  test.each([
+    ['empty buffer', new Uint8Array(0)],
+    ['shorter than the header', Uint8Array.from([0xfc, 0, 0, 0, 0, 0, 0, 0, 0, 0])],
+    ['no table_id', Uint8Array.from([0, 1, 2, 3])],
+  ])('%s', (_, buf) => {
     expect(decodeSplice(buf)).toBeNull();
   });
 
-  test('returns null when no 0xFC byte is found', () => {
-    const buf = new Uint8Array([0x00, 0x01, 0x02, 0x03]);
-    expect(decodeSplice(buf)).toBeNull();
-  });
-
-  test('returns null for invalid base64 string', () => {
+  test('invalid base64 and invalid hex', () => {
     expect(decodeSplice('not-valid-base64!!!')).toBeNull();
+    expect(decodeSplice('0xFC3')).toBeNull();
+    expect(decodeSplice('0xZZ')).toBeNull();
   });
 });

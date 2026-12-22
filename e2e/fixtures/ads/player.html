@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>OpenPlayerJS ads E2E harness</title>
+  <link rel="stylesheet" href="/packages/player/dist/openplayer.css" />
+  <style>
+    body { margin: 0; }
+    #wrap { width: 640px; }
+  </style>
+</head>
+<body>
+  <div id="wrap">
+    <video id="player" class="op-player__media" playsinline>
+      <source src="/e2e/fixtures/ads/content.webm" type="video/webm" />
+    </video>
+  </div>
+  <div id="companions"></div>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "@openplayerjs/core":   "/packages/core/dist/index.js",
+        "@openplayerjs/player": "/packages/player/dist/index.js",
+        "@openplayerjs/ads":    "/packages/ads/dist/index.js"
+      }
+    }
+  </script>
+  <script type="module">
+    import { Core } from '@openplayerjs/core';
+    import { createUI, buildControls } from '@openplayerjs/player';
+    import { AdsPlugin } from '@openplayerjs/ads';
+
+    const events = [
+      'ads:requested', 'ads:loaded', 'ads:break:start', 'ads:break:end', 'ads:ad:start', 'ads:ad:end',
+      'ads:quartile', 'ads:skip', 'ads:pause', 'ads:resume', 'ads:mute', 'ads:clickthrough',
+      'ads:allAdsCompleted', 'ads:adblocker:ssai_fallback', 'ads:error',
+    ];
+
+    // Tests call this with the config of the scenario they cover.
+    window.createPlayer = (config) => {
+      const media = document.querySelector('#player');
+      const core = new Core(media, { plugins: [new AdsPlugin(config)] });
+      window.core = core;
+      window.adLog = [];
+      for (const name of events) {
+        core.on(name, (data) => window.adLog.push({ name, data: name === 'ads:error' ? data?.message : data }));
+      }
+      createUI(core, media, buildControls({
+        top: ['progress'],
+        'bottom-left': ['play', 'time', 'volume'],
+        'bottom-right': ['fullscreen'],
+      }));
+    };
+  </script>
+</body>
+</html>
