@@ -7,7 +7,7 @@ HLS streaming engine. Wraps `hls.js` and registers as a `media-engine` plugin wi
 - `src/hls.ts` — `HlsMediaEngine`
 
 ## Build output
-`hls.js` is a **peerDependency** (`^1.7.0`) and stays **external** in the ESM build (`dist/index.js`); consumers bring their own copy. Only the UMD build (`dist/openplayer-hls.js`) inlines it, with `openplayer-hls.js.LICENSE.txt` (Apache-2.0 notice) generated next to it. Never drop `'hls.js'` from the ESM `external` list in `rollup.config.cjs`: nothing fails, the ESM build just grows from ~10 KB to ~1.5 MB and consumers ship hls.js twice.
+`hls.js` is a **peerDependency** (`^1.7.0`) and stays **external** in the ESM build (`dist/index.js`); consumers bring their own copy. Only the UMD build (`dist/openplayer-hls.js`) inlines it, with `openplayer-hls.js.LICENSE.txt` (Apache-2.0 notice) generated next to it. Never drop `'hls.js'` from the ESM `external` list in `rollup.config.cjs`: the build still succeeds, but the ESM file grows to ~1.5 MB and consumers ship hls.js twice. `scripts/__tests__/esm-externals.test.cjs` catches it.
 
 ## Event ownership (CRITICAL)
 HLS emits **no custom player events** — it drives the player purely through standard core events (`loadedmetadata`, `durationchange` (bridged), `texttrack:listchange`) and forwards the raw hls.js events. It therefore contributes nothing to core's `PlayerEventPayloadMap` (no `src/events.ts` augmentation). If you ever need a genuine HLS-specific player event, create `src/events.ts` with a `declare module '@openplayerjs/core'` augmentation, side-effect-import it from `index.ts`, and emit it from `hls.ts` — never add the key to core directly. See `packages/ads/src/events.ts` for the pattern.

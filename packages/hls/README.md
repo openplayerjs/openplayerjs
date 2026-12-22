@@ -48,6 +48,25 @@ const player = new Core(video, {
 });
 ```
 
+### Without a bundler (import map)
+
+The ESM build imports hls.js instead of including it. A page that loads it directly in the browser must also map `hls.js`,
+or it fails with `Failed to resolve module specifier "hls.js"`. Bundlers need none of this.
+
+```html
+<script type="importmap">
+  {
+    "imports": {
+      "@openplayerjs/core": "https://cdn.jsdelivr.net/npm/@openplayerjs/core@latest/dist/index.js",
+      "@openplayerjs/hls": "https://cdn.jsdelivr.net/npm/@openplayerjs/hls@latest/dist/index.js",
+      "hls.js": "https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.mjs"
+    }
+  }
+</script>
+```
+
+In production, pin exact versions instead of `@latest`.
+
 ---
 
 ## UMD / CDN usage

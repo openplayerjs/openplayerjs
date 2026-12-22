@@ -31,6 +31,27 @@ installs them with it. The ESM build (`dist/index.js`, what bundlers use) import
 app ships one copy and a fix can be applied with your package manager's overrides without waiting for a new release. The
 CDN (UMD) bundle includes them; their MIT notices are in `dist/openplayer-ads.js.LICENSE.txt`.
 
+### Without a bundler (import map)
+
+A page that loads the ESM build directly in the browser must also map both `@dailymotion/*` packages, or it fails with
+`Failed to resolve module specifier`. Bundlers need none of this.
+
+```html
+<script type="importmap">
+  {
+    "imports": {
+      "@openplayerjs/core": "https://cdn.jsdelivr.net/npm/@openplayerjs/core@latest/dist/index.js",
+      "@openplayerjs/ads": "https://cdn.jsdelivr.net/npm/@openplayerjs/ads@latest/dist/index.js",
+      "@dailymotion/vast-client": "https://cdn.jsdelivr.net/npm/@dailymotion/vast-client@6/dist/vast-client.min.js",
+      "@dailymotion/vmap": "https://cdn.jsdelivr.net/npm/@dailymotion/vmap@3/dist/vmap-js.js"
+    }
+  }
+</script>
+```
+
+If the page also uses `@openplayerjs/hls`, map `hls.js` too (see its README). In production, pin exact versions instead of
+`@latest`.
+
 ### Do I need `@openplayerjs/hls`?
 
 No. This package does not depend on it. VAST and VMAP ads (CSAI) work with any content the browser plays, such as MP4.

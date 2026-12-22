@@ -45,7 +45,7 @@ jobs:
           fi
 
           PATHSPECS=(
-            '*.ts' '*.css' 'tsconfig*.json' 'rollup.config.mjs' 'postcss.config.cjs'
+            '*.ts' '*.css' 'tsconfig*.json' 'rollup.shared.cjs' 'packages/*/rollup.config.cjs' 'postcss.config.cjs'
             'turbo.json' 'eslint.config.cjs' 'package.json' 'packages/*/package.json'
             'pnpm-lock.yaml' 'pnpm-workspace.yaml' 'scripts/*.cjs' 'scripts/__tests__/*.cjs' '.nvmrc'
           )
