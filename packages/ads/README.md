@@ -465,6 +465,8 @@ core.on('ads:break:start', ({ id, kind }) => console.log(kind, id)); // 'interst
   `eventSink` receives `skip` (`reason: 'error'`).
 - While a break plays, the overlay (`ads-interstitial`) shows the ad label and a countdown, and seeking is
   blocked (`canSeek: false`).
+- A seek through the API during an ad moves the content and ends the break as skipped, unless the
+  interstitial has `X-RESTRICT="SKIP"`.
 - `eventSink` receives `impression`, `quartile`, `complete`, `skip` and `error` entries for these breaks.
 - The ads plugin fires no ad-server beacons for interstitials. Report them from `eventSink`.
 - Client-side breaks and SCTE-35 cues that come due during an interstitial wait until it ends. A client-side

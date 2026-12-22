@@ -158,6 +158,65 @@ test.describe('Ads — HLS Interstitials', () => {
     expect(names(await playToEnd(page))).toEqual(['ads:break:start pre', 'ads:error', 'ads:break:end pre', 'ended']);
   });
 
+  test('a seek during an ad moves the content; X-RESTRICT="SKIP" refuses it', async ({ page }) => {
+    await loadExample(page, PLAYER);
+    await clickPlay(page);
+    const during = async (id: string) => {
+      await expect
+        .poll(async () => (await log(page)).some((e) => e.name === 'ads:impression' && e.data?.break?.id === id), {
+          timeout: 20_000,
+        })
+        .toBe(true);
+      return page.evaluate(() => {
+        const { core } = window as unknown as { core: { currentTime: number } };
+        core.currentTime = 10;
+        return core.currentTime;
+      });
+    };
+    expect(await during('break-uri')).toBeLessThan(5);
+    expect(await during('break-list')).toBeGreaterThanOrEqual(10);
+    await expect.poll(async () => names(await log(page)).at(-1), { timeout: 10_000 }).toBe('ended');
+    expect(names(await log(page))).toEqual([
+      'ads:break:start break-uri',
+      'ads:break:end break-uri',
+      'ads:allAdsCompleted',
+      'ads:break:start break-list',
+      'ads:break:end break-list',
+      'ended',
+    ]);
+  });
+
+  test('a live stream resumes after its ad, and ends only when it is over', async ({ page }) => {
+    const t0 = Date.now() / 1000 - 12;
+    // A sliding window over the 12 s of content, looped. The ad is due at 16 s; the stream closes at 28 s.
+    await page.route('**/primary.m3u8*', async (r) => {
+      const edge = Math.min(14, Math.floor((Date.now() / 1000 - t0) / 2));
+      const first = Math.max(0, edge - 8);
+      const time = (n: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, n * 2)).toISOString();
+      const lines = ['#EXTM3U', '#EXT-X-VERSION:3', '#EXT-X-TARGETDURATION:2', `#EXT-X-MEDIA-SEQUENCE:${first}`];
+      lines.push(`#EXT-X-DISCONTINUITY-SEQUENCE:${Math.max(0, Math.ceil(first / 6) - (first ? 1 : 0))}`);
+      for (let n = first; n < edge; n++) {
+        if (n && n % 6 === 0) lines.push('#EXT-X-DISCONTINUITY');
+        lines.push(`#EXT-X-PROGRAM-DATE-TIME:${time(n)}`);
+        if (n === first) {
+          lines.push(
+            `#EXT-X-DATERANGE:ID="live",CLASS="com.apple.hls.interstitial",START-DATE="${time(8)}",DURATION=4.0,X-ASSET-URI="ad.m3u8"`
+          );
+        }
+        lines.push('#EXTINF:2.000000,', `content-${n % 6}.m2ts`);
+      }
+      if (edge === 14) lines.push('#EXT-X-ENDLIST');
+      await r.fulfill({ contentType: 'application/vnd.apple.mpegurl', body: lines.join('\n') });
+    });
+    expect(names(await playToEnd(page))).toEqual([
+      'ads:break:start live',
+      'ads:break:end live',
+      'ads:allAdsCompleted',
+      'ended',
+    ]);
+    expect((await clock(page)).rewind).toBeLessThan(1);
+  });
+
   test('interstitials play with preload="none"', async ({ page }) => {
     const order = names(await playToEnd(page, 'preload=none'));
     expect(await page.locator('#player').evaluate((v: HTMLVideoElement) => v.preload)).toBe('none');

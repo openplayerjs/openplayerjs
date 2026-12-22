@@ -252,6 +252,79 @@ describe('HlsMediaEngine — HLS Interstitials', () => {
     expect(signals.map((s) => s.type)).toEqual(['start', 'asset:error', 'end']);
   });
 
+  test('a break whose only asset failed is not reported as a failed list as well', () => {
+    const { signals } = setup();
+    const error = new Error('404');
+    const event = makeEvent({ error });
+    fire('hlsInterstitialStarted', { event });
+    fire('hlsInterstitialAssetError', { event, asset: { uri: 'a.m3u8', error }, assetListIndex: 0 });
+    // hls.js empties the list of a break it gives up on.
+    fire('hlsInterstitialEnded', { event: Object.assign(event, { assetList: [] }), schedule: [{}], scheduleIndex: 0 });
+    expect(signals.map((s) => s.type)).toEqual(['start', 'asset:error', 'end']);
+  });
+
+  test('ads play on their own unless the integrator asks hls.js to append them in place', () => {
+    setup();
+    expect(lastConfig?.interstitialAppendInPlace).toBe(false);
+    new HlsMediaEngine({ enableInterstitialPlayback: true, interstitialAppendInPlace: true }).attach(makeCtx());
+    expect(lastConfig?.interstitialAppendInPlace).toBe(true);
+  });
+
+  describe('seeking during an ad', () => {
+    const inAd = (appendInPlace = false) => {
+      const t = setup();
+      const event = makeEvent({ appendInPlace });
+      const seeks: number[] = [];
+      let position = 4;
+      let refuse = false;
+      const primary = {
+        get currentTime() {
+          return position;
+        },
+        // hls.js ends the ad in the setter, unless X-RESTRICT forbids leaving it.
+        set currentTime(time: number) {
+          seeks.push(time);
+          if (refuse) return;
+          position = time;
+          fire('hlsInterstitialEnded', { event, schedule: [{ event }, {}], scheduleIndex: 1 });
+        },
+      };
+      if (lastHls) lastHls.interstitialsManager = { schedule: [{ event }, {}], playingItem: { event }, primary };
+      fire('hlsInterstitialStarted', { event });
+      fire('hlsInterstitialAssetStarted', { event, asset: { uri: 'a.m3u8' }, assetListIndex: 0, player: {} });
+      return { ...t, seeks, setRefuse: () => (refuse = true) };
+    };
+
+    test('moves the content, not the ad, and marks the break as skipped', () => {
+      const t = inAd();
+      t.ctx.events.emit('cmd:seek', 10);
+      expect(t.seeks).toEqual([10]);
+      expect(t.media.currentTime).toBe(0);
+      expect(t.signals.at(-1)).toEqual({ type: 'end', id: 'ad-1', skipped: true });
+
+      t.ctx.events.emit('cmd:seek', 11);
+      expect(t.media.currentTime).toBe(11);
+    });
+
+    test('refused by X-RESTRICT, the player goes back to the content position', () => {
+      const t = inAd();
+      t.setRefuse();
+      const set = jest.fn((time: number) => t.ctx.events.emit('cmd:seek', time));
+      Object.defineProperty(t.ctx.core, 'currentTime', { set, get: () => 0, configurable: true });
+      t.ctx.events.emit('cmd:seek', 10);
+      expect(set.mock.calls).toEqual([[4]]);
+      expect(t.seeks).toEqual([10]);
+      expect(t.media.currentTime).toBe(0);
+    });
+
+    test('an ad appended in place shares the content clock, so the seek is an ordinary one', () => {
+      const t = inAd(true);
+      t.ctx.events.emit('cmd:seek', 10);
+      expect(t.seeks).toEqual([]);
+      expect(t.media.currentTime).toBe(10);
+    });
+  });
+
   test('an ad creative never plays interstitials of its own', () => {
     const { engine } = setup();
     engine.attachMedia(document.createElement('video'), 'ad.m3u8')();
@@ -422,6 +495,30 @@ describe('HlsMediaEngine — HLS Interstitials', () => {
         expect(t.ended).toHaveBeenCalledTimes(1);
       }
     );
+  });
+
+  test('an interstitial at the live edge does not end a live stream', () => {
+    jest.useFakeTimers({ doNotFake: ['queueMicrotask'] });
+    const { ctx } = setup();
+    ctx.core.isLive = true;
+    const ended = jest.fn();
+    ctx.events.on('ended', ended);
+    const event = makeEvent({ appendInPlace: false });
+    fire('hlsInterstitialAssetStarted', { event, asset: { uri: 'a.m3u8' }, assetListIndex: 0, player: {} });
+    fire('hlsInterstitialEnded', { event, schedule: [{}, { event }], scheduleIndex: -1 });
+    jest.runAllTimers();
+    expect(ended).not.toHaveBeenCalled();
+    jest.useRealTimers();
+  });
+
+  test('a content item hls.js keeps up to date itself is left alone', () => {
+    setup();
+    const b = makeEvent({ identifier: 'b' });
+    const playingItem = Object.freeze({ start: 4, end: 12, previousEvent: null, nextEvent: b });
+    if (lastHls) lastHls.interstitialsManager = { playingItem };
+    expect(() => fire('hlsInterstitialsUpdated', { schedule: [playingItem] })).not.toThrow();
+    if (lastHls) lastHls.interstitialsManager = null;
+    expect(() => fire('hlsInterstitialsUpdated', { schedule: [] })).not.toThrow();
   });
 
   test('the content item hls.js holds is realigned when the interstitial after it is dropped', () => {

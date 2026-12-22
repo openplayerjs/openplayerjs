@@ -98,7 +98,7 @@ export type InterstitialSignal =
     }
   | { type: 'asset:end'; id: string; index: number; progress: InterstitialProgress }
   | { type: 'asset:error'; id: string; index: number; message: string }
-  | { type: 'end'; id: string };
+  | { type: 'end'; id: string; skipped?: boolean };
 
 /** An engine that plays HLS Interstitials itself (`HlsMediaEngine` with `enableInterstitialPlayback: true`). */
 export type InterstitialSource = {

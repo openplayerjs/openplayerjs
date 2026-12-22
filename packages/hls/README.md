@@ -167,10 +167,15 @@ const engine = new HlsMediaEngine({ enableInterstitialPlayback: true });
 engine.onInterstitial = (signal) => console.log(signal.type, signal.id);
 ```
 
-When hls.js cannot add an asset to the content's buffer, it plays the asset in the `<video>` on its own, and
-the `<video>`'s `currentTime`, `duration` and `ended` are then the ad's. The player keeps the content's
-position and duration meanwhile, and emits `ended` once, when the content and any post-roll are over. Code
-that listens to the `<video>` element directly still sees the ad's events.
+Each asset plays in the `<video>` on its own, so the `<video>`'s `currentTime`, `duration` and `ended` are the
+ad's meanwhile. The player keeps the content's position and duration, and emits `ended` once, when the content
+and any post-roll are over. Code that uses the `<video>` element directly still sees the ad's clock and events.
+
+Seeking through the player during an ad moves the content and leaves the ad, unless the interstitial has
+`X-RESTRICT="SKIP"`; `end` then carries `skipped: true`. The ads plugin's overlay disables the seek bar.
+
+hls.js can also append an asset to the content's buffer (`interstitialAppendInPlace: true`), for a smoother
+switch. It is off here because hls.js 1.7 can freeze a live stream that way.
 
 ## AirPlay
 

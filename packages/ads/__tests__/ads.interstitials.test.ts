@@ -353,6 +353,20 @@ describe('AdsPlugin — HLS Interstitials', () => {
     plugin.destroy();
   });
 
+  test('a break the viewer seeks out of is skipped, not completed', () => {
+    const engine = makeEngine();
+    const { ctx, bus } = makeCtx(engine);
+    const sink = jest.fn<void, [AdLifecycleEvent]>();
+    const plugin = new AdsPlugin({ eventSink: sink });
+    plugin.setup(ctx);
+    const log = record(bus);
+    engine.fire(start());
+    engine.fire({ type: 'end', id: 'ad-1', skipped: true });
+    expect(names(log)).toEqual(['ads:break:start', 'ads:break:end']);
+    expect(sink).toHaveBeenLastCalledWith({ type: 'skip', breakId: 'ad-1', metadata: { reason: 'skip' } });
+    plugin.destroy();
+  });
+
   test('an asset list that fails before its break opens is still an error', () => {
     const engine = makeEngine();
     const { ctx, bus } = makeCtx(engine);

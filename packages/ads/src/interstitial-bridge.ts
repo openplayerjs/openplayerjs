@@ -112,7 +112,9 @@ export class InterstitialBridge {
         else if (this.open.ad?.index === signal.index) this.endAd(false);
         return;
       case 'end':
-        if (this.open?.id === signal.id) this.endBreak(this.open.played ? 'complete' : 'error');
+        if (this.open?.id !== signal.id) return;
+        if (signal.skipped) this.endBreak('skip');
+        else this.endBreak(this.open.played ? 'complete' : 'error');
         return;
     }
   }
