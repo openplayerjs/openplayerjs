@@ -99,6 +99,9 @@ new HlsMediaEngine({
 });
 ```
 
+`autoStartLoad` follows the element's `preload` and `autoplay` unless you set it. With `false`, loading starts on play.
+`autoStartLoad` and `startPosition` apply to the content only, not to HLS ad creatives.
+
 ---
 
 ## Surface model
@@ -159,7 +162,7 @@ Beyond forwarding the raw hls.js events, the engine drives the player only throu
 ## Errors
 
 When hls.js can't recover (network retries exhausted, or a media error that survives both recovery
-attempts), the player emits its `error` event, so source fallback moves on to the next `<source>`.
+attempts, decode errors of the `<video>` included), the player emits its `error` event, so source fallback moves on to the next `<source>`.
 The raw hls.js details arrive on `hlsError`. After a network error the hls.js instance stays
 attached, so you can still retry it with `getAdapter()?.startLoad()` when no fallback source exists.
 

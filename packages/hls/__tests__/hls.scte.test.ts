@@ -251,4 +251,45 @@ describe('HlsMediaEngine — cue position and EXT-X-CUE-OUT', () => {
     ]);
     engine.detach();
   });
+
+  const cuesOf = (...updates: Record<string, unknown>[]) => {
+    const engine = new HlsMediaEngine();
+    const cues: { id: string; plannedDuration?: number; startTime?: number }[] = [];
+    engine.onCue = (c) => cues.push(c);
+    engine.attach(makeCtx());
+    for (const details of updates) capturedLevelUpdatedHandler?.('LEVEL_UPDATED', { details });
+    engine.detach();
+    return cues.map(({ id, plannedDuration, startTime }) => ({ id, plannedDuration, startTime }));
+  };
+  const cueOut = (value: string, start = 60, sn = 10) => ({ sn, start, tagList: [['EXT-X-CUE-OUT', value]] });
+  const dateRange = (id: string, startTime: number, plannedDuration?: number) => ({
+    [id]: makeDateRange(id, '0xFC', { startTime, plannedDuration }),
+  });
+
+  test.each([
+    ['ID=7,DURATION=30', 30],
+    ['DURATION=15.5,ID=7', 15.5],
+    ['4.000,SpliceType=VOD_DAI', 4],
+    ['ID=7', undefined],
+  ])('EXT-X-CUE-OUT:%s lasts %p', (value, expected) => {
+    expect(cuesOf({ fragments: [cueOut(value)] })[0].plannedDuration).toBe(expected);
+  });
+
+  test('a splice marked with both tags is one cue, with the duration either gives', () => {
+    const fragments = [cueOut('30')];
+    expect(cuesOf({ dateRanges: dateRange('s1', 60.2), fragments })).toEqual([
+      { id: 's1', plannedDuration: 30, startTime: 60.2 },
+    ]);
+  });
+
+  test('also when the second tag comes with a later playlist refresh', () => {
+    const fragments = [cueOut('30')];
+    const dateRanges = dateRange('s1', 60, 30);
+    expect(cuesOf({ fragments }, { dateRanges, fragments }).map((c) => c.id)).toEqual(['cue-out-10']);
+    expect(cuesOf({ dateRanges }, { dateRanges, fragments }).map((c) => c.id)).toEqual(['s1']);
+  });
+
+  test('separate splices with different tags are separate cues', () => {
+    expect(cuesOf({ dateRanges: dateRange('s1', 60, 30), fragments: [cueOut('30', 120, 20)] })).toHaveLength(2);
+  });
 });
