@@ -100,7 +100,7 @@ function project(t) {
       writeFileSync(hook, `#!/bin/sh\nwhile read -r _ _ ref; do case $ref in *${pkg}@*) exit 1;; esac; done\n`);
       chmodSync(hook, 0o755);
     },
-    release: () => spawnSync(process.execPath, ['--require', npm, 'scripts/orchestrate-release.cjs'], { cwd: local, env, encoding: 'utf8' }),
+    release: (...args) => spawnSync(process.execPath, ['--require', npm, 'scripts/orchestrate-release.cjs', ...args], { cwd: local, env, encoding: 'utf8' }),
     changelog: () => readFileSync(join(local, 'CHANGELOG.md'), 'utf8'),
     headings: () => [...readFileSync(join(local, 'CHANGELOG.md'), 'utf8').matchAll(/^## \[([^\]]+)\]/gm)].map(m => m[1]),
     /** The remote's release tags, without those of 1.0.0, each checked to be on the remote's master. */
@@ -131,6 +131,12 @@ test('a tag whose push was rejected is pushed by the next run, even when nothing
   assert.deepEqual(repo.githubReleases().map(r => r.tag_name), ['@openplayerjs/hls@1.0.1']);
 
   repo.rejectPushesOf(null);
+  const preview = repo.release('--dry-run');
+  assertExit(preview, 0);
+  assert.match(preview.stdout, /@openplayerjs\/ads@1\.1\.0 was tagged but not pushed — \[dry-run\] would push it first/);
+  assert.deepEqual(repo.remoteTags(), ['@openplayerjs/hls@1.0.1']);
+  assert.equal(repo.githubReleases().length, 1);
+
   assertExit(repo.release(), 0);
   assert.deepEqual(repo.remoteTags(), ['@openplayerjs/ads@1.1.0', '@openplayerjs/hls@1.0.1']);
   assert.deepEqual(repo.headings(), ['@openplayerjs/ads@1.1.0', '@openplayerjs/hls@1.0.1']);
@@ -187,6 +193,25 @@ for (const pkg of ['core', 'hls', 'youtube']) {
     assert.equal(releases[0].target_commitish, repo.git('rev-parse', 'origin/master'));
   });
 }
+
+test('--include says so when it has to wait for a stopped core release', t => {
+  const repo = project(t);
+  repo.commit('feat(core): a', 'packages/core/src/index.ts');
+  repo.git('push', '-q');
+  repo.rejectPushesOf('hls');
+  assertExit(repo.release(), 1);
+  repo.rejectPushesOf(null);
+
+  const resumed = repo.release('--include', 'player,ads');
+  assertExit(resumed, 0);
+  assert.match(resumed.stderr, /--include player is ignored/);
+  assert.deepEqual(repo.remoteTags(), familyTags('1.1.0'));
+
+  const again = repo.release('--include', 'player');
+  assertExit(again, 0);
+  assert.doesNotMatch(again.stderr, /ignored/);
+  assert.ok(repo.remoteTags().includes('@openplayerjs/player@1.1.1'));
+});
 
 test('a version already tagged on the remote from another commit is never replaced', t => {
   const repo = project(t);

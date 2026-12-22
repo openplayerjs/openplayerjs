@@ -103,9 +103,11 @@ function checkTagAncestry() {
   }
 }
 
+const currentBranch = () => repo.git('rev-parse', '--abbrev-ref', 'HEAD');
+
 /** A pushed tag publishes whatever it points at, so only reviewed code may be tagged. */
 function preflightBranch() {
-  const branch = repo.git('rev-parse', '--abbrev-ref', 'HEAD');
+  const branch = currentBranch();
   if (isDryRun || branch === RELEASE_BRANCH) return;
   console.error(
     `\n✖ Releases run from ${RELEASE_BRANCH}, but this is ${branch}.\n` +
@@ -161,13 +163,16 @@ function warnSharedBuildChanges() {
  * Its GitHub Release follows here, unless other packages of the same core release are still to come.
  */
 function pushLeftoverTags() {
-  const tags = isDryRun ? [] : repo.unpushedTags();
+  // A preview may run on another branch, which says nothing about what a release from master would push.
+  const tags = currentBranch() === RELEASE_BRANCH ? repo.unpushedTags() : [];
   for (const tag of tags) {
-    console.log(`\n▸ ${tag} was tagged but not pushed — pushing it now.`);
-    const { status } = spawnSync('git', ['push', '--atomic', 'origin', `${tag}^{commit}:${upstreamRef()}`, `refs/tags/${tag}`], {
-      cwd: ROOT, stdio: 'inherit',
-    });
-    if (status !== 0) process.exit(status || 1);
+    console.log(`\n▸ ${tag} was tagged but not pushed — ${isDryRun ? '[dry-run] would push it first' : 'pushing it now'}.`);
+    if (!isDryRun) {
+      const { status } = spawnSync('git', ['push', '--atomic', 'origin', `${tag}^{commit}:${upstreamRef()}`, `refs/tags/${tag}`], {
+        cwd: ROOT, stdio: 'inherit',
+      });
+      if (status !== 0) process.exit(status || 1);
+    }
 
     const changelog = readFileSync(CHANGELOG, 'utf8');
     const version = tag.slice(tag.lastIndexOf('@') + 1);
@@ -491,6 +496,14 @@ async function main() {
     const version = plan.releases.find(r => r.pkg === pkg)?.version;
     const why = plan.reasons[pkg].join('; ') || (version ? 'follows core' : 'nothing to publish');
     console.log(`  ${pkg.padEnd(8)} ${repo.releasedVersion(pkg) ?? '(new)'} ${version ? `→ ${version}` : '— skipped'}  (${why})`);
+  }
+
+  const postponed = include.filter(pkg => !plan.releases.some(r => r.pkg === pkg));
+  if (postponed.length) {
+    console.warn(
+      `\n⚠ --include ${postponed.join(',')} is ignored: this run only finishes the core release that stopped.\n` +
+      `  Run the same command again afterwards.`,
+    );
   }
 
   if (!plan.releases.length) {

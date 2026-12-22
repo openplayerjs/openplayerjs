@@ -91,7 +91,7 @@
     },
     {
       "groupName": "Release tooling",
-      "matchPackageNames": ["/^release-it/", "/^@release-it/", "/^@release-it-plugins/", "dotenv-cli"]
+      "matchPackageNames": ["/^release-it/", "/^@release-it/", "dotenv-cli"]
     },
     {
       "groupName": "Git hooks",
