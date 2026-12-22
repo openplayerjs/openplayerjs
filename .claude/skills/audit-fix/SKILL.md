@@ -45,7 +45,7 @@ What it does, in order (see `scripts/audit-fix.cjs` for the implementation):
    (alphabetically, matching its existing convention), for example
    `'minimatch@>=10.0.0 <11.0.8': 11.0.8`. Adjacent ranges with the same target are
    merged, and an existing scoped entry whose range overlaps is widened in place.
-4. `pnpm install`, then re-runs `pnpm audit` to confirm the advisory is gone.
+4. `pnpm install --no-frozen-lockfile` (in CI a plain install won't update the lockfile), then re-runs `pnpm audit` to confirm the advisory is gone.
 
 ### Why overrides are range-scoped, never bare
 
@@ -88,6 +88,9 @@ Commit as `chore(deps): ...` (scope `deps`, R12) — `scripts/audit-fix-report.c
   overrides are a pnpm/root-lockfile-only concept. This needs an actual version bump in
   that package's `package.json`, which changes what ships to consumers — ask first, same as
   any dependency change. Cross-check with `pnpm why <pkg>` to see the real path.
+- **pnpm itself** (the finding's path is `packageManagerDependencies>pnpm`). Its version is pinned
+  by `packageManager` and `engines.pnpm` in `package.json`, which an override can't change. Ask
+  first, then bump both and run `pnpm install --no-frozen-lockfile`.
 - **No published version satisfies the patched range yet.** Wait for the fix to ship
   upstream; there's nothing to pin to.
 - **The package already has a bare (global) override, or a scoped one it can't parse**
