@@ -1091,7 +1091,10 @@ export class CsaiAdStrategy implements AdSessionStrategy {
           }
         },
         onPause: () => this.ctx.events.emit('cmd:pause'),
-        onPlay: () => this.ctx.events.emit('cmd:play'),
+        onPlay: () => {
+          if (this.heldAfterMedia) return false;
+          this.ctx.events.emit('cmd:play');
+        },
         onClickThrough: (url) => {
           this.dom.safeWindowOpen(url);
           this.trackSimidClick(url, meta);
@@ -1611,6 +1614,8 @@ export class CsaiAdStrategy implements AdSessionStrategy {
             /* ignore */
           }
         }
+        // `play()` on ended media starts it over; a held ad has nothing left to play.
+        if (this.heldAfterMedia) return;
         v()
           ?.play()
           .catch(() => {
@@ -1891,7 +1896,8 @@ export class CsaiAdStrategy implements AdSessionStrategy {
    */
   private holdAdAfterMedia(v: HTMLVideoElement): boolean {
     const change = this.adDurationChange;
-    if (!change || change.mediaEndedAt !== undefined) return false;
+    if (!change) return false;
+    if (this.heldAfterMedia) return true; // replayed through native controls; the ad's own clock decides
     const mediaDuration = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : v.currentTime || 0;
     if (change.duration !== -2 && change.duration <= mediaDuration) return false;
     change.mediaEndedAt = Date.now();
@@ -1900,6 +1906,11 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     this.log('SIMID ad outlasts its media', { duration: change.duration, mediaDuration });
     this.tickAdClock();
     return true;
+  }
+
+  /** The ad's media is over and only its SIMID creative keeps the ad up. */
+  private get heldAfterMedia(): boolean {
+    return this.adDurationChange?.mediaEndedAt !== undefined;
   }
 
   /** Updates the countdown for a SIMID-set duration, and ends the ad when it runs out. */

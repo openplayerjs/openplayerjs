@@ -722,6 +722,8 @@ the ad on screen after its media ends.
   ends as usual: the creative is sent `adStopped`, and the break moves on.
 - `duration: -2` means the length is unknown. The countdown is replaced by the time elapsed, and the ad stays up after
   its media ends until the creative sends `requestStop`.
+- While the ad is held after its media, play requests do nothing (the media is not replayed) and the creative's
+  `requestPlay` is rejected.
 - A duration shorter than the media ends the ad when it is reached.
 - Any other value is rejected with error 1202.
 - The VAST quartiles and `complete` follow the media, not the new duration. A skip, a `requestStop` or a creative

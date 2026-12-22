@@ -59,7 +59,8 @@ export type SimidCallbacks = {
   onSkip: () => boolean | void;
   onStop: () => void;
   onPause: () => void;
-  onPlay: () => void;
+  /** Return `false` if the ad's media cannot play now; the creative's request is rejected. */
+  onPlay: () => boolean | void;
   onClickThrough: (url: string) => void;
   /** A click-through the creative already opened itself; only tracking is needed. */
   onCreativeClickThrough?: (url: string) => void;
@@ -171,8 +172,8 @@ export class SimidSession extends SimidRpcChannel {
         break;
 
       case SIMID_CREATIVE.REQUEST_PLAY:
-        this.callbacks.onPlay();
-        this.sendResolve(incomingId);
+        if (this.callbacks.onPlay() === false) this.sendReject(incomingId, ERROR_UNSPECIFIED, 'The ad media has ended');
+        else this.sendResolve(incomingId);
         break;
 
       case SIMID_CREATIVE.CLICK_THROUGH:

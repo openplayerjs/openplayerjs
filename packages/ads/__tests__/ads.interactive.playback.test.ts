@@ -100,7 +100,7 @@ async function playAd(ads: unknown[] = [{ creatives: [simidCreative], adVerifica
 
   const overlay = () => getOverlayManager(ctx.core).active;
 
-  return { plugin, video, iframe, posted, seen, durations, quartiles, overlay, fromCreative, fire, playTo, end };
+  return { bus, plugin, video, iframe, posted, seen, durations, quartiles, overlay, fromCreative, fire, playTo, end };
 }
 
 beforeEach(() => {
@@ -643,6 +643,41 @@ describe('SIMID: the creative changes the ad duration', () => {
     jest.advanceTimersByTime(1000);
     await flush();
     jest.advanceTimersByTime(500); // the adStopped reply window
+    await flush();
+    expect(ad.seen).toContain('ads:allAdsCompleted');
+  });
+
+  test('does not replay the media when play is requested while the ad outlasts it', async () => {
+    const ad = await playAd(undefined, { allowNativeControls: false });
+    await ad.fromCreative('createSession');
+    await ad.fromCreative(SIMID_CREATIVE.REQUEST_CHANGE_AD_DURATION, { duration: 35 });
+    const play = jest.mocked(ad.video.play);
+    play.mockClear();
+    ad.bus.emit('cmd:play');
+    expect(play).toHaveBeenCalledTimes(1);
+    await playMedia(ad);
+    play.mockClear();
+    ad.posted.length = 0;
+
+    ad.bus.emit('cmd:play');
+    await ad.fromCreative(SIMID_CREATIVE.REQUEST_PLAY);
+
+    expect(play).not.toHaveBeenCalled();
+    expect(ad.posted[0]).toMatchObject({ type: 'reject', args: { messageId: 7 } });
+  });
+
+  test('a replay through native controls does not end the ad early', async () => {
+    const ad = await extendedAd(-2);
+    await playMedia(ad);
+
+    ad.fire('ended');
+    await flush();
+    jest.advanceTimersByTime(500);
+    await flush();
+    expect(ad.seen).not.toContain('ads:allAdsCompleted');
+
+    await ad.fromCreative(SIMID_CREATIVE.REQUEST_STOP);
+    jest.advanceTimersByTime(500);
     await flush();
     expect(ad.seen).toContain('ads:allAdsCompleted');
   });

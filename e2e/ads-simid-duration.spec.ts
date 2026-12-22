@@ -51,6 +51,14 @@ test.describe('Ads — SIMID ad duration', () => {
       .poll(() => creative.evaluate(() => document.getElementById('firstTag')!.className))
       .not.toContain('hidden');
 
+    // Play has nothing left to play: it must not start the ad's media over.
+    await page.evaluate(() => void (window as unknown as { core: { play(): Promise<void> } }).core.play());
+    await page.waitForTimeout(500);
+    expect(await page.evaluate(() => document.querySelector<HTMLVideoElement>('video.op-ads__media')?.ended)).toBe(
+      true
+    );
+    expect(server.tracked).not.toContain('ad/resume');
+
     await waitForAdEvent(page, 'ads:break:end');
     expect(Date.now() - mediaEnded).toBeGreaterThan(3_000);
     await expect(page.locator('.op-ads__simid iframe')).toHaveCount(0);
