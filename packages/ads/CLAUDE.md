@@ -48,7 +48,7 @@ Opt-out: unset means `true`. The default is set during config normalization in `
 
 `cmd:play` is emitted synchronously by `Core.play()` before any `await`. The preroll interceptor must not `await` anything before acquiring the playback lease or pausing content, or it will miss the user-gesture window.
 
-The engine's own `cmd:play` handler can run after the interceptor and start the content anyway, and a viewer can press play again while the pre-roll loads. `prerollHoldsContent` keeps the content paused on every `cmd:play` and native `play` until the break resumes it, and must be cleared before that `cmd:play` is emitted: `startingBreak` is still true then. It stays set between waterfall sources. A mid-roll never holds the content while it loads.
+The engine's own `cmd:play` handler can run after the interceptor and start the content anyway, and a viewer can press play again while the pre-roll loads. `contentHeld` keeps the content paused on every `cmd:play` and native `play` until the break resumes it, and must be cleared before that `cmd:play` is emitted: `startingBreak` is still true then. It stays set between waterfall sources, and from a linear ad to the next break of its group. A mid-roll does not hold the content while it loads.
 
 ### VMAP deferral (preload="none")
 
@@ -66,7 +66,7 @@ Must call `clearSession()` AND reset: `active=false`, `contentMedia=undefined`, 
 
 ### Resuming the content
 
-Whether content resumes is decided by `resumeAfter` alone (`resumeContent`, never after a post-roll). `userPlayIntent` only counts in `finishUnplayed()`, when no ad played. A non-linear post-roll must not emit `cmd:play` either: the content has ended and would start over.
+Whether content resumes is decided by `resumeAfter` alone (`resumeContent`, never after a post-roll). `userPlayIntent` only counts in `finishUnplayed()`, when no ad played. A non-linear ad emits `cmd:play` only if ads held the content (`contentHeld`), never after a post-roll: otherwise it would start content the viewer paused. An expanded SIMID one resumes the content on collapse only if it was playing before.
 
 ### eventSink
 

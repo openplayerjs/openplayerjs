@@ -1,6 +1,15 @@
 // eslint-disable-next-line import/no-extraneous-dependencies
 import { expect, type Page, test } from '@playwright/test';
-import { ADS, contentTime, openPlayer, serveAds, vast, waitForAdEvent, waitForContent } from './helpers/ads';
+import {
+  ADS,
+  contentTime,
+  iframeNonLinearVast,
+  openPlayer,
+  serveAds,
+  vast,
+  waitForAdEvent,
+  waitForContent,
+} from './helpers/ads';
 import { sel } from './helpers/player';
 
 // The content waits for a pre-roll whose tag is slow, however often it is asked to play meanwhile.
@@ -72,4 +81,17 @@ test('the content does not play while the second of two pre-rolls loads', async 
 
   await waitForAdEvent(page, 'ads:break:end', 2);
   await waitForContent(page, 1);
+});
+
+test('a non-linear mid-roll does not start content the viewer paused while it loaded', async ({ page }) => {
+  await serveSlowly(page, { banner: iframeNonLinearVast('https://creative.test/banner.html') });
+  await openPlayer(page, { breaks: [{ at: 1, source: { type: 'NONLINEAR', src: `${ADS}/banner` } }] });
+  await page.click(sel.play);
+  await waitForAdEvent(page, 'ads:requested');
+  await page.click(sel.play);
+  const pausedAt = await contentTime(page);
+
+  await page.waitForSelector('.op-ads__nonlinear-item');
+  await page.waitForTimeout(500);
+  expect(await contentTime(page)).toBeLessThan(pausedAt + 0.2);
 });

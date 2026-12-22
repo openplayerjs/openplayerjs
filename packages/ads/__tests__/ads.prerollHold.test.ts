@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 
-/** While a pre-roll is being fetched, nothing but the end of its break starts the content. */
+/** Ads hold the content back while a pre-roll loads, and resume only content that they paused. */
 
 import { adVideo, flush, linearVast, nonLinearVast, setupAds } from './mocks/harness';
 import { vastGetMock } from './mocks/vast-client';
@@ -105,4 +105,42 @@ test('a mid-roll that loads does not hold the content', async () => {
   await t.contentAt(5);
   t.bus.emit('cmd:play');
   expect(t.contentPlays()).toBe(true);
+});
+
+describe('a non-linear ad over the content', () => {
+  const nonLinear = (at: number) => ({ at, source: { type: 'NONLINEAR' as const, src: 'https://ads.test/banner' } });
+
+  test('does not start content the viewer paused while a mid-roll was loading', async () => {
+    const tags = pendingTags();
+    const t = setup({ breaks: [nonLinear(5)] });
+    t.bus.emit('cmd:play');
+    await t.contentAt(5);
+    t.bus.emit('cmd:pause');
+    tags[0].resolve(nonLinearVast());
+    await flush();
+    expect(t.payloads('ads:impression')).toHaveLength(1);
+    expect(t.contentPlays()).toBe(false);
+  });
+
+  test('sends no play command over content that is playing, nor for playAds()', async () => {
+    vastGetMock.mockReset();
+    vastGetMock.mockImplementation(async () => nonLinearVast());
+    const t = setup({ breaks: [nonLinear(5)] });
+    await t.contentAt(5);
+    await t.plugin.playAds('https://ads.test/manual');
+    expect(t.payloads('ads:impression')).toHaveLength(2);
+    expect(t.commands()).toEqual([]);
+  });
+
+  test('resumes the content after a linear ad at the same cue point', async () => {
+    vastGetMock.mockReset();
+    vastGetMock.mockImplementation(async (url: string) => (url.endsWith('banner') ? nonLinearVast() : linearVast()));
+    const t = setup({ breaks: [{ at: 5, source: vast('linear') }, nonLinear(5)] });
+    t.bus.emit('cmd:play');
+    await t.contentAt(5);
+    expect(t.contentPlays()).toBe(false);
+    await t.endAd();
+    expect(t.payloads('ads:impression')).toHaveLength(1);
+    expect(t.contentPlays()).toBe(true);
+  });
 });

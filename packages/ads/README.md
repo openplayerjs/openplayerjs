@@ -887,7 +887,7 @@ same 30-second cap) and that it draws its own close control (`closeButtonSupport
 
 - `expandNonlinear` pauses the content, enlarges the creative to the video's size and replies with its position and
   size. It fires the VAST `expand` tracker.
-- `collapseNonlinear` puts it back and resumes the content (VAST `collapse` tracker). If the viewer resumes the content
+- `collapseNonlinear` puts it back and resumes the content if it was playing before (VAST `collapse` tracker). If the viewer resumes the content
   while the ad is expanded, the player collapses it, sending `SIMID:Player:collapseNonlinear` first.
 - An expanded ad is not taken down when its time runs out: the time restarts when it collapses.
 - In a `nonLinearContainer` / `nonLinearSelector` outside the player, expansion is refused.

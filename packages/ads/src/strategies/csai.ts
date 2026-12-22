@@ -259,8 +259,11 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   private houseAdsActive = false;
   private clientAdsBlocked = false;
   private userPlayIntent = false;
-  /** The content waits for a pre-roll that is loading. Cleared before the break itself resumes the content. */
-  private prerollHoldsContent = false;
+  /**
+   * Ads keep the content paused: a pre-roll that is loading, or a linear ad and the breaks of its group still to
+   * come. Cleared before the content is resumed.
+   */
+  private contentHeld = false;
   /** @internal */ forcedMuteUntilInteraction = false;
   private syncingVolume = false;
 
@@ -416,7 +419,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
   private abandonWork(): void {
     this.sourceGeneration++;
-    this.prerollHoldsContent = false;
+    this.contentHeld = false;
     this.abortAd?.();
   }
 
@@ -578,7 +581,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       const vmapWasPending = this.scheduler.vmapPending;
       const shouldInterceptNow = this.shouldInterceptPreroll();
 
-      const held = this.prerollHoldsContent && !this.active;
+      const held = this.contentHeld && !this.active;
       if (shouldInterceptNow || held || (vmapWasPending && !this.active && !this.startingBreak)) {
         try {
           media.pause();
@@ -598,9 +601,9 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         while (guard++ < 10 && generation === this.sourceGeneration) {
           const pre = this.scheduler.getPrerollBreak();
           if (!pre) break;
-          this.prerollHoldsContent = true;
+          this.contentHeld = true;
           await this._dispatchStartBreak(pre, 'preroll');
-          if (generation === this.sourceGeneration) this.prerollHoldsContent = false;
+          if (generation === this.sourceGeneration) this.contentHeld = false;
         }
       })();
     };
@@ -1041,6 +1044,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       this.bus.emit('ads:error', { reason: 'playback lease already owned', owner: leases.owner('playback') });
       return false;
     }
+    this.contentHeld = true;
     return true;
   }
 
@@ -1289,9 +1293,10 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     const media = this.ctx.core.media as HTMLVideoElement;
     const tracker = this.tracker;
     let expanded = false;
-    // After a post-roll the content has ended, and playing it would start it over.
+    // Expanding pauses the content; it resumes only if it was playing, not when paused or ended.
+    let wasPlaying = false;
     const resumeContent = () => {
-      if (meta.kind !== 'postroll') this.ctx.events.emit('cmd:play');
+      if (wasPlaying) this.ctx.events.emit('cmd:play');
     };
 
     const collapse = () => {
@@ -1352,6 +1357,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         onExpandNonlinear: () => {
           if (expanded) return dimensions();
           // The spec has the content pause before the creative grows.
+          wasPlaying = !(this.ctx.core.surface ?? media).paused;
           this.ctx.events.emit('cmd:pause');
           if (!view.expand()) {
             resumeContent();
@@ -1482,11 +1488,12 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   }
 
   private startContentUnderNonLinear(meta: { kind: string }): void {
+    // Content that ads did not pause is left as it is: the viewer may have paused it.
+    const resume = this.contentHeld && meta.kind !== 'postroll';
     this.active = false;
     this.userPlayIntent = false;
-    this.prerollHoldsContent = false;
-    // After a post-roll the content has ended, and playing it would start it over.
-    if (meta.kind !== 'postroll') this.ctx.events.emit('cmd:play');
+    this.contentHeld = false;
+    if (resume) this.ctx.events.emit('cmd:play');
   }
 
   private async dismissNonLinear(items: VastParsed[], meta: VastParsed, maxDuration: number) {
@@ -2234,7 +2241,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     }
 
     if (!opts.suppressResume) {
-      this.prerollHoldsContent = false;
+      this.contentHeld = false;
       if (opts.resume) events.emit('cmd:play');
       else events.emit('cmd:pause');
     }
