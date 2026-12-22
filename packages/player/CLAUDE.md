@@ -24,6 +24,8 @@ UI layer: DOM structure, controls, CSS, keyboard/pointer bindings, accessibility
 - `onControlsFocusOut` and `onWrapperFocusOut` use `queueMicrotask` (not `setTimeout(fn, 0)`) to check focus after it has settled.
 - The `scheduleHide` function is a no-op when `alwaysVisible` is true or a menu is open. When a control has focus, `hideControls` still hides: it parks focus on the wrapper (the bar goes `inert`) and remembers the control in `parkedFocus`; the next Tab on the wrapper shows the bar and refocuses that control before the browser moves focus, so Tab lands on its neighbour. `scheduleHide` and `hideControls` check `getActiveMedia(core)`, not `core.surface`: during a linear ad the content is paused under the ad, and checking it kept the control bar over the ad for its whole length (an obstruction to OMID viewability measurement).
 - **After `ended`** the progress bar is shown empty but keeps its `max`, so it can still seek. A seek back into the content turns the play button from Restart into Play.
+- **`.op-menu` must keep an opaque background.** Firefox floats a picture-in-picture toggle over videos and swallows presses in its area unless something fully opaque covers it; `disablepictureinpicture` does not help. Locked by `e2e/captions.spec.ts`.
+- **WebKit ignores a track's `default` attribute** unless the viewer's caption preference allows it. The captions button shows the track's real mode; do not force captions on.
 - `getActiveMedia(core)` returns the ad video element when a linear overlay is active, falling back to `core.surface`.
 - To know whether something is playing, use `isActivePlaying(core)`: an ad kept up after its media ended (SIMID) reports it in the overlay's `playing`, while its video says `ended`.
 
