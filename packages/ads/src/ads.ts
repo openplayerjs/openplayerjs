@@ -7,6 +7,7 @@ import {
   normalizeVmapAdSourceFn,
   parseVmapTimeOffsetFn,
 } from './schedule';
+import { InterstitialBridge } from './interstitial-bridge';
 import { ScteBridge } from './scte-bridge';
 import { CsaiAdStrategy } from './strategies/csai';
 import { HybridAdStrategy } from './strategies/hybrid';
@@ -18,6 +19,7 @@ import type {
   AdsPluginConfig,
   AdsSource,
   AdsSourceType,
+  InterstitialSource,
   ScteOutCue,
   ScteSource,
   VastInput,
@@ -83,6 +85,7 @@ export class AdsPlugin implements PlayerPlugin {
   private readonly rawConfig: AdsPluginConfig;
   private strategy?: AdSessionStrategy;
   private scteBridge?: ScteBridge;
+  private interstitialBridge?: InterstitialBridge;
   private adBlockUnsub?: () => void;
 
   constructor(config: AdsPluginConfig = {}) {
@@ -117,6 +120,7 @@ export class AdsPlugin implements PlayerPlugin {
     // Install dispatch proxies so that scheduler-initiated calls go through
     // AdsPlugin's own methods — enabling jest.spyOn(plugin, 'startBreak') etc.
     if (this.csai) {
+      this.csai.contentSuspended = () => !!this.interstitialBridge?.isPlaying();
       this.csai._dispatchStartBreak = (b, kind, opts) => this.startBreak(b, kind, opts);
       this.csai._dispatchStartBreakGroup = (breaks, kind) => this.startBreakGroup(breaks, kind);
       this.csai._dispatchPlayBreakFromVast = (...args) => this.playBreakFromVast(...args);
@@ -131,6 +135,10 @@ export class AdsPlugin implements PlayerPlugin {
       const resolveUrl = cfg.hybrid?.resolveScteUrl ?? cfg.resolveScteUrl;
       if (scteSource && resolveUrl) this.bindScteSource(ctx, scteSource, resolveUrl);
     }
+
+    // HLS Interstitials are played by the engine's hls.js in every delivery mode; report them as breaks.
+    // Plugins listed after this one are registered later in the same task, so look again then.
+    if (!this.bindInterstitials(ctx)) queueMicrotask(() => this.bindInterstitials(ctx));
   }
 
   async playAds(vastUrl: string): Promise<boolean> {
@@ -156,10 +164,24 @@ export class AdsPlugin implements PlayerPlugin {
 
   destroy(): void {
     this.adBlockUnsub?.();
+    this.interstitialBridge?.destroy();
+    this.interstitialBridge = undefined;
     this.scteBridge?.destroy();
     this.scteBridge = undefined;
     this.strategy?.destroy();
     this.strategy = undefined;
+  }
+
+  private bindInterstitials(ctx: PluginContext): boolean {
+    if (this.interstitialBridge || !this.strategy) return true;
+    const engine = ctx.core.getPlugin?.<InterstitialSource>('hls-engine');
+    if (!engine) return false;
+    const cfg = this.rawConfig;
+    this.interstitialBridge = new InterstitialBridge(ctx, engine, {
+      label: cfg.labels?.advertisement || 'Ad',
+      sink: cfg.eventSink ?? (() => undefined),
+    });
+    return true;
   }
 
   private bindScteSource(
@@ -170,7 +192,7 @@ export class AdsPlugin implements PlayerPlugin {
     const tolerance = this.csai?.cfg.breakTolerance ?? 0.25;
     this.scteBridge = new ScteBridge(ctx, source, resolveUrl, {
       tolerance,
-      isBusy: () => !!this.csai?.isBusy(),
+      isBusy: () => !!this.csai?.isBusy() || !!this.interstitialBridge?.isPlaying(),
       play: (url, cue) =>
         this.playBreakFromVast(
           { kind: 'url', value: url },

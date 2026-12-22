@@ -70,6 +70,41 @@ export type ScteSource = {
   onCue?: ((cue: ScteOutCue) => void) | undefined;
 };
 
+/** Playback position inside an HLS Interstitial asset (mirrors `HlsInterstitialProgress` in `@openplayerjs/hls`). */
+export type InterstitialProgress = {
+  currentTime: number;
+  duration: number;
+  breakTime: number;
+  breakDuration: number;
+};
+
+/** What an engine reports while it plays an HLS Interstitial (mirrors `HlsInterstitialSignal`). */
+export type InterstitialSignal =
+  | {
+      type: 'start';
+      id: string;
+      startTime: number;
+      duration: number;
+      assetCount: number;
+      restrictions: { skip: boolean; jump: boolean };
+    }
+  | {
+      type: 'asset:start';
+      id: string;
+      index: number;
+      assetCount: number;
+      uri: string;
+      progress: () => InterstitialProgress;
+    }
+  | { type: 'asset:end'; id: string; index: number; progress: InterstitialProgress }
+  | { type: 'asset:error'; id: string; index: number; message: string }
+  | { type: 'end'; id: string; skipped?: boolean };
+
+/** An engine that plays HLS Interstitials itself (`HlsMediaEngine` with `enableInterstitialPlayback: true`). */
+export type InterstitialSource = {
+  onInterstitial?: ((signal: InterstitialSignal) => void) | undefined;
+};
+
 // ─── Strategy abstraction ─────────────────────────────────────────────────────
 
 /** Selects which ad delivery path AdsPlugin uses. */
