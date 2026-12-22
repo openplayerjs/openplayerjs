@@ -109,7 +109,7 @@ and per-package release tooling work correctly:
 #### Turbo pipeline
 
 The monorepo uses [Turbo](https://turbo.build) to run tasks in dependency order. `turbo.json`
-at the repo root defines four tasks: `build`, `test`, `lint`, and `release`. Turbo resolves
+at the repo root defines the tasks, among them `build`, `test` and `lint`. Turbo resolves
 the order from each package's `peerDependencies` / workspace references — no manual ordering
 is needed.
 
@@ -118,45 +118,38 @@ is needed.
 | `build` | `dependsOn: ["^build"]` — upstream packages build first |
 | `test` | `dependsOn: ["^build"]` — needs compiled deps |
 | `lint` | no deps — runs in parallel |
-| `release` | `dependsOn: ["^release"]` — `core` releases before its dependents |
 
 To run a task across all packages: `turbo run <task>` (e.g. `turbo run build`).
-The root `release:all` script is a convenience alias for `turbo run release`.
 
 #### Per-package versioning and release
 
-Each package manages its own version independently. Create a `.release-it.cjs` in the new
-package directory, following the pattern of any existing package (e.g.
-`packages/hls/.release-it.cjs`):
+Copy `packages/hls/.release-it.cjs` into the new package and replace the package name. Then add the package
+to `PACKAGES` in `scripts/changelog-config.cjs`, and to `BUNDLED_DEPS` there if its bundles include
+third-party code.
 
-```js
-module.exports = {
-  git: {
-    requireCleanWorkingDir: false,
-    addFiles: ['package.json', 'CHANGELOG.md'],
-    tagName: '@openplayerjs/my-package@${version}',
-    commitMessage: 'chore(release): @openplayerjs/my-package@${version}',
-  },
-  github: { release: false },
-  npm: { publish: true, publishArgs: ['--no-git-checks'] },
-  plugins: {
-    '@release-it/conventional-changelog': {
-      preset: { name: 'angular' },
-      infile: 'CHANGELOG.md',
-      header: '# Changelog',
-    },
-  },
-};
-```
+Releases run from the repo root, on an up-to-date `master` with no uncommitted changes. The script refuses anything
+else; only the dry run works on other branches.
 
-Key points:
-- **`requireCleanWorkingDir: false`** — other packages may have uncommitted changes in a monorepo.
-- **`addFiles`** — only stages this package's own files; avoids accidentally committing unrelated changes.
-- **`tagName`** — scoped tags (`@openplayerjs/my-package@x.y.z`) keep release history independent in GitHub.
-- **`github.release: false`** — only the root coordinator creates a GitHub Release; packages emit tags only.
+| Command | What it does |
+| --- | --- |
+| `pnpm run release:dry-run` | Prints the versions, the reason for each, and the changelog |
+| `pnpm run release` | Commits, tags and pushes each package; CI publishes it to npm |
+| `pnpm run release:minor` / `release:major` | The same, with the bump you choose |
 
-To release a single package manually: `cd packages/my-package && pnpm run release`.
-To release all packages in dependency order: `pnpm run release:all` from the repo root.
+What gets released:
+
+- **Core changed:** every package, at one version.
+- **Core did not change:** only the packages whose published output changed, each at its own version.
+
+Published output means `src/`, the package's Rollup and TypeScript config, the published fields of its
+`package.json`, and third-party code built into its bundles (such as `hls.js`). Tests, docs, devDependencies
+and release config wait for the next release. Shared build files such as `rollup.shared.cjs` do not trigger one
+either: the script lists them, and `pnpm run release --include core` (or any package) releases them.
+
+If a release fails part-way, fix the cause and run it again. It continues at the same versions.
+
+A release ends by waiting up to ten minutes for CI to publish every version to npm. If one is missing, the script
+fails and links to the Publish runs: use "Re-run failed jobs" there. Running the release again repeats the check.
 
 ---
 
@@ -217,7 +210,7 @@ from commit messages, so the type and scope both matter.
 | `fix:`      | Bug Fixes                               |
 | `perf:`     | Performance Improvements                |
 | `refactor:` | Refactoring                             |
-| `chore:`    | Internal / tooling (not shown to users) |
+| `chore:`    | Chores                                  |
 | `docs:`     | Documentation                           |
 | `test:`     | Tests                                   |
 | `build:`    | Build System                            |
@@ -243,17 +236,16 @@ scopes are:
 | `repo`      | General — repository-wide changes             |
 | `changelog` | General — manual changelog corrections        |
 
-Package scopes (`core`, `player`, `hls`, `ads`, `youtube`) drive the per-package sections of
-the root `CHANGELOG.md`. Cross-cutting scopes (`deps`, `ci`, `release`, `docs`, `repo`,
-`changelog`) appear under **General** only and are not split into per-package files.
+Package scopes decide which sections of the root `CHANGELOG.md` list the commit; `fix(core,ads): …` appears
+under both. The other scopes appear under **General**, except a dependency update that changes what a package
+publishes, which appears under that package. Routine dependency updates are summarized in one line.
 
 Example: `fix(ads): correct VMAP parsing for non-linear breaks`
 
-> **Why this matters for releases:** the root changelog is generated automatically from
-> conventional commits since the last tag. If a commit omits the scope — or uses a
-> plain-English summary from a squash merge — it will not appear in the correct package
-> section. Always use a regular merge commit (not squash) when landing release branches so
-> that all individual commits remain visible to the changelog generator.
+> **Why this matters for releases:** the version bump and the changelog both come from these commits. `feat`
+> gives a minor version. `!` after the scope, or a `BREAKING CHANGE:` line in the body, gives a major one.
+> When you squash a pull request, keep GitHub's default body: each `* type(scope): …` line in it becomes its
+> own changelog entry.
 
 ### Git hooks (automatic enforcement)
 

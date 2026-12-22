@@ -84,9 +84,11 @@ pnpm run release:dry-run
 Review the dry-run output against these expectations and report discrepancies:
 - **Core changed since last tag** → core releases first, then player/hls/ads/youtube ALL at
   the same version (lockstep). One version number across the family.
-- **Core unchanged** → only packages with their own commits since their last per-package tag
-  appear.
-- Bump size matches the conventional commits since the last tag (`feat`→minor, `fix`→patch,
+- **Core unchanged** → only packages whose published output changed since their last per-package
+  tag appear, each at its own version. Tests, docs, devDependencies and release config never
+  cause a release; the dry-run prints the reason for each package.
+- The printed changelog has a section for every released package, core included.
+- Bump size matches each package's own conventional commits since its last tag (`feat`→minor, `fix`→patch,
   breaking→major). If the user wants a different bump, the command is
   `release:minor`/`release:major` — never a hand-edited version field.
 
