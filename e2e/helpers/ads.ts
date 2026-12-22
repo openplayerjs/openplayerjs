@@ -1,6 +1,6 @@
 // eslint-disable-next-line import/no-extraneous-dependencies
 import { expect, type Page } from '@playwright/test';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 
 export const FIXTURES = 'e2e/fixtures/ads';
 export const AD_CLIP = '/e2e/fixtures/ads/ad.webm';
@@ -185,11 +185,17 @@ export async function serveAds(page: Page, tags: Record<string, string>): Promis
     .route('https://advertiser.test/**', (route) =>
       route.fulfill({ contentType: 'text/html', body: '<title>advertiser</title>' })
     );
-  await page
-    .context()
-    .route('https://creative.test/**', (route) =>
-      route.fulfill({ contentType: 'text/html', body: readFileSync(`${FIXTURES}/simid-creative.html`, 'utf8') })
-    );
+  await page.context().route('https://creative.test/**', (route) => {
+    // `/simid/…` serves IAB's sample creatives (e2e/fixtures/ads/simid); anything else the test creative.
+    const { pathname } = new URL(route.request().url());
+    if (!pathname.startsWith('/simid/')) {
+      return route.fulfill({ contentType: 'text/html', body: readFileSync(`${FIXTURES}/simid-creative.html`, 'utf8') });
+    }
+    const file = `${FIXTURES}${pathname}`;
+    if (pathname.includes('..') || !existsSync(file)) return route.fulfill({ status: 404, body: '' });
+    const contentType = pathname.endsWith('.js') ? 'text/javascript' : 'text/html';
+    return route.fulfill({ contentType, body: readFileSync(file, 'utf8') });
+  });
   return server;
 }
 

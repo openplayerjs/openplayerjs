@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 
-import { SIMID_CREATIVE, SimidSession } from '../src/simid';
+import { SIMID_CREATIVE, SIMID_PLAYER, SIMID_STOP_CODE, SimidSession } from '../src/simid';
 import type { SimidCallbacks } from '../src/simid';
 import { extractSimidUrl } from '../src/vast-parser';
 
@@ -10,7 +10,7 @@ const CREATIVE_URL = 'https://creative.example/simid.html';
 
 type Posted = { type: string; args: Record<string, unknown> };
 
-function setup() {
+function setup(extra: Partial<SimidCallbacks> = {}) {
   const iframe = document.createElement('iframe');
   iframe.src = CREATIVE_URL;
   document.body.appendChild(iframe);
@@ -26,6 +26,7 @@ function setup() {
     onClickThrough: jest.fn(),
     onTrackingEvent: jest.fn(),
     onFatal: jest.fn(),
+    ...extra,
   };
   const video = document.createElement('video');
   const session = new SimidSession(iframe, video, callbacks);
@@ -270,5 +271,84 @@ describe('SIMID: creative detection in an ad pod', () => {
     const plainCreative = { mediaFiles: [{ fileURL: 'https://ads.example/plain.mp4' }] };
 
     expect(extractSimidUrl(plainCreative, doc)).toBeUndefined();
+  });
+});
+
+describe('SIMID: ad duration changes', () => {
+  const init = async (session: SimidSession, posted: () => Posted[]) => {
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        data: { type: 'createSession', messageId: 1, sessionId: 's', args: {} },
+        source: (session as unknown as { iframe: HTMLIFrameElement }).iframe.contentWindow,
+      })
+    );
+    await Promise.resolve();
+    return posted().find((m) => m.type === SIMID_PLAYER.INIT);
+  };
+
+  // With variableDurationAllowed false, the creative must not request a duration change, pause or play.
+  test('advertises a variable duration only when the player can change it', async () => {
+    const withHandler = setup({ onRequestChangeAdDuration: jest.fn() });
+    expect((await init(withHandler.session, withHandler.posted))?.args).toMatchObject({
+      environmentData: { variableDurationAllowed: true },
+    });
+    document.body.innerHTML = '';
+
+    const without = setup();
+    expect((await init(without.session, without.posted))?.args).toMatchObject({
+      environmentData: { variableDurationAllowed: false },
+    });
+  });
+
+  test('passes the duration argument on, -2 meaning unknown', () => {
+    const onRequestChangeAdDuration = jest.fn();
+    const { receive } = setup({ onRequestChangeAdDuration });
+
+    receive(SIMID_CREATIVE.REQUEST_CHANGE_AD_DURATION, { duration: 42.5 });
+    receive(SIMID_CREATIVE.REQUEST_CHANGE_AD_DURATION, { duration: -2 });
+
+    expect(onRequestChangeAdDuration.mock.calls.map(([duration]) => duration)).toEqual([42.5, -2]);
+  });
+
+  test('rejects a duration that is neither positive nor -2 with error 1202', () => {
+    const onRequestChangeAdDuration = jest.fn();
+    const { receive, posted } = setup({ onRequestChangeAdDuration });
+
+    receive(SIMID_CREATIVE.REQUEST_CHANGE_AD_DURATION, { duration: -1 });
+    receive(SIMID_CREATIVE.REQUEST_CHANGE_AD_DURATION, { duration: 'soon' });
+
+    expect(onRequestChangeAdDuration).not.toHaveBeenCalled();
+    expect(posted().map((m) => m.args)).toEqual([
+      expect.objectContaining({ value: expect.objectContaining({ errorCode: 1202 }) }),
+      expect.objectContaining({ value: expect.objectContaining({ errorCode: 1202 }) }),
+    ]);
+  });
+
+  test('replies with the outcome the player gives', () => {
+    const { receive, posted } = setup({
+      onRequestChangeAdDuration: (duration, resolve, reject) => (duration > 0 ? resolve() : reject(1200, 'no')),
+    });
+
+    receive(SIMID_CREATIVE.REQUEST_CHANGE_AD_DURATION, { duration: 40 });
+    receive(SIMID_CREATIVE.REQUEST_CHANGE_AD_DURATION, { duration: -2 });
+
+    expect(posted().map((m) => m.type)).toEqual(['resolve', 'reject']);
+  });
+
+  test('rejects the request when the player cannot change the duration', () => {
+    const { receive, posted } = setup();
+
+    receive(SIMID_CREATIVE.REQUEST_CHANGE_AD_DURATION, { duration: 40 });
+
+    expect(posted()[0]).toMatchObject({ type: 'reject', args: { messageId: 7 } });
+  });
+
+  test('adStopped carries the stop code', () => {
+    const { session, posted } = setup();
+
+    void session.stop(SIMID_STOP_CODE.CREATIVE_INITIATED);
+    void session.stop();
+
+    expect(posted().map((m) => m.args)).toEqual([{ code: 4 }, { code: 0 }]);
   });
 });

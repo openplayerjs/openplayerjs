@@ -220,6 +220,8 @@ export type CsaiAdConfig = {
   seekPastMidrolls?: 'all' | 'last';
   /** Longest a non-linear ad stays up when the tag suggests longer, in seconds (default 30). */
   nonLinearMaxDuration?: number;
+  /** Longest a SIMID creative can keep a linear ad up after its media ends, in seconds (default 30; 0: no limit). */
+  simidMaxExtension?: number;
   eventSink?: (event: AdLifecycleEvent) => void;
 };
 
@@ -358,6 +360,8 @@ export type AdsPluginConfig = {
   seekPastMidrolls?: 'all' | 'last';
   /** Longest a non-linear ad stays up when the tag suggests longer, in seconds (default 30). */
   nonLinearMaxDuration?: number;
+  /** Longest a SIMID creative can keep a linear ad up after its media ends, in seconds (default 30; 0: no limit). */
+  simidMaxExtension?: number;
 
   /** Optional sink for structured ad lifecycle events. */
   eventSink?: (event: AdLifecycleEvent) => void;
