@@ -111,8 +111,9 @@ Seeking out of a break, a cancel or a new source ends it without completing (`ev
 the reason); quartiles skipped over by a seek are not reported, and a break already shown is not reported
 again when the viewer seeks back into it.
 
-The plugin does not fire ad-server beacons in SSAI mode: stitching services report them server-side, or
-send them from `eventSink`.
+By default the plugin fires no ad-server beacons in SSAI mode: stitching services report them server-side, or
+send them from `eventSink`. For services that expect client-side reporting, set `ssai.tracking` (see
+[Client-side beacons](#client-side-beacons-ssaitracking)).
 
 #### Minimal setup
 
@@ -175,6 +176,73 @@ core.on('ads:quartile', ({ breakId, quartile }) => {
   if (quartile === 50) analytics.track('ssai_midpoint', { breakId });
 });
 ```
+
+#### Client-side beacons (`ssai.tracking`)
+
+Stitching services with client-side reporting (MediaTailor's client-side tracking API, Google DAI pod serving
+and similar) expect the player to load the session's tracking metadata and fire impression, quartile and
+complete beacons as the playhead crosses each ad. Opt in with `ssai.tracking`. The plugin takes one
+vendor-neutral shape, `SsaiAvailList`; give either a `url` that returns it as JSON, or a `fetch` that maps your
+service's response to it:
+
+```ts
+import { AdsPlugin, type SsaiAvailList } from '@openplayerjs/ads';
+
+new AdsPlugin({
+  adDelivery: 'ssai',
+  ssai: {
+    tracking: {
+      // Called on each source; resolve the session's tracking URL however your service requires.
+      fetch: async ({ src }) => toAvailList(await (await fetch(trackingUrlFor(src))).json()),
+      refreshInterval: 10, // live: re-fetch every 10 s (default 0: once per source)
+    },
+  },
+});
+
+// The shape: times are seconds on the media timeline (`video.currentTime`).
+const example: SsaiAvailList = {
+  avails: [
+    {
+      id: 'avail-1',
+      startTime: 120,
+      duration: 30,
+      trackingEvents: [{ event: 'breakStart', beaconUrls: ['https://adserver.example/break-start'] }],
+      ads: [
+        {
+          id: 'ad-1',
+          startTime: 120,
+          duration: 15,
+          trackingEvents: [
+            { event: 'impression', beaconUrls: ['https://adserver.example/imp?ad=1'] },
+            { event: 'firstQuartile', beaconUrls: ['https://adserver.example/q1?ad=1'] },
+            { event: 'complete', beaconUrls: ['https://adserver.example/complete?ad=1'] },
+          ],
+        },
+      ],
+    },
+  ],
+};
+```
+
+| Option            | Type                                               | Default | Description                                                    |
+| ----------------- | -------------------------------------------------- | ------- | -------------------------------------------------------------- |
+| `url`             | `string \| (ctx: { src: string }) => string`       | —       | Returns `SsaiAvailList` JSON. `''` skips the request.          |
+| `fetch`           | `(ctx: { src: string }) => Promise<SsaiAvailList>` | —       | Loads and maps the metadata yourself. Wins over `url`.         |
+| `refreshInterval` | `number` (seconds)                                 | `0`     | Re-fetch period for live streams; `0` fetches once per source. |
+
+How beacons fire:
+
+- Events `impression`, `start`, `firstQuartile`, `midpoint`, `thirdQuartile` and `complete` sit at 0, 25, 50,
+  75 and 100% of their ad; `breakStart`/`breakEnd` at the avail's start and end. An event's own `startTime`
+  overrides that, so other event names fire only when they carry one.
+- Each beacon fires once, when playback crosses its time: a `GET` with `mode: 'no-cors'`, `keepalive` and
+  credentials, sent as given (no macro substitution). Failures are ignored.
+- Anything a seek jumps over is never fired, impression included. Seeking out of an ad or avail drops the rest
+  of it: an ad left early is not complete, and an avail already seen does not report again.
+- Metadata that arrives after playback crossed an avail still fires it (live tracking lags the stream). A
+  refresh keeps what has fired; `source:set` starts over. A failed or empty response tracks nothing.
+- Beacons follow the tracking timeline, not the SCTE-35 cues; the `ads:*` events and `eventSink` are
+  unchanged.
 
 #### Parsing raw SCTE-35 data
 
@@ -472,9 +540,10 @@ All fields are optional. When provided under `csai`, these override the flat equ
 
 ### `SsaiAdConfig`
 
-| Option      | Type                                | Description                          |
-| ----------- | ----------------------------------- | ------------------------------------ |
-| `eventSink` | `(event: AdLifecycleEvent) => void` | Receives SSAI break lifecycle events |
+| Option      | Type                                | Description                                                                         |
+| ----------- | ----------------------------------- | ----------------------------------------------------------------------------------- |
+| `eventSink` | `(event: AdLifecycleEvent) => void` | Receives SSAI break lifecycle events                                                |
+| `tracking`  | `SsaiTrackingConfig`                | Opt-in client-side ad-server beacons ([details](#client-side-beacons-ssaitracking)) |
 
 The top-level `labels.advertisement` sets the ad label shown during an SSAI break.
 
