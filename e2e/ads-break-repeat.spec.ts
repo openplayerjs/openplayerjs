@@ -49,6 +49,20 @@ test('a mid-roll does not play again after a seek back that stays past it', asyn
   expect(await breaks(page)).toBe(1);
 });
 
+test('a mid-roll does not play again when the ended content is resumed past it', async ({ page }) => {
+  await openPlayer(page, breakAt(2));
+  await page.click(sel.play);
+  await waitForAdEvent(page, 'ads:break:end');
+  await waitForContent(page, 3);
+  await seek(page, 5);
+  await contentEnded(page);
+
+  await seek(page, 4);
+  await page.evaluate(() => void (window as unknown as { core: { play(): Promise<void> } }).core.play());
+  await waitForContent(page, 4.5);
+  expect(await breaks(page)).toBe(1);
+});
+
 const replays: Record<string, (page: Page) => Promise<void>> = {
   'the play button': (page) => page.click(sel.play),
   'core.play()': (page) =>

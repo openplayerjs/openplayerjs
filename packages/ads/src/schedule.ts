@@ -115,7 +115,7 @@ export class AdScheduler {
 
   /** `once: false` breaks played in the current pass over the content, with their cue points. */
   private playedThisPass = new Map<string, BreakAt>();
-  /** Where the content ended, until it is played again. */
+  /** Where the content ended, until it is played again from the start. */
   private endedAt?: number;
   /** An ad-blocker fallback replaced the schedule: the configured breaks and sources no longer count. */
   private replaced = false;
@@ -204,12 +204,15 @@ export class AdScheduler {
   /** The content's playhead moved: `once: false` breaks it is now before can play again. */
   contentAt(time: number): void {
     const tolerance = this.cfg.breakTolerance ?? 0.25;
-    if (this.endedAt !== undefined && time < this.endedAt - tolerance) {
+    const afterEnd = this.endedAt !== undefined && time < this.endedAt - tolerance;
+    if (afterEnd && time <= tolerance) {
       this.contentRestarted();
       return;
     }
+    // Back in the middle, the breaks before the playhead stay played.
     for (const [id, at] of this.playedThisPass) {
-      if (typeof at === 'number' && time < at - tolerance) this.playedThisPass.delete(id);
+      const ahead = typeof at === 'number' ? time < at - tolerance : afterEnd && at === 'postroll';
+      if (ahead) this.playedThisPass.delete(id);
     }
   }
 

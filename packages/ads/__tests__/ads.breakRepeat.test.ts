@@ -62,6 +62,42 @@ describe('once: false', () => {
     expect(await t.endAd()).toBe(true);
   });
 
+  test('going back into the ended content re-arms only the breaks still ahead', async () => {
+    const t = setupAds({
+      breaks: [
+        { at: 5, once: false, source: vast('early') },
+        { at: 40, once: false, source: vast('late') },
+        { at: 'postroll', once: false, source: vast('e') },
+      ],
+    });
+    for (const time of [5, 40]) {
+      await t.contentAt(time);
+      expect(await t.endAd()).toBe(true);
+    }
+    await t.endContent();
+    expect(await t.endAd()).toBe(true);
+
+    await t.contentAt(20);
+    expect(adVideo()).toBeNull();
+    await t.contentAt(40);
+    expect(await t.endAd()).toBe(true);
+    await t.endContent();
+    expect(await t.endAd()).toBe(true);
+  });
+
+  test('a pre-roll plays again when the ended content is dragged back to the start in steps', async () => {
+    const t = setupAds({ breaks: [{ at: 'preroll', once: false, source: vast('p') }] });
+    t.bus.emit('cmd:play');
+    await flush();
+    await t.endAd();
+    await t.endContent();
+    await t.contentAt(30);
+    t.media.currentTime = 0;
+    t.bus.emit('cmd:play');
+    await flush();
+    expect(await t.endAd()).toBe(true);
+  });
+
   test('a post-roll plays once each time the content ends', async () => {
     const t = setupAds({ breaks: [{ at: 'postroll', once: false, source: vast('e') }] });
     await t.endContent();
