@@ -9,6 +9,7 @@ Ad delivery plugin supporting CSAI (client-side), SSAI (server-side), and Hybrid
 - `src/ads.ts` — `AdsPlugin` (thin dispatcher, public API, `@internal` delegates for tests)
 - `src/strategies/csai.ts` — `CsaiAdStrategy`: VAST/VMAP fetch, ad `<video>` rendering, scheduling
 - `src/strategies/ssai.ts` — `SsaiAdStrategy`: SCTE-35 TextTrack cue detection, quartile tracking
+- `src/strategies/ssai-tracking.ts` — `SsaiBeaconTracker`: opt-in client-side beacons (`ssai.tracking`)
 - `src/strategies/hybrid.ts` — `HybridAdStrategy`: extends CSAI, SCTE bridging handled by AdsPlugin
 - `src/schedule.ts` — `AdScheduler`: break schedule, midroll detection, waterfall/playlist logic
 - `src/ad-dom.ts` — `AdDomManager`: ad overlay DOM, skip button, non-linear, companions
@@ -115,6 +116,16 @@ All ad events (`ads:X`) are emitted on the **shared EventBus** (`ctx.events`) re
 - Finished break ids are remembered: re-entering a cue (seek back, cue re-activation) is not a new impression. `seeked` outside a break ends it as `skip`; inside, the quartiles jumped over are marked fired without being reported. Progress is ignored between `seeking` and `seeked`: browsers fire `timeupdate` at the target first, which would report skipped quartiles or complete a break the viewer seeked past.
 - `source:set` ends open breaks (`skip`, reason `source`) and forgets finished/cancelled ids.
 - The overlay (`ads-ssai`, `canSeek: false`, countdown) is what disables the seek bar; it is removed when the last break ends and on `destroy()`.
+
+### Client-side beacons (`ssai.tracking`)
+
+`SsaiBeaconTracker` is created only when `ssai.tracking` is set, so default SSAI makes no requests. It runs on the tracking metadata's own timeline, independent of the cues, and emits no events. Rules (locked by `ads.ssai.tracking.test.ts`):
+
+- A point fires when continuous playback crosses it: from where playback began (load or last `seeked`) up to `currentTime`, so metadata that lands after the crossing (live) still fires.
+- `timeupdate` between `seeking` and `seeked` is ignored: browsers fire one at the target before `seeked`, which would fire everything jumped over.
+- On `seeked`, points jumped over forward, and the rest of an ad or avail the playhead left (outside `[start - 0.5 s, end)`), are marked done for good.
+- Done keys (`availId/adId-or-index/event/i`) survive `refreshInterval` re-fetches; `source:set` clears them and a stale response is dropped by generation.
+- Network JSON is validated at the boundary (`toPoints`): non-finite times and non-array `beaconUrls` are dropped. No VAST macro substitution.
 
 ## Hybrid notes
 

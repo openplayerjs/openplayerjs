@@ -188,9 +188,56 @@ export type CsaiAdConfig = {
   eventSink?: (event: AdLifecycleEvent) => void;
 };
 
+/** A beacon point in SSAI client-side tracking metadata. */
+export type SsaiTrackingEventName =
+  'impression' | 'start' | 'firstQuartile' | 'midpoint' | 'thirdQuartile' | 'complete' | 'breakStart' | 'breakEnd';
+
+export type SsaiTrackingEvent = {
+  event: SsaiTrackingEventName;
+  beaconUrls: string[];
+  /** Media-timeline seconds; overrides the time derived from `event` and the ad's (or avail's) span. */
+  startTime?: number;
+};
+
+export type SsaiTrackedAd = {
+  id?: string;
+  /** Media-timeline seconds (`media.currentTime`). */
+  startTime: number;
+  duration: number;
+  trackingEvents: SsaiTrackingEvent[];
+};
+
+export type SsaiAvail = {
+  id: string;
+  /** Media-timeline seconds (`media.currentTime`). */
+  startTime: number;
+  duration: number;
+  ads: SsaiTrackedAd[];
+  /** Break-level beacons (`breakStart`, `breakEnd`). */
+  trackingEvents?: SsaiTrackingEvent[];
+};
+
+/** Vendor-neutral client-side tracking metadata for a stitched session. */
+export type SsaiAvailList = { avails: SsaiAvail[] };
+
+/**
+ * Client-side beaconing for SSAI. The plugin loads the tracking metadata for each source and fires
+ * each event's `beaconUrls` as playback crosses its time. Give `url` (returns `SsaiAvailList` JSON)
+ * or `fetch` (maps a vendor response to it); `fetch` wins when both are set.
+ */
+export type SsaiTrackingConfig = {
+  /** Tracking metadata URL, or a function of the content source; `''` skips the request. */
+  url?: string | ((ctx: { src: string }) => string);
+  fetch?: (ctx: { src: string }) => Promise<SsaiAvailList>;
+  /** Seconds between re-fetches for live streams (default 0: fetch once per source). */
+  refreshInterval?: number;
+};
+
 /** Options specific to SSAI (server-side ad stitching) delivery. */
 export type SsaiAdConfig = {
   eventSink?: (event: AdLifecycleEvent) => void;
+  /** Opt-in client-side ad-server beacons. */
+  tracking?: SsaiTrackingConfig;
 };
 
 /**
