@@ -13,15 +13,18 @@ import {
 } from '../ad-tag';
 import { CaptionManager } from '../caption-manager';
 import {
+  AD_DURATION_TICK_MS,
   AD_REQUEST_TIMEOUT_MS,
   MEDIA_LOAD_TIMEOUT_MS,
   NON_LINEAR_DISMISS_MAX_WAIT_S,
   NON_LINEAR_POLL_INTERVAL_MS,
+  SIMID_MAX_EXTENSION_S,
   SIMID_UNLOAD_TIMEOUT_MS,
 } from '../constants';
 import { OmidSession } from '../omid';
 import { AdScheduler, getBreakIdFn } from '../schedule';
-import { SimidSession } from '../simid';
+import { SIMID_STOP_CODE, SimidSession } from '../simid';
+import type { SimidStopCode } from '../simid';
 import type {
   AdBlockerFallbackConfig,
   AdDeliveryMode,
@@ -127,6 +130,7 @@ export type NormalizedCsaiConfig = {
   mediaLoadTimeout: number;
   seekPastMidrolls: 'all' | 'last';
   nonLinearMaxDuration: number;
+  simidMaxExtension: number;
 };
 
 /** Merge flat top-level fields with the `csai` sub-config (sub-config wins). */
@@ -177,6 +181,7 @@ function normalizeCsaiConfig(config: AdsPluginConfig): NormalizedCsaiConfig {
     mediaLoadTimeout: merged.mediaLoadTimeout ?? MEDIA_LOAD_TIMEOUT_MS,
     seekPastMidrolls: merged.seekPastMidrolls ?? 'all',
     nonLinearMaxDuration: merged.nonLinearMaxDuration ?? NON_LINEAR_DISMISS_MAX_WAIT_S,
+    simidMaxExtension: merged.simidMaxExtension ?? SIMID_MAX_EXTENSION_S,
   };
 }
 
@@ -276,6 +281,21 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
   private simidSession?: SimidSession;
   private simidAdSkipped = false;
+  /** The `adStopped` code the playing ad's creative gets when the ad ends without a skip. */
+  private simidStopCode: SimidStopCode = SIMID_STOP_CODE.MEDIA_PLAYBACK_COMPLETE;
+  /**
+   * The playing ad's duration as its SIMID creative set it (`requestChangeAdDuration`): seconds, or
+   * -2 for unknown, when the ad lasts until the creative's `requestStop`. Once the media ends inside
+   * that duration, `mediaEndedAt`/`mediaDuration` are set and a timer runs the rest of the countdown.
+   */
+  private adDurationChange?: {
+    duration: number;
+    mediaEndedAt?: number;
+    mediaDuration?: number;
+    timer?: ReturnType<typeof setInterval>;
+  };
+  /** Ends the playing ad now, whatever its media is doing. Set while an ad's media is mounted. */
+  private endAd?: () => void;
   /** SIMID creatives of the non-linear ads on screen; told the ad stopped before they are removed. */
   private nonLinearSimid: { session: SimidSession; iframe: HTMLIFrameElement }[] = [];
   /** Set while a non-linear ad is expanded; collapses it, telling the creative. */
@@ -419,6 +439,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         this.bus.emit('ads:skip', data);
         this.omidSession?.skipped();
         this.simidAdSkipped = true;
+        this.cancelAdDurationChange();
       },
       this.log.bind(this)
     );
@@ -1023,15 +1044,19 @@ export class CsaiAdStrategy implements AdSessionStrategy {
    */
   private async closeSimidSession(session: SimidSession, iframe: HTMLIFrameElement): Promise<void> {
     if (this.simidSession !== session) return;
-    await this.unloadSimid(session, iframe, this.simidAdSkipped);
+    await this.unloadSimid(session, iframe, this.simidAdSkipped ? 'skipped' : this.simidStopCode);
   }
 
-  private async unloadSimid(session: SimidSession, iframe: HTMLIFrameElement, skipped: boolean): Promise<void> {
+  private async unloadSimid(
+    session: SimidSession,
+    iframe: HTMLIFrameElement,
+    reason: SimidStopCode | 'skipped'
+  ): Promise<void> {
     if (!session.initialized) return;
     iframe.style.display = 'none';
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
-      skipped ? session.skip() : session.stop(),
+      reason === 'skipped' ? session.skip() : session.stop(reason),
       new Promise((resolve) => (timer = setTimeout(resolve, SIMID_UNLOAD_TIMEOUT_MS))),
     ]);
     clearTimeout(timer);
@@ -1040,6 +1065,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   private mountSimidSession(simidUrl: string, adVideo: HTMLVideoElement, item: PodAd, meta: BreakMeta) {
     const iframe = this.dom.mountSimidIframe(simidUrl);
     this.simidAdSkipped = false;
+    this.simidStopCode = SIMID_STOP_CODE.MEDIA_PLAYBACK_COMPLETE;
     const clickThruRaw =
       item.creative?.videoClickThroughURLTemplate?.url ??
       item.creative?.videoClickThroughURLTemplate ??
@@ -1056,6 +1082,8 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       {
         onSkip: () => this.requestSkip('api'),
         onStop: () => {
+          this.simidStopCode = SIMID_STOP_CODE.CREATIVE_INITIATED;
+          this.cancelAdDurationChange();
           const v = this.adVideo;
           if (v) {
             try {
@@ -1066,7 +1094,10 @@ export class CsaiAdStrategy implements AdSessionStrategy {
           }
         },
         onPause: () => this.ctx.events.emit('cmd:pause'),
-        onPlay: () => this.ctx.events.emit('cmd:play'),
+        onPlay: () => {
+          if (this.heldAfterMedia) return false;
+          this.ctx.events.emit('cmd:play');
+        },
         onClickThrough: (url) => {
           this.dom.safeWindowOpen(url);
           this.trackSimidClick(url, meta);
@@ -1083,6 +1114,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
           this.simidSession?.destroy();
           this.simidSession = undefined;
           iframe.remove();
+          this.cancelAdDurationChange();
           // The spec has the ad's media stop too.
           const v = this.adVideo;
           if (v) {
@@ -1100,7 +1132,25 @@ export class CsaiAdStrategy implements AdSessionStrategy {
           v.volume = volume;
           v.muted = muted;
         },
-        // No onRequestChangeAdDuration: the ad ends with its media, so extensions are rejected.
+        onRequestChangeAdDuration: (duration, resolve, reject) => {
+          if (!this.adVideo) {
+            reject(1200, 'The ad has ended');
+            return;
+          }
+          // With no media duration yet, the limit is left to the clock (`tickAdClock`).
+          const limit = this.cfg.simidMaxExtension;
+          const mediaDuration = this.adDurationChange?.mediaDuration ?? this.adVideo.duration;
+          if (limit > 0 && duration > mediaDuration + limit) {
+            reject(1202, `The ad can outlast its media by ${limit} seconds at most`);
+            return;
+          }
+          this.adDurationChange = { ...this.adDurationChange, duration };
+          resolve();
+          if (duration > 0 && this.currentBreakMeta) {
+            this.bus.emit('ads:duration', { break: this.currentBreakMeta, duration });
+          }
+          this.tickAdClock();
+        },
       },
       simidCreativeInfo
     );
@@ -1153,7 +1203,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       collapse();
       const index = this.nonLinearSimid.findIndex((c) => c.session === session);
       if (index >= 0) this.nonLinearSimid.splice(index, 1);
-      void this.unloadSimid(session, view.iframe, false).then(() => view.item.remove());
+      void this.unloadSimid(session, view.iframe, SIMID_STOP_CODE.CREATIVE_INITIATED).then(() => view.item.remove());
     };
     const trackClick = (target: string) => {
       const urls = nl?.nonlinearClickTrackingURLTemplates;
@@ -1347,7 +1397,11 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     // Awaited only with creatives to unload: other non-linear ads are taken down without a microtask hop.
     const creatives = this.nonLinearSimid.splice(0);
     if (creatives.length) {
-      await Promise.all(creatives.map(({ session, iframe }) => this.unloadSimid(session, iframe, false)));
+      await Promise.all(
+        creatives.map(({ session, iframe }) =>
+          this.unloadSimid(session, iframe, SIMID_STOP_CODE.NON_LINEAR_DURATION_COMPLETE)
+        )
+      );
     }
     for (let i = 0; i < items.length; i++) this.bus.emit('ads:ad:end', { break: meta, index: i });
     this.clearSession();
@@ -1416,10 +1470,18 @@ export class CsaiAdStrategy implements AdSessionStrategy {
           this.adVideo = undefined;
         } else v.remove();
       };
-      const onEnded = () => {
+      let done = false;
+      const end = () => {
+        if (done) return;
+        done = true;
+        this.cancelAdDurationChange();
         this.ctx.events.emit('ended');
         cleanup();
         resolve();
+      };
+      // Skip, stop and fatal error cancel the SIMID duration first, so their `ended` ends the ad.
+      const onEnded = () => {
+        if (!this.holdAdAfterMedia(v)) end();
       };
       let loadTimer: ReturnType<typeof setTimeout> | undefined;
       const loaded = () => {
@@ -1428,6 +1490,10 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       };
       const onError = () => {
         loaded();
+        if (done) return;
+        done = true;
+        this.cancelAdDurationChange();
+        this.simidStopCode = SIMID_STOP_CODE.UNSPECIFIED;
         // VAST 405: the media file was found but could not be played.
         this.tracker?.error?.({ ERRORCODE: '405' });
         this.omidSession?.error(v.error?.message || 'Ad media failed');
@@ -1435,7 +1501,9 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         resolve();
       };
       const onLoadTimeout = () => {
-        if (this.adVideo !== v) return;
+        if (this.adVideo !== v || done) return;
+        done = true;
+        this.simidStopCode = SIMID_STOP_CODE.UNSPECIFIED;
         // VAST 402: the media file did not load within the player's timeout.
         this.tracker?.error?.({ ERRORCODE: '402' });
         this.omidSession?.error('Ad media timed out');
@@ -1445,7 +1513,8 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         resolve();
       };
       if (this.cfg.mediaLoadTimeout > 0) loadTimer = setTimeout(onLoadTimeout, this.cfg.mediaLoadTimeout);
-      v.addEventListener('ended', onEnded, { once: true });
+      this.endAd = end;
+      v.addEventListener('ended', onEnded);
       v.addEventListener('error', onError, { once: true });
       v.addEventListener('loadeddata', loaded, { once: true });
       v.addEventListener('playing', loaded, { once: true });
@@ -1500,6 +1569,10 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
     const updateOverlay = () => {
       if (!overlayMgr) return;
+      if (this.adDurationChange) {
+        this.tickAdClock();
+        return;
+      }
       const dur = v.duration;
       const cur = v.currentTime;
       if (!Number.isFinite(dur) || dur <= 0 || !Number.isFinite(cur)) return;
@@ -1551,6 +1624,8 @@ export class CsaiAdStrategy implements AdSessionStrategy {
             /* ignore */
           }
         }
+        // `play()` on ended media starts it over; a held ad has nothing left to play.
+        if (this.heldAfterMedia) return;
         v()
           ?.play()
           .catch(() => {
@@ -1603,7 +1678,8 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       q100 = false;
 
     const emitDuration = () => {
-      const dur = v.duration;
+      // A SIMID duration change replaces the media's; an unknown one (-2) is not reported.
+      const dur = this.adDurationChange ? this.adDurationChange.duration : v.duration;
       if (Number.isFinite(dur) && dur > 0) {
         this.bus.emit('ads:duration', { break: meta, duration: dur });
       }
@@ -1821,9 +1897,77 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     return this.adEndPromise || Promise.resolve();
   }
 
+  // ─── SIMID ad duration ────────────────────────────────────────────────────
+
+  /**
+   * The ad's media ended inside the duration its SIMID creative asked for: the ad goes on (the
+   * creative stays up over the last frame) until that duration elapses, or, for -2, until the
+   * creative's `requestStop`. Quartiles and `complete` already fired with the media.
+   */
+  private holdAdAfterMedia(v: HTMLVideoElement): boolean {
+    const change = this.adDurationChange;
+    if (!change) return false;
+    if (this.heldAfterMedia) return true; // replayed through native controls; the ad's own clock decides
+    const mediaDuration = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : v.currentTime || 0;
+    if (change.duration !== -2 && change.duration <= mediaDuration) return false;
+    change.mediaEndedAt = Date.now();
+    change.mediaDuration = mediaDuration;
+    change.timer = setInterval(() => this.tickAdClock(), AD_DURATION_TICK_MS);
+    this.log('SIMID ad outlasts its media', { duration: change.duration, mediaDuration });
+    this.tickAdClock();
+    return true;
+  }
+
+  /** The ad's media is over and only its SIMID creative keeps the ad up. */
+  private get heldAfterMedia(): boolean {
+    return this.adDurationChange?.mediaEndedAt !== undefined;
+  }
+
+  /** Updates the countdown for a SIMID-set duration, and ends the ad when it runs out. */
+  private tickAdClock(): void {
+    const change = this.adDurationChange;
+    const v = this.adVideo;
+    if (!change || !v) return;
+    const elapsed =
+      change.mediaEndedAt === undefined
+        ? v.currentTime || 0
+        : (change.mediaDuration ?? 0) + (Date.now() - change.mediaEndedAt) / 1000;
+    const unknown = change.duration === -2;
+    const remaining = unknown ? 0 : Math.max(0, change.duration - elapsed);
+    try {
+      // An unknown duration has no countdown: the overlay shows the time elapsed instead.
+      getOverlayManager(this.ctx.core).update(this.overlayId, {
+        mode: unknown ? 'normal' : 'countdown',
+        duration: unknown ? 0 : change.duration,
+        value: unknown ? elapsed : remaining,
+        canSeek: false,
+        fullscreenEl: this.overlay.parentElement ?? undefined,
+        fullscreenVideoEl: v,
+      });
+    } catch {
+      /* ignore */
+    }
+    if (!unknown && remaining <= 0) {
+      this.endAd?.();
+      return;
+    }
+    const limit = this.cfg.simidMaxExtension;
+    if (limit > 0 && change.mediaEndedAt !== undefined && Date.now() - change.mediaEndedAt >= limit * 1000) {
+      this.simidStopCode = SIMID_STOP_CODE.PLAYER_INITIATED;
+      this.endAd?.();
+    }
+  }
+
+  private cancelAdDurationChange(): void {
+    if (this.adDurationChange?.timer) clearInterval(this.adDurationChange.timer);
+    this.adDurationChange = undefined;
+  }
+
   // ─── Session cleanup ──────────────────────────────────────────────────────
 
   /** @internal */ clearSession(): void {
+    this.cancelAdDurationChange();
+    this.endAd = undefined;
     this.dom.clearSession();
     for (const off of this.sessionUnsubs) off();
     this.sessionUnsubs = [];
