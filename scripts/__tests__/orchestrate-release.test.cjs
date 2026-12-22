@@ -45,7 +45,7 @@ test('commitsBehindUpstream fetches and counts what HEAD lacks', t => {
   assert.equal(commitsBehindUpstream(local), 0);
 });
 
-const CONFIGS = ['.', ...['ads', 'core', 'hls', 'player', 'youtube'].map(p => `packages/${p}`)];
+const CONFIGS = ['ads', 'core', 'hls', 'player', 'youtube'].map(p => `packages/${p}`);
 
 for (const dir of CONFIGS) {
   test(`${dir}/.release-it.cjs pushes nothing when the branch is rejected`, t => {

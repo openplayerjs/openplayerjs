@@ -16,6 +16,8 @@ module.exports = {
   // Publishers — no local npm/pnpm publish step needed here.
   npm: {
     publish: false,
+    // A retry after a failed push finds the version already set.
+    allowSameVersion: true,
   },
 
   plugins: {
@@ -36,6 +38,9 @@ module.exports = {
           { type: 'ci',       section: 'CI' },
         ],
       },
+      // Only for running release-it by hand; orchestrate-release.cjs always passes the version.
+      tagOpts: { prefix: '@openplayerjs/hls@' },
+      commitsOpts: { path: '.' },
       gitRawCommitsOpts: { path: '.' },
     },
   },

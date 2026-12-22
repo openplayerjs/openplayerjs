@@ -17,6 +17,8 @@ module.exports = {
   // with a local NPM_TOKEN (which no longer needs to exist).
   npm: {
     publish: false,
+    // A retry after a failed push finds the version already set.
+    allowSameVersion: true,
   },
 
   plugins: {
@@ -37,6 +39,9 @@ module.exports = {
           { type: 'ci',       section: 'CI' },
         ],
       },
+      // Only for running release-it by hand; orchestrate-release.cjs always passes the version.
+      tagOpts: { prefix: '@openplayerjs/core@' },
+      commitsOpts: { path: '.' },
       gitRawCommitsOpts: { path: '.' },
     },
   },

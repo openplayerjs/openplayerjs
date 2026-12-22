@@ -3,8 +3,7 @@
  * scripts/changelog-config.cjs
  *
  * Single source of truth for the conventional-commit type → changelog section
- * mapping and scope → package mapping used by both orchestrate-release.cjs and
- * split-changelog.cjs.
+ * mapping and the package lists used by the release scripts.
  */
 
 /** Maps conventional-commit types to human-readable section headers. */
@@ -45,18 +44,13 @@ const SECTION_ORDER = [
 const PACKAGES = ['core', 'player', 'hls', 'ads', 'youtube'];
 
 /**
- * Maps conventional-commit scopes to their corresponding package folder and
- * display name for CHANGELOG section headings.
- *
- * Cross-cutting scopes ('deps', 'ci', 'release', 'docs', 'repo') are intentionally
- * absent — those commits surface in the root CHANGELOG only, not per-package files.
+ * Third-party code built into a package's published bundles, by package. Its version lives in the root
+ * package.json or the lockfile, so nothing under packages/<pkg>/ changes when it is updated.
+ * scripts/__tests__/release-lib.test.cjs checks this against the built dist/*.LICENSE.txt files.
  */
-const SCOPE_TO_PACKAGE = {
-  core:    { dir: 'packages/core',    name: '@openplayerjs/core' },
-  player:  { dir: 'packages/player',  name: '@openplayerjs/player' },
-  hls:     { dir: 'packages/hls',     name: '@openplayerjs/hls' },
-  ads:     { dir: 'packages/ads',     name: '@openplayerjs/ads' },
-  youtube: { dir: 'packages/youtube', name: '@openplayerjs/youtube' },
+const BUNDLED_DEPS = {
+  hls: ['hls.js'],
+  ads: ['@dailymotion/vast-client', '@dailymotion/vmap', '@xmldom/xmldom'],
 };
 
 /**
@@ -88,4 +82,4 @@ function authorCredit(author) {
   return /\s/.test(name) ? name : `@${name}`;
 }
 
-module.exports = { TYPE_SECTIONS, SECTION_ORDER, PACKAGES, SCOPE_TO_PACKAGE, AUTHOR_ALIASES, authorCredit };
+module.exports = { TYPE_SECTIONS, SECTION_ORDER, PACKAGES, BUNDLED_DEPS, AUTHOR_ALIASES, authorCredit };

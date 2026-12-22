@@ -141,8 +141,10 @@ the _object_, then call the method on it: `(this.adapter as unknown as Api).on(e
 
 **R11 — Versioning is the orchestrator's job.**
 Never hand-edit `version` fields, tags, or `CHANGELOG.md`. `scripts/orchestrate-release.cjs`
-owns them (core changed → all packages lockstep at one version; else per-package). Bump type
-comes from conventional commits (`feat`→minor, `fix`→patch, `BREAKING CHANGE`→major).
+owns them (core changed → all packages lockstep at one version; else only packages whose published
+output changed, each at its own version). Bump type comes from each package's conventional commits
+(`feat`→minor, `fix`→patch, `!` or `BREAKING CHANGE`→major). Third-party code added to a bundle must
+be listed in `BUNDLED_DEPS` (`scripts/changelog-config.cjs`), or its updates never get released.
 
 **R12 — Commits must satisfy commitlint or the hook rejects them.**
 Format: `type(scope): subject`. Types: feat|fix|perf|refactor|chore|docs|test|build|ci|revert.

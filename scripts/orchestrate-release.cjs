@@ -3,30 +3,29 @@
 /**
  * Monorepo release orchestrator.
  *
- * Rules:
- *   • Core changed  → release core first, then release ALL dependents at the
- *                     same version (lockstep), so consumers always pin one
- *                     version number across the whole family.
- *   • Core unchanged → release only packages that have their own changes since
- *                     their last per-package tag.
+ * Rules (decided in release-lib.cjs):
+ *   • Core changed   → release every package at one version, so consumers always pin one version number
+ *                      across the whole family.
+ *   • Core unchanged → release only the packages whose published output changed since their last tag,
+ *                      each at its own version.
+ *   • "Changed" means what consumers install: src/, the package's build config, the published fields of its
+ *     package.json, and third-party code built into its bundles. Tests, docs and release config do not count.
  *
- * After the package tags are pushed, one GitHub Release is published so the
- * repository home page reflects the current version:
- *   • Lockstep / same-version cycle → a single umbrella release tagged
- *     `v<version>` (marked "latest") carrying the combined notes.
- *   • Diverged cycle → one release per package on its own
- *     `@openplayerjs/<pkg>@<version>` tag, highest semver marked "latest".
- * The npm publish workflow triggers on `@openplayerjs/*@*` tags only, so the
- * umbrella `v*` tag never re-triggers publishing.
+ * GitHub Releases: a core release gets one umbrella release tagged `v<version>`. Any other release gets one
+ * per package, on its own `@openplayerjs/<pkg>@<version>` tag. The highest version is marked "latest".
+ * The npm publish workflow triggers on `@openplayerjs/*@*` tags only, so the `v*` tag never re-triggers it.
+ *
+ * Each package is pushed on its own: GitHub starts no workflow when more than three tags arrive in one push.
+ * If a release fails part-way, run it again. Released packages are skipped, and the rest keep their version.
  *
  * Usage:
  *   node scripts/orchestrate-release.cjs [options]
  *
  * Options:
- *   --dry-run               Preview without writing anything
+ *   --dry-run               Print the plan and the changelog without writing anything
  *   --increment major|minor|patch
- *                           Override the conventional-commit bump (applies to
- *                           core; dependents always lock to the resulting version)
+ *                           Override the conventional-commit bump
+ *   --include <pkg>[,<pkg>] Also release these packages, e.g. after a change to rollup.shared.cjs
  */
 
 const { execSync, spawnSync } = require('child_process');
@@ -34,354 +33,50 @@ const { existsSync, readFileSync, rmSync, writeFileSync } = require('fs');
 const { join, resolve } = require('path');
 const { tmpdir } = require('os');
 
-// TYPE_SECTIONS and SECTION_ORDER are the single source of truth — shared with
-// split-changelog.cjs.  Do not duplicate them here.
-const { TYPE_SECTIONS, SECTION_ORDER, SCOPE_TO_PACKAGE, authorCredit } = require('./changelog-config.cjs');
-
-// ─── Commit body helpers ──────────────────────────────────────────────────────
-
-/**
- * Extract meaningful bullet-point lines from a raw git commit body.
- * Strips squash-commit headers ("* type: …"), co-author lines, separator
- * lines, and changelog/deps sub-commit markers that add no value.
- * Returns an indented markdown string, or '' when nothing is worth showing.
- */
-function cleanBody(raw) {
-  if (!raw?.trim()) return '';
-  const lines = raw
-    .split('\n')
-    .map(l => l.trim())
-    .filter(l => l.length > 0)
-    .filter(l => !/^co-authored-by:/i.test(l))
-    .filter(l => !/^-{5,}$/.test(l))
-    // squash-commit subject lines inside the body ("* feat: …", "* fix(x): …")
-    .filter(l => !/^\* \w+(\([^)]+\))?(!)?:/.test(l))
-    // auto-generated sub-entries
-    .filter(l => !/^\* docs\(changelog\):/.test(l))
-    .filter(l => !/^\* chore\(deps\):/.test(l));
-
-  const bullets = lines.filter(l => l.startsWith('- ')).slice(0, 5);
-  return bullets.length ? bullets.map(l => `  ${l}`).join('\n') : '';
-}
-
-/**
- * If `commit` is a squash-merge commit whose body contains sub-commit headers
- * ("* type(scope): description"), expand it into one virtual commit per
- * sub-commit header, each carrying only that sub-header's bullet lines as its
- * body.  The PR reference is preserved via the outer commit's hash so the
- * generated link resolves correctly.
- *
- * When no sub-commit headers are found the original commit is returned as-is,
- * so regular (non-squash) commits are unaffected.
- */
-function expandSquashCommit(commit) {
-  const { hash, author, body } = commit;
-  if (!body?.trim()) return [commit];
-
-  const subjectRe = /^\* \w+(\([^)]+\))?(!)?:/;
-  const lines = body.split('\n');
-
-  const sections = [];
-  let current = null;
-
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (subjectRe.test(trimmed)) {
-      if (current) sections.push(current);
-      current = { subject: trimmed.slice(2), bullets: [] };
-    } else if (current && trimmed.startsWith('- ')) {
-      current.bullets.push(trimmed);
-    }
-  }
-  if (current) sections.push(current);
-
-  if (sections.length === 0) return [commit];
-
-  return sections.map(({ subject, bullets }) => ({
-    hash,
-    subject,
-    author,
-    body: bullets.join('\n'),
-  }));
-}
-
-/**
- * Parse the \x1e-delimited git log output produced by the format string
- *   "%H\x1f%s\x1f%an\x1f%b\x1e"
- * and return an array of { hash, subject, author, body } objects.
- */
-function parseLog(raw) {
-  if (!raw?.trim()) return [];
-  return raw
-    .split('\x1e')
-    .map(r => r.trim())
-    .filter(Boolean)
-    .map(r => {
-      const [hash, subject, author, ...bodyParts] = r.split('\x1f');
-      return { hash: hash?.trim(), subject: subject?.trim(), author: author?.trim(), body: bodyParts.join('\x1f').trim() };
-    })
-    .filter(c => c.hash && c.subject);
-}
+const { PACKAGES } = require('./changelog-config.cjs');
+const {
+  addChangelogEntry,
+  generateReleaseNotes,
+  maxVersion,
+  openRepo,
+  planRelease,
+  readChangelogEntry,
+} = require('./release-lib.cjs');
 
 const ROOT = resolve(__dirname, '..');
+const CHANGELOG = join(ROOT, 'CHANGELOG.md');
+const CURATED_NOTES = join(ROOT, 'RELEASE_NOTES.md');
+
+/** Root files that shape every package's build. They release nothing by themselves; see --include. */
+const SHARED_BUILD_FILES = [
+  'rollup.shared.cjs', 'tsconfig.base.json', 'tsconfig.build.json', 'tsconfig.rollup.json', 'postcss.config.cjs',
+  'scripts/add-dts-extensions.cjs',
+];
+
+const repo = openRepo(ROOT);
 
 // ─── CLI args ────────────────────────────────────────────────────────────────
 
 const argv = process.argv.slice(2);
 const isDryRun = argv.includes('--dry-run');
-const incIdx = argv.indexOf('--increment');
-const increment = incIdx !== -1 ? argv[incIdx + 1] : null;
 
-if (increment && !['major', 'minor', 'patch'].includes(increment)) {
-  console.error(`Invalid --increment value: "${increment}". Use major, minor or patch.`);
-  process.exit(1);
+function option(name, allowed) {
+  const at = argv.indexOf(name);
+  if (at === -1) return [];
+  const values = (argv[at + 1] ?? '').split(',');
+  const unknown = values.filter(v => !allowed.includes(v));
+  if (unknown.length) {
+    console.error(`Invalid ${name} value: "${unknown.join(',')}". Use ${allowed.join(', ')}.`);
+    process.exit(1);
+  }
+  return values;
 }
 
-// ─── Package graph ───────────────────────────────────────────────────────────
-
-/** Packages that must follow core's version whenever core releases. */
-const CORE_DEPENDENTS = ['player', 'hls', 'ads', 'youtube'];
-
-// ─── Changelog generation ────────────────────────────────────────────────────
-
-/**
- * @param {string}                     version      - Version being released (e.g. "3.1.0")
- * @param {string[]}                   pkgs         - Packages included in this release
- * @param {Record<string,string|null>} prevTags     - Last tag for each pkg BEFORE this release
- * @param {Set<string>}                [lockedToCore] - Dependents bumped in lockstep with core
- */
-function generateReleaseNotes(version, pkgs, prevTags, lockedToCore = new Set()) {
-  const date = new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
-
-  const earliestTag = Object.values(prevTags)
-    .filter(Boolean)
-    .sort()
-    .at(0) ?? null;
-  const generalRange = earliestTag ? `${earliestTag}..HEAD` : 'HEAD';
-
-  // ── Helper: parse one conventional commit into a renderable entry ───────────
-
-  function parseEntry(hash, subject, author, body) {
-    if (/^Merge /.test(subject) || /^chore\(release\):/.test(subject) || /^docs\(changelog\):/.test(subject)) {
-      return null;
-    }
-    const ccMatch = subject.match(/^(\w+)(?:\(([^)]+)\))?(!)?:\s*(.+)/);
-    if (!ccMatch) return null;
-    const [, type, scope, breaking, rawDesc] = ccMatch;
-    const sectionName = breaking ? 'Breaking Changes' : TYPE_SECTIONS[type];
-    if (!sectionName) return null;
-    const prMatch = rawDesc.match(/\(#(\d+)\)/) || subject.match(/\(#(\d+)\)/);
-    const pr = prMatch?.[1];
-    const desc = rawDesc.replace(/\s*\(#\d+\)\s*$/, '').trim();
-    const scopePrefix = scope ? `**[${scope}]** ` : '';
-    const ref = pr
-      ? `([#${pr}](https://github.com/openplayerjs/openplayerjs/pull/${pr}))`
-      : `(${hash.slice(0, 7)})`;
-    const bodyLines = cleanBody(body);
-    const credit = authorCredit(author);
-    const text = bodyLines
-      ? `- ${scopePrefix}${desc} ${ref} ${credit}\n${bodyLines}`
-      : `- ${scopePrefix}${desc} ${ref} ${credit}`;
-    return { sectionName, scope, text };
-  }
-
-  // ── Pass 1: collect candidate entries per package ───────────────────────────
-  // pkgCandidates: Map<pkg, Array<{key, sectionName, scope, text}>>
-  // A "key" is `hash:subject` — stable identity for dedup across packages.
-
-  const pkgCandidates = new Map();
-  const pkgHasLog = new Set(); // packages that had any git history
-
-  for (const pkg of pkgs) {
-    const prevTag = prevTags[pkg];
-    const range = prevTag ? `${prevTag}..HEAD` : 'HEAD';
-    let rawLog = '';
-    try {
-      rawLog = execSync(
-        `git log "${range}" --pretty=format:"%H\x1f%s\x1f%an\x1f%b\x1e" -- packages/${pkg}/`,
-        { encoding: 'utf8', cwd: ROOT, stdio: ['pipe', 'pipe', 'pipe'] },
-      ).trim();
-    } catch { /* package has no history yet */ }
-
-    if (rawLog) pkgHasLog.add(pkg);
-
-    const candidates = [];
-    for (const rawCommit of parseLog(rawLog)) {
-      for (const { hash, subject, author, body } of expandSquashCommit(rawCommit)) {
-        // Skip commits that explicitly target a DIFFERENT known package.
-        const ccMatch = subject.match(/^(\w+)(?:\(([^)]+)\))?(!)?:/);
-        const scope = ccMatch?.[2];
-        if (scope && SCOPE_TO_PACKAGE[scope] && SCOPE_TO_PACKAGE[scope].dir !== `packages/${pkg}`) continue;
-
-        const entry = parseEntry(hash, subject, author, body);
-        if (!entry) continue;
-        candidates.push({ key: `${hash}:${subject}`, ...entry });
-      }
-    }
-    pkgCandidates.set(pkg, candidates);
-  }
-
-  // ── Pass 2: identify cross-cutting entries (same key in >1 package) ─────────
-  // These will be shown once in General rather than repeated under each package.
-
-  const keyPkgs = new Map(); // key → Set<pkg>
-  for (const [pkg, candidates] of pkgCandidates) {
-    for (const { key } of candidates) {
-      if (!keyPkgs.has(key)) keyPkgs.set(key, new Set());
-      keyPkgs.get(key).add(pkg);
-    }
-  }
-  const crossCuttingKeys = new Set(
-    [...keyPkgs.entries()]
-      .filter(([, set]) => set.size > 1)
-      .map(([key]) => key),
-  );
-
-  // ── Pass 3: build per-package sections, routing cross-cutting to General ────
-
-  const packageSections = [];
-  // covered: keys already attributed to a section (package or General)
-  const covered = new Set();
-  // generalBySection: deduplicated cross-cutting entries for the General block
-  const generalBySection = {};
-
-  for (const pkg of pkgs) {
-    const candidates = pkgCandidates.get(pkg) ?? [];
-    const bySection = {};
-
-    for (const { key, sectionName, text } of candidates) {
-      covered.add(key);
-      if (crossCuttingKeys.has(key)) {
-        // Deduplicate: use a Set keyed by text so identical bullets appear once.
-        if (!generalBySection[sectionName]) generalBySection[sectionName] = new Set();
-        generalBySection[sectionName].add(text);
-        continue;
-      }
-      if (!bySection[sectionName]) bySection[sectionName] = [];
-      bySection[sectionName].push(text);
-    }
-
-    // Packages locked to core with no own changes get a version-bump stub.
-    if (Object.keys(bySection).length === 0 && lockedToCore.has(pkg)) {
-      bySection['Version Bump'] = [
-        `- Version bump to stay in sync with \`@openplayerjs/core@${version}\``,
-      ];
-    }
-    // Skip packages with no changes and no log (not locked).
-    if (Object.keys(bySection).length === 0 && !pkgHasLog.has(pkg)) continue;
-    // Skip packages with no changes that aren't locked and have log (cross-cutting only).
-    if (Object.keys(bySection).length === 0 && !lockedToCore.has(pkg)) continue;
-
-    let section = `### \`@openplayerjs/${pkg}@${version}\`\n`;
-    for (const sectionName of SECTION_ORDER) {
-      const items = bySection[sectionName];
-      if (items?.length) section += `\n#### ${sectionName}\n\n${items.join('\n')}\n`;
-    }
-    if (bySection['Version Bump']) {
-      section += `\n#### Version Bump\n\n${bySection['Version Bump'].join('\n')}\n`;
-    }
-    packageSections.push(section);
-  }
-
-  // ── General section: cross-cutting entries + root-level commits ──────────────
-
-  let rootLog = '';
-  try {
-    rootLog = execSync(
-      `git log "${generalRange}" --pretty=format:"%H\x1f%s\x1f%an\x1f%b\x1e" -- . ":(exclude)packages/"`,
-      { encoding: 'utf8', cwd: ROOT, stdio: ['pipe', 'pipe', 'pipe'] },
-    ).trim();
-  } catch { /* no root-level history */ }
-
-  for (const rawCommit of parseLog(rootLog)) {
-    for (const { hash, subject, author, body } of expandSquashCommit(rawCommit)) {
-      const key = `${hash}:${subject}`;
-      if (covered.has(key)) continue;
-      covered.add(key);
-      const entry = parseEntry(hash, subject, author, body);
-      if (!entry) continue;
-      if (!generalBySection[entry.sectionName]) generalBySection[entry.sectionName] = new Set();
-      generalBySection[entry.sectionName].add(entry.text);
-    }
-  }
-
-  if (Object.keys(generalBySection).length > 0) {
-    let section = `### General\n`;
-    for (const sectionName of SECTION_ORDER) {
-      const items = generalBySection[sectionName];
-      if (items?.size) section += `\n#### ${sectionName}\n\n${[...items].join('\n')}\n`;
-    }
-    packageSections.push(section);
-  }
-
-  if (packageSections.length === 0) {
-    return pkgs
-      .map(p => `- [\`@openplayerjs/${p}\`](packages/${p}/CHANGELOG.md)`)
-      .join('\n');
-  }
-
-  let notes = `_${date}_\n`;
-  notes += `\n${packageSections.join('\n')}`;
-
-  return notes.trim();
-}
-
-// ─── Helpers ─────────────────────────────────────────────────────────────────
-
-/** Compare semver strings. Returns 1 if a > b, -1 if a < b, 0 if equal. */
-function semverCompare(a, b) {
-  const pa = a.split('.').map(Number);
-  const pb = b.split('.').map(Number);
-  for (let i = 0; i < 3; i++) {
-    if (pa[i] > pb[i]) return 1;
-    if (pa[i] < pb[i]) return -1;
-  }
-  return 0;
-}
-
-/** Applies a bump type (major/minor/patch) to a semver string. */
-function semverBump(version, bumpType) {
-  const [major, minor, patch] = version.split('.').map(Number);
-  if (bumpType === 'major') return `${major + 1}.0.0`;
-  if (bumpType === 'minor') return `${major}.${minor + 1}.0`;
-  return `${major}.${minor}.${patch + 1}`;
-}
-
-/**
- * Infers the bump type implied by a version transition.
- * Used to carry the same bump magnitude (major/minor/patch) from core's
- * planned delta to the max-family-version when packages are out of lockstep.
- */
-function deriveBumpType(fromVersion, toVersion) {
-  const [fMaj, fMin] = fromVersion.split('.').map(Number);
-  const [tMaj, tMin] = toVersion.split('.').map(Number);
-  if (tMaj > fMaj) return 'major';
-  if (tMin > fMin) return 'minor';
-  return 'patch';
-}
-
-function readVersion(pkg) {
-  return JSON.parse(
-    readFileSync(join(ROOT, 'packages', pkg, 'package.json'), 'utf8'),
-  ).version;
-}
-
-function getLastTag(pkg) {
-  try {
-    return execSync(`git describe --tags --match "@openplayerjs/${pkg}@*" --abbrev=0`, {
-      encoding: 'utf8',
-      cwd: ROOT,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    }).trim();
-  } catch {
-    return null;
-  }
-}
+// ─── Steps ───────────────────────────────────────────────────────────────────
 
 function checkTagAncestry() {
-  const allPkgs = ['core', ...CORE_DEPENDENTS];
-  for (const pkg of allPkgs) {
-    const tag = getLastTag(pkg);
+  for (const pkg of PACKAGES) {
+    const tag = repo.getLastTag(pkg);
     if (!tag) continue;
     try {
       const tagCommit = execSync(`git rev-list -n 1 "${tag}"`, {
@@ -402,117 +97,155 @@ function checkTagAncestry() {
   }
 }
 
-function hasChangesSince(pkg, ref) {
-  if (!ref) return true;
-  try {
-    const out = execSync(`git diff --name-only "${ref}" -- packages/${pkg}/`, {
-      encoding: 'utf8',
-      cwd: ROOT,
-    }).trim();
-    return out.length > 0;
-  } catch {
-    return true;
+/** Release exactly what is committed: an uncommitted edit is not in the tag that gets published. */
+function preflightCleanTree() {
+  const dirty = repo.git('status', '--porcelain', '--untracked-files=no');
+  if (!dirty) return;
+  if (isDryRun) {
+    console.warn(`\n⚠ Uncommitted changes are not part of this preview:\n${dirty}\n`);
+    return;
   }
+  console.error(
+    `\n✖ The working tree has uncommitted changes:\n${dirty}\n\n` +
+    `  Aborting BEFORE publishing — nothing has been released.\n` +
+    `  If a failed release left them, discard them with \`git restore --staged --worktree CHANGELOG.md packages/*/package.json\`.\n`,
+  );
+  process.exit(1);
 }
 
-function releasePackage(pkg, forcedVersion) {
-  const pkgDir = join(ROOT, 'packages', pkg);
+function preflightPackages() {
+  const { status } = spawnSync(process.execPath, [join(__dirname, 'preflight.cjs')], { cwd: ROOT, stdio: 'inherit' });
+  if (status !== 0) process.exit(status ?? 1);
+}
 
-  const releaseArgs = [
-    'exec', 'dotenv', '-e', '../../.env', '-o', '--',
-    'release-it', '--config', '.release-it.cjs', '--ci',
-    ...(forcedVersion ? [forcedVersion] : []),
-    ...(isDryRun ? ['--dry-run'] : []),
-    ...(increment && !forcedVersion ? ['--increment', increment] : []),
-  ];
+/** CI builds what is published, but only after the tag is pushed. Find a broken build before that. */
+function preflightBuild() {
+  if (isDryRun) return;
+  const { status } = spawnSync('pnpm', ['run', 'build'], { cwd: ROOT, stdio: 'inherit' });
+  if (status === 0) return;
+  console.error('\n✖ The build failed. Aborting BEFORE publishing — nothing has been released.\n');
+  process.exit(status || 1);
+}
 
-  const label = `@openplayerjs/${pkg}${forcedVersion ? ` @ ${forcedVersion}` : ''}`;
-  console.log(`\n▸ ${label}${isDryRun ? ' [dry-run]' : ''}`);
-  console.log(`  pnpm ${releaseArgs.join(' ')}`);
+function warnSharedBuildChanges() {
+  const since = repo.getLastTag('core');
+  if (!since) return;
+  const files = repo.git('diff', '--name-only', since, 'HEAD', '--', ...SHARED_BUILD_FILES);
+  if (!files) return;
+  console.warn(
+    `\n⚠ Shared build files changed since ${since}:\n${files.replace(/^/gm, '    ')}\n` +
+    `  They do not trigger a release. If consumers need the new output now, use --include.\n`,
+  );
+}
 
-  const result = spawnSync('pnpm', releaseArgs, { cwd: pkgDir, stdio: 'inherit' });
+/**
+ * Push the tag a rejected push left behind. The plan counts it as released, so nothing else would.
+ * Its GitHub Release follows here, unless other packages of the same core release are still to come.
+ */
+function pushLeftoverTags() {
+  const tags = isDryRun ? [] : repo.unpushedTags();
+  for (const tag of tags) {
+    console.log(`\n▸ ${tag} was tagged but not pushed — pushing it now.`);
+    const { status } = spawnSync('git', ['push', '--atomic', 'origin', `${tag}^{commit}:${upstreamRef()}`, `refs/tags/${tag}`], {
+      cwd: ROOT, stdio: 'inherit',
+    });
+    if (status !== 0) process.exit(status || 1);
 
-  if (result.status !== 0) {
-    if (!isDryRun) {
-      console.error(`\n✖ Release failed for ${label}`);
-      process.exit(result.status ?? 1);
+    const changelog = readFileSync(CHANGELOG, 'utf8');
+    const version = tag.slice(tag.lastIndexOf('@') + 1);
+    const own = readChangelogEntry(changelog, { title: tag, tag });
+    if (own !== null) {
+      createGitHubRelease({ tagName: tag, name: tag, body: own, makeLatest: version === latestVersion() });
+    } else if (PACKAGES.every(p => repo.releasedVersion(p) === version)) {
+      const body = readChangelogEntry(changelog, { title: version, tag: `v${version}` }) ?? '';
+      createGitHubRelease({ tagName: `v${version}`, name: version, body, targetCommitish: repo.git('rev-parse', `${tag}^{commit}`) });
     }
   }
 }
 
-function restoreDryRunSideEffects(pkgs) {
-  for (const pkg of pkgs) {
-    try {
-      const pkgJsonPath = join(ROOT, 'packages', pkg, 'package.json');
-      const committedJson = execSync(
-        `git show HEAD:packages/${pkg}/package.json`,
-        { encoding: 'utf8', cwd: ROOT, stdio: ['pipe', 'pipe', 'pipe'] },
-      );
-      const committedVersion = JSON.parse(committedJson).version;
-      const current = JSON.parse(readFileSync(pkgJsonPath, 'utf8'));
-      if (current.version !== committedVersion) {
-        current.version = committedVersion;
-        writeFileSync(pkgJsonPath, JSON.stringify(current, null, 2) + '\n', 'utf8');
-      }
-    } catch { /* package may not be tracked yet */ }
+const upstreamRef = () => repo.git('rev-parse', '--symbolic-full-name', '@{upstream}').replace(/^refs\/remotes\/[^/]+\//, 'refs/heads/');
 
-    try {
-      execSync(`git restore --source=HEAD -- packages/${pkg}/CHANGELOG.md`, {
-        cwd: ROOT,
-        stdio: 'pipe',
-      });
-    } catch { /* file may not exist in HEAD yet */ }
+/** The highest version in the family, counting `planned` releases. */
+const latestVersion = (planned = []) =>
+  maxVersion([...PACKAGES.map(p => repo.releasedVersion(p) ?? '0.0.0'), ...planned.map(r => r.version)]);
+
+/** After a failed push and a rebase, the tag still names the old commit. Drop it if it never left this machine. */
+function dropStaleTag(tag) {
+  if (isDryRun || !repo.git('tag', '--list', tag)) return;
+  if (repo.git('ls-remote', '--tags', 'origin', `refs/tags/${tag}`)) {
+    console.error(`\n✖ ${tag} is already on the remote, but not on this branch. Investigate before releasing.`);
+    process.exit(1);
   }
-
-  // The @release-it/conventional-changelog plugin writes to infile even in
-  // --dry-run mode. Although infile has been removed from all package configs
-  // (so the plugin no longer writes to the root CHANGELOG), this guard ensures
-  // any accidental mutation of the root CHANGELOG.md during a dry-run is undone.
-  try {
-    execSync('git restore --source=HEAD -- CHANGELOG.md', { cwd: ROOT, stdio: 'pipe' });
-  } catch { /* file may not exist in HEAD yet */ }
+  repo.git('tag', '--delete', tag);
+  console.log(`\n▸ Dropped ${tag}, left on an old commit by a failed push.`);
 }
 
-function mergeReleaseNotesToChangelog(version, pkgs, prevTags = {}, lockedToCore = new Set(), releaseTag = null) {
-  const notesPath = join(ROOT, 'RELEASE_NOTES.md');
-  const changelogPath = join(ROOT, 'CHANGELOG.md');
-  const date = new Date().toISOString().slice(0, 10);
+function releasePackage({ pkg, version }) {
+  dropStaleTag(`@openplayerjs/${pkg}@${version}`);
+  const args = [
+    'exec', 'dotenv', '-e', '../../.env', '-o', '--',
+    'release-it', '--config', '.release-it.cjs', '--ci', version,
+    // A preview may run on a branch that was never pushed.
+    ...(isDryRun ? ['--dry-run', '--no-git.requireUpstream'] : []),
+  ];
+  console.log(`\n▸ @openplayerjs/${pkg}@${version}${isDryRun ? ' [dry-run]' : ''}`);
+  const manifest = join(ROOT, 'packages', pkg, 'package.json');
+  const before = readFileSync(manifest, 'utf8');
+  const { status } = spawnSync('pnpm', args, { cwd: join(ROOT, 'packages', pkg), stdio: 'inherit' });
+  // release-it bumps package.json even with --dry-run.
+  if (isDryRun) writeFileSync(manifest, before, 'utf8');
+  if (status === 0) return;
+  console.error(
+    `\n✖ Release failed for @openplayerjs/${pkg}@${version}.` +
+    (isDryRun ? '' : ' Fix the cause and run the release again: it continues from this package.'),
+  );
+  process.exit(status || 1);
+}
 
-  const leadPkg = pkgs.includes('core') ? 'core' : pkgs[0];
-  // Link the changelog header at the GitHub Release that will back this entry:
-  // the umbrella `v<version>` tag when supplied, else the lead package tag.
-  const encodedTag = releaseTag ?? `@openplayerjs/${leadPkg}%40${version}`;
-  const tagUrl = `https://github.com/openplayerjs/openplayerjs/releases/tag/${encodedTag}`;
-
-  let content;
-  if (existsSync(notesPath)) {
-    content = readFileSync(notesPath, 'utf8').trim();
-  } else {
-    content = generateReleaseNotes(version, pkgs, prevTags, lockedToCore);
+/** Stage a changelog entry. release-it's addFiles puts it in the next chore(release) commit. */
+function writeChangelog({ title, tag, notes }) {
+  if (isDryRun) {
+    console.log(`\n── CHANGELOG.md: ${title} ${'─'.repeat(40)}\n\n${notes}\n`);
+    return;
   }
+  writeFileSync(CHANGELOG, addChangelogEntry(readFileSync(CHANGELOG, 'utf8'), { title, tag, notes }), 'utf8');
+  repo.git('add', 'CHANGELOG.md');
+  console.log(`\n✔ CHANGELOG.md updated for ${title}.`);
+}
 
-  const existing = existsSync(changelogPath)
-    ? readFileSync(changelogPath, 'utf8')
-    : '# Changelog\n';
-
-  const body = existing.replace(/^#\s+Changelog\s*\n+/, '').trimStart();
-  const entry = `## [${version}](${tagUrl}) (${date})\n\n${content}\n\n`;
-
-  writeFileSync(changelogPath, `# Changelog\n\n${entry}${body}`, 'utf8');
-
-  execSync('git add CHANGELOG.md', { cwd: ROOT });
-
-  if (existsSync(notesPath)) {
-    rmSync(notesPath);
-    execSync('git rm RELEASE_NOTES.md', { cwd: ROOT });
+/** A hand-written RELEASE_NOTES.md replaces the generated notes of the first entry, once. */
+function takeCuratedNotes() {
+  if (!existsSync(CURATED_NOTES)) return null;
+  const notes = readFileSync(CURATED_NOTES, 'utf8').trim();
+  if (!isDryRun) {
+    rmSync(CURATED_NOTES);
+    repo.git('rm', '--quiet', '--ignore-unmatch', 'RELEASE_NOTES.md');
   }
+  return notes || null;
+}
 
-  // Do NOT commit here — the staged CHANGELOG is picked up by release-it's
-  // addFiles config and included in the chore(release) commit.
-  console.log(`\n✔ CHANGELOG.md updated to v${version} and staged for release commit.`);
+/** How many commits the upstream branch has that HEAD lacks, after fetching. */
+function commitsBehindUpstream(cwd = ROOT) {
+  const git = args => execSync(`git ${args}`, { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+  git('fetch --quiet');
+  return Number(git('rev-list --count "HEAD..@{upstream}"'));
+}
 
-  // Returned so the caller can reuse the exact notes as the GitHub Release body.
-  return content;
+/**
+ * Refuse to release from a stale branch. release-it only discovers it at `git push`,
+ * after committing and tagging — and with several packages, after earlier ones may
+ * already have been pushed.
+ */
+function preflightUpstream() {
+  if (isDryRun) return;
+  const behind = commitsBehindUpstream();
+  if (behind === 0) return;
+  console.error(
+    `\n✖ This branch is ${behind} commit(s) behind its upstream.\n` +
+    `  Aborting BEFORE publishing — nothing has been released.\n` +
+    `  Run \`git pull --rebase\`, then release again.\n`,
+  );
+  process.exit(1);
 }
 
 // ─── GitHub Release creation ──────────────────────────────────────────────────
@@ -651,244 +384,72 @@ function createGitHubRelease({ tagName, name, body, targetCommitish, makeLatest 
   }
 }
 
-/**
- * Run a release-it --dry-run for `pkg` to determine what version it WOULD
- * bump to, then undo any side-effects (file writes) the dry-run made.
- *
- * This replaces the old getPlannedCoreVersion() and is used for EVERY package
- * so that mergeReleaseNotesToChangelog always receives the post-bump version —
- * not the pre-bump version that readVersion() would return.
- */
-function getPlannedVersion(pkg) {
-  const pkgDir = join(ROOT, 'packages', pkg);
-  const args = [
-    ...(increment ? [`--increment`, increment] : []),
-    '--config', '.release-it.cjs',
-    '--ci', '--dry-run',
-  ];
-  try {
-    const out = execSync(`pnpm exec dotenv -e ../../.env -o -- release-it ${args.join(' ')} 2>&1`, {
-      encoding: 'utf8',
-      cwd: pkgDir,
-    });
-    const match = out.match(/\.\.\.(\d+\.\d+\.\d+)\)/);
-    return match?.[1] ?? null;
-  } catch {
-    return null;
-  } finally {
-    restoreDryRunSideEffects([pkg]);
-  }
-}
-
-/** How many commits the upstream branch has that HEAD lacks, after fetching. */
-function commitsBehindUpstream(cwd = ROOT) {
-  const git = args => execSync(`git ${args}`, { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
-  git('fetch --quiet');
-  return Number(git('rev-list --count "HEAD..@{upstream}"'));
-}
-
-/**
- * Refuse to release from a stale branch. release-it only discovers it at `git push`,
- * after committing and tagging — and with several packages, after earlier ones may
- * already have been pushed.
- */
-function preflightUpstream() {
-  if (isDryRun) return;
-  const behind = commitsBehindUpstream();
-  if (behind === 0) return;
-  console.error(
-    `\n✖ This branch is ${behind} commit(s) behind its upstream.\n` +
-    `  Aborting BEFORE publishing — nothing has been released.\n` +
-    `  Run \`git pull --rebase\`, then release again.\n`,
-  );
-  process.exit(1);
-}
-
-// ─── Exports (for testing / tooling) ─────────────────────────────────────────
-
-module.exports = { generateReleaseNotes, readVersion, getLastTag, preflightGithubToken, commitsBehindUpstream };
-
 // ─── Main ────────────────────────────────────────────────────────────────────
 
-if (require.main !== module) return; // allow require() without side-effects
-
-preflightUpstream();
-preflightGithubToken();
-checkTagAncestry();
-
-const coreTag = getLastTag('core');
-const coreChanged = hasChangesSince('core', coreTag);
-
-if (coreChanged) {
-  console.log('Core has changes → releasing core, then all dependents at the same version.\n');
-
-  // ── Compute the lockstep version ─────────────────────────────────────────
-  // Problem: packages can drift out of lockstep when only a subset is released
-  // between core releases (e.g. player@3.5.2 while core@3.4.3).  Using core's
-  // raw planned bump target (3.4.4) as the lockstep version would skip player
-  // entirely (3.5.2 ≥ 3.4.4).
-  //
-  // Fix: take the HIGHEST version currently in the family and apply the same
-  // bump magnitude that core's conventional commits imply.
-  //   core@3.4.3 + patch commits → planned 3.4.4 → bump type = patch
-  //   max(3.4.3, 3.5.2) = 3.5.2  → lockstepVersion = 3.5.3
-  // All packages then land at 3.5.3.
-
-  const coreCurrentVersion = readVersion('core');
-  const plannedCoreVersion = getPlannedVersion('core'); // dry-run; side-effects restored inside
-
-  const bumpType = increment
-    ?? (plannedCoreVersion ? deriveBumpType(coreCurrentVersion, plannedCoreVersion) : 'patch');
-
-  const maxFamilyVersion = ['core', ...CORE_DEPENDENTS]
-    .map(p => readVersion(p))
-    .reduce((max, v) => semverCompare(v, max) > 0 ? v : max, '0.0.0');
-
-  const lockstepVersion = semverBump(maxFamilyVersion, bumpType);
-
-  console.log(
-    `Lockstep version: ${lockstepVersion}` +
-    ` (bump=${bumpType}, family max=${maxFamilyVersion}, core=${coreCurrentVersion}→${plannedCoreVersion ?? '?'})\n`,
-  );
-
-  if (isDryRun) {
-    releasePackage('core', lockstepVersion);
-    for (const dep of CORE_DEPENDENTS) {
-      const isFirstRelease = getLastTag(dep) === null;
-      const targetVersion = isFirstRelease ? readVersion(dep) : lockstepVersion;
-      // lockstepVersion is always > maxFamilyVersion ≥ readVersion(dep), so
-      // this guard only fires in the unlikely case of a concurrent release.
-      if (!isFirstRelease && semverCompare(readVersion(dep), targetVersion) >= 0) {
-        console.log(`▸ @openplayerjs/${dep}: already at ${readVersion(dep)} (≥ ${targetVersion}) — skipping`);
-        continue;
-      }
-      releasePackage(dep, targetVersion);
-    }
-    createGitHubRelease({ tagName: `v${lockstepVersion}`, name: lockstepVersion, makeLatest: true });
-    restoreDryRunSideEffects(['core', ...CORE_DEPENDENTS]);
-    console.log('\n✔ Dry-run complete. Working tree restored to HEAD.');
+/** Every package at one version, under one changelog entry and one `v<version>` GitHub Release. */
+function releaseFamily({ mode, releases }) {
+  const { version } = releases[0];
+  const entry = { title: version, tag: `v${version}` };
+  let notes;
+  if (mode === 'resume') {
+    console.log(`Core ${version} is released, but not every package followed. Finishing that release.`);
+    notes = readChangelogEntry(readFileSync(CHANGELOG, 'utf8'), entry) ?? '';
   } else {
-    const prevTags = Object.fromEntries(
-      ['core', ...CORE_DEPENDENTS].map(p => [p, getLastTag(p)]),
-    );
-
-    const releasedDeps = CORE_DEPENDENTS.filter(dep => {
-      const isFirstRelease = getLastTag(dep) === null;
-      // lockstepVersion > maxFamilyVersion ≥ readVersion(dep), so all deps
-      // satisfy this condition — the filter is a safety net, not a skip rule.
-      return isFirstRelease || semverCompare(readVersion(dep), lockstepVersion) < 0;
-    });
-    const umbrellaNotes = mergeReleaseNotesToChangelog(
-      lockstepVersion, ['core', ...releasedDeps], prevTags, new Set(releasedDeps), `v${lockstepVersion}`,
-    );
-
-    releasePackage('core', lockstepVersion);
-    console.log(`\nCore released at ${lockstepVersion} → releasing dependents at same version.\n`);
-    for (const dep of CORE_DEPENDENTS) {
-      const isFirstRelease = getLastTag(dep) === null;
-      const targetVersion = isFirstRelease ? readVersion(dep) : lockstepVersion;
-      if (!isFirstRelease && semverCompare(readVersion(dep), targetVersion) >= 0) {
-        console.log(`▸ @openplayerjs/${dep}: already at ${readVersion(dep)} (≥ ${targetVersion}) — skipping`);
-        continue;
-      }
-      releasePackage(dep, targetVersion);
-    }
-
-    // All package tags are pushed; publish one umbrella GitHub Release so the
-    // repo home page shows the current version as "latest".
-    createGitHubRelease({
-      tagName: `v${lockstepVersion}`,
-      name: lockstepVersion,
-      body: umbrellaNotes,
-      targetCommitish: headSha(),
-      makeLatest: true,
-    });
+    notes = takeCuratedNotes() ?? generateReleaseNotes(repo, releases, { coreRelease: true });
+    writeChangelog({ ...entry, notes });
   }
-} else {
-  console.log('Core unchanged → releasing only packages with their own changes.\n');
+  releases.forEach(releasePackage);
+  createGitHubRelease({ tagName: entry.tag, name: version, body: notes, targetCommitish: headSha(), makeLatest: true });
+}
 
-  const prevTags = Object.fromEntries(
-    CORE_DEPENDENTS.map(p => [p, getLastTag(p)]),
-  );
+/** Each package at its own version, with its own changelog entry and GitHub Release. */
+function releasePackages({ releases }) {
+  const latest = latestVersion(releases);
 
-  const released = [];
-  for (const pkg of CORE_DEPENDENTS) {
-    const tag = prevTags[pkg];
-    if (hasChangesSince(pkg, tag)) {
-      released.push(pkg);
-    } else {
-      console.log(`▸ @openplayerjs/${pkg}: no changes since ${tag ?? 'start'} — skipping`);
-    }
-  }
+  // Generated up front: the first release moves the tag that General starts from.
+  const entries = releases.map((release, i) => {
+    const tag = `@openplayerjs/${release.pkg}@${release.version}`;
+    return { release, title: tag, tag, notes: generateReleaseNotes(repo, [release], { general: i === 0 }) };
+  });
+  entries[0].notes = takeCuratedNotes() ?? entries[0].notes;
 
-  if (!isDryRun && released.length) {
-    const versions = released.map(pkg => readVersion(pkg));
-    const allSameVersion = versions.every(v => v === versions[0]);
-
-    if (allSameVersion) {
-      // Common case: all independently-released packages landed on the same
-      // version (e.g. manual bump to keep versions in sync).  Write a single
-      // shared changelog entry, then release every package.
-      //
-      // IMPORTANT: readVersion() returns the current (pre-bump) version.  Run a
-      // dry-run to discover the POST-bump version so the CHANGELOG header matches
-      // what will actually be tagged.  Calling getPlannedVersion() for the first
-      // package is enough — all packages in this group bump to the same version.
-      const plannedVersion = getPlannedVersion(released[0]) ?? versions[0];
-      const umbrellaNotes = mergeReleaseNotesToChangelog(
-        plannedVersion, released, prevTags, undefined, `v${plannedVersion}`,
-      );
-      for (const pkg of released) {
-        releasePackage(pkg);
-      }
-      createGitHubRelease({
-        tagName: `v${plannedVersion}`,
-        name: plannedVersion,
-        body: umbrellaNotes,
-        targetCommitish: headSha(),
-        makeLatest: true,
-      });
-    } else {
-      // Packages diverged to independent versions.  Write a separate changelog
-      // entry for each package so the version header is accurate, then release
-      // it immediately.  RELEASE_NOTES.md (if present) is applied to the first
-      // entry and auto-deleted; subsequent entries are auto-generated from git.
-      //
-      // Each package may bump by a different increment, so we need a separate
-      // getPlannedVersion() call per package.
-      const releasedInfo = [];
-      for (let i = 0; i < released.length; i++) {
-        const pkg = released[i];
-        const plannedVersion = getPlannedVersion(pkg) ?? versions[i];
-        const notes = mergeReleaseNotesToChangelog(plannedVersion, [pkg], prevTags);
-        releasePackage(pkg);
-        releasedInfo.push({ pkg, version: plannedVersion, notes });
-      }
-
-      // Versions diverged: one GitHub Release per package on its own tag, with
-      // the highest semver marked as the repo's "latest".
-      const latestVersion = releasedInfo
-        .map(r => r.version)
-        .reduce((max, v) => (semverCompare(v, max) > 0 ? v : max), '0.0.0');
-      for (const { pkg, version, notes } of releasedInfo) {
-        createGitHubRelease({
-          tagName: `@openplayerjs/${pkg}@${version}`,
-          name: `@openplayerjs/${pkg}@${version}`,
-          body: notes,
-          makeLatest: version === latestVersion,
-        });
-      }
-    }
-  }
-
-  if (isDryRun) {
-    for (const pkg of released) {
-      releasePackage(pkg);
-    }
-    if (released.length) {
-      console.log(`  [dry-run] would create GitHub Release(s) for: ${released.join(', ')}`);
-      restoreDryRunSideEffects(released);
-      console.log('\n✔ Dry-run complete. Working tree restored to HEAD.');
-    }
+  for (const { release, title, tag, notes } of entries) {
+    writeChangelog({ title, tag, notes });
+    releasePackage(release);
+    createGitHubRelease({ tagName: tag, name: title, body: notes, makeLatest: release.version === latest });
   }
 }
+
+function main() {
+  const [increment = null] = option('--increment', ['major', 'minor', 'patch']);
+  const include = option('--include', PACKAGES);
+
+  preflightPackages();
+  preflightCleanTree();
+  preflightUpstream();
+  preflightGithubToken();
+  checkTagAncestry();
+  pushLeftoverTags();
+
+  const plan = planRelease(repo, { increment, include });
+  if (plan.mode !== 'core') warnSharedBuildChanges();
+  console.log(plan.mode === 'core' ? 'Core changed → releasing every package at one version.\n' : 'Core unchanged.\n');
+  for (const pkg of PACKAGES) {
+    const version = plan.releases.find(r => r.pkg === pkg)?.version;
+    const why = plan.reasons[pkg].join('; ') || (version ? 'follows core' : 'nothing to publish');
+    console.log(`  ${pkg.padEnd(8)} ${repo.releasedVersion(pkg) ?? '(new)'} ${version ? `→ ${version}` : '— skipped'}  (${why})`);
+  }
+
+  if (!plan.releases.length) {
+    console.log('\n✔ Nothing to release.');
+    return;
+  }
+  preflightBuild();
+  if (plan.mode === 'packages') releasePackages(plan);
+  else releaseFamily(plan);
+  if (isDryRun) console.log('\n✔ Dry-run complete. Nothing was written.');
+}
+
+module.exports = { commitsBehindUpstream };
+
+if (require.main === module) main();
