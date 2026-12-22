@@ -95,6 +95,10 @@ export class IframeMediaSurface implements MediaSurface {
   private _muted = false;
   private _playbackRate = 1;
 
+  // Set before the adapter was ready, when it may drop them. Applied once it can take them.
+  private ready = false;
+  private pending: { time?: number; volume?: number; muted?: boolean; rate?: number } = {};
+
   constructor(adapter: IframeMediaAdapter, options: IframeSurfaceOptions = {}) {
     this.adapter = adapter;
     this.pollIntervalMs = options.pollIntervalMs ?? 250;
@@ -122,6 +126,9 @@ export class IframeMediaSurface implements MediaSurface {
   }
   set currentTime(value: number) {
     this._currentTime = value;
+    this.pending.time = this.ready ? undefined : value;
+    // Back in the content: what the provider plays from here on is not the replay it does by itself after the end.
+    if (this._ended && !(value >= this._duration)) this._ended = false;
     this.internalBus.emit('seeking');
     void Promise.resolve(this.adapter.seekTo(value)).then(() => {
       this.internalBus.emit('seeked');
@@ -141,6 +148,7 @@ export class IframeMediaSurface implements MediaSurface {
   }
   set volume(value: number) {
     const clamped = Math.min(1, Math.max(0, value));
+    if (!this.ready) this.pending.volume = clamped;
     this.adapter.setVolume(clamped);
     this.applyVolume(clamped, this._muted);
   }
@@ -149,8 +157,8 @@ export class IframeMediaSurface implements MediaSurface {
     return this._muted;
   }
   set muted(value: boolean) {
-    if (value) this.adapter.mute();
-    else this.adapter.unmute();
+    if (!this.ready) this.pending.muted = value;
+    this.sendMuted(value);
     this.applyVolume(this._volume, value);
   }
 
@@ -158,6 +166,7 @@ export class IframeMediaSurface implements MediaSurface {
     return this._playbackRate;
   }
   set playbackRate(value: number) {
+    if (!this.ready) this.pending.rate = value;
     this.adapter.setPlaybackRate(value);
     this.applyRate(value);
   }
@@ -221,9 +230,17 @@ export class IframeMediaSurface implements MediaSurface {
     this.applyDuration(this.safeNum(this.adapter.getDuration()));
     this.applyTime(this.safeNum(this.adapter.getCurrentTime()));
 
-    if (this.adapter.getVolume) this.applyVolume(this.safeNum(this.adapter.getVolume()), this._muted);
-    if (this.adapter.isMuted) this.applyVolume(this._volume, !!this.adapter.isMuted());
-    if (this.adapter.getPlaybackRate) this.applyRate(this.safeNum(this.adapter.getPlaybackRate()));
+    // A value sent now is not read back: providers answer with the old one until their iframe has caught up.
+    this.ready = true;
+    const { volume, muted, rate } = this.pending;
+    if (volume !== undefined) this.adapter.setVolume(volume);
+    else if (this.adapter.getVolume) this.applyVolume(this.safeNum(this.adapter.getVolume()), this._muted);
+    if (muted !== undefined) this.sendMuted(muted);
+    else if (this.adapter.isMuted) this.applyVolume(this._volume, !!this.adapter.isMuted());
+    if (rate !== undefined) this.adapter.setPlaybackRate(rate);
+    else if (this.adapter.getPlaybackRate) this.applyRate(this.safeNum(this.adapter.getPlaybackRate()));
+    // The position waits for playback: providers such as YouTube start playing when a cued video is sought.
+    this.pending = { time: this.pending.time };
 
     if (this.adapter.getElement) {
       this.element = this.adapter.getElement();
@@ -251,6 +268,7 @@ export class IframeMediaSurface implements MediaSurface {
         this._paused = false;
         this._ended = false;
         this._playIntentAfterEnd = false;
+        this.applyPendingTime();
         this.startPolling();
         this.internalBus.emit('play');
         this.internalBus.emit('playing');
@@ -268,8 +286,11 @@ export class IframeMediaSurface implements MediaSurface {
         // the tracked position is close enough to the known duration, or when duration is
         // not yet known (NaN) so we never silently swallow a real end event.
         const ENDED_TOLERANCE_S = 2;
-        if (Number.isFinite(this._duration) && this._currentTime < this._duration - ENDED_TOLERANCE_S) break;
+        // The tracked position is as old as the last poll, which browsers delay in background tabs.
+        const position = Math.max(this._currentTime, this.safeNum(this.adapter.getCurrentTime()) || 0);
+        if (Number.isFinite(this._duration) && position < this._duration - ENDED_TOLERANCE_S) break;
 
+        this._currentTime = position;
         this._paused = true;
         this._ended = true;
         this.stopPolling();
@@ -293,8 +314,20 @@ export class IframeMediaSurface implements MediaSurface {
     this.internalBus.emit('error', err as MediaError | null);
   }
 
+  private sendMuted(muted: boolean): void {
+    if (muted) this.adapter.mute();
+    else this.adapter.unmute();
+  }
+
+  private applyPendingTime(): void {
+    const { time } = this.pending;
+    if (time === undefined) return;
+    this.pending.time = undefined;
+    void Promise.resolve(this.adapter.seekTo(time));
+  }
+
   private applyTime(t: number): void {
-    if (!Number.isFinite(t)) return;
+    if (!Number.isFinite(t) || this.pending.time !== undefined) return;
     this._currentTime = t;
     if (!this._paused && !this._ended) this.internalBus.emit('timeupdate');
   }
@@ -335,14 +368,19 @@ export class IframeMediaSurface implements MediaSurface {
     if (this.pollTimer != null) return;
 
     const tick = () => {
+      // Listeners may pause or destroy the surface, which must end this tick and the polling.
+      const timer = this.pollTimer;
       this.applyTime(this.safeNum(this.adapter.getCurrentTime()));
+      if (this.pollTimer !== timer) return;
       this.applyDuration(this.safeNum(this.adapter.getDuration()));
+      if (this.pollTimer !== timer) return;
       if (this.adapter.getVolume || this.adapter.isMuted) {
         const vol = this.adapter.getVolume ? this.safeNum(this.adapter.getVolume()) : this._volume;
         const mut = this.adapter.isMuted ? !!this.adapter.isMuted() : this._muted;
         this.applyVolume(vol, mut);
       }
       if (this.adapter.getPlaybackRate) this.applyRate(this.safeNum(this.adapter.getPlaybackRate()));
+      if (this.pollTimer !== timer) return;
       this.pollTimer = window.setTimeout(tick, this.pollIntervalMs);
     };
 

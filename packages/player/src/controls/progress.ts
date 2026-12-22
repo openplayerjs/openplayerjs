@@ -281,7 +281,8 @@ export class ProgressControl extends BaseControl {
 
     this.onPlayer('ended', () => {
       slider.style.backgroundSize = '0% 100%';
-      if (slider.max) slider.max = '0';
+      // Keep `max`: without a range, the bar could not be used to go back into the content.
+      slider.value = '0';
       buffer.value = 0;
       played.value = 0;
     });

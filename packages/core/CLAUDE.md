@@ -23,6 +23,11 @@ The foundational runtime. No runtime dependencies. Every other package peer-depe
 - **`cmd:play` is emitted synchronously** in `Core.play()` before any `await`. This preserves the browser user-gesture activation context for autoplay. Engines must call `surface.play()` in their `cmd:play` handler immediately.
 - **`StateManager` has no guard rail** — all transition calls succeed. Do not add transitions that skip states (e.g. idle → ended).
 - **`IframeMediaSurface` polling** pauses automatically when the adapter reports `paused` or `ended` state, and resumes on `playing`. Do not start polling manually outside of `onAdapterReady`.
+- **`IframeMediaSurface` before `ready`**: volume, mute, rate and position set earlier are kept in `pending`, because adapters may drop them. The first three are re-sent on `ready` and not read back (providers answer with stale values). The position is sent on the first `playing`: YouTube starts playing when a cued video is sought.
+- **`cmd:play` is emitted on every `play()`**, even while loading. Never dedupe it behind a pending promise: with `preload="none"`, a blocked first call would leave the player unable to start.
+- **`pause()` is ignored only when `idle`.** While loading it must reach the engine, to call off a pending `play()`.
+- **`playRequested`** carries playback over to the next source in `tryNextSource()`. `cmd:play` sets it; a pause, `ended` or a new `src` clears it.
+- **`load()` throws** when no engine can play the sources. Call `loadOrFail()` where nobody awaits the result, so that it surfaces as `error`.
 - **`OverlayManager`** is stored in a `WeakMap` (`_overlayManagers`). Do not store it as a property on `Core`.
 
 ## Adding a new event
