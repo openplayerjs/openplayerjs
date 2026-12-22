@@ -49,12 +49,21 @@ const flush = async () => {
   for (let i = 0; i < 40; i++) await Promise.resolve();
 };
 
-async function playAd(ads: unknown[] = [{ creatives: [simidCreative], adVerifications }]) {
+async function playAd(ads: unknown[] = [{ creatives: [simidCreative], adVerifications }], config = {}) {
   const { ctx, bus } = makeCtx();
-  const plugin = new AdsPlugin({ allowNativeControls: true, breaks: [] });
+  const plugin = new AdsPlugin({ allowNativeControls: true, breaks: [], ...config });
   plugin.setup(ctx);
   const seen: string[] = [];
-  for (const e of ['ads:impression', 'ads:skip', 'ads:clickthrough', 'ads:allAdsCompleted', 'cmd:play', 'cmd:pause']) {
+  const names = [
+    'ads:impression',
+    'ads:skip',
+    'ads:clickthrough',
+    'ads:allAdsCompleted',
+    'ads:error',
+    'cmd:play',
+    'cmd:pause',
+  ];
+  for (const e of names) {
     bus.on(e as 'cmd:play', () => seen.push(e));
   }
   const durations: number[] = [];
@@ -609,6 +618,59 @@ describe('SIMID: the creative changes the ad duration', () => {
     jest.advanceTimersByTime(500);
     await flush();
     expect(ad.seen).toContain('ads:allAdsCompleted');
+  });
+
+  test('ends with the media when the new duration is no longer than it', async () => {
+    const ad = await extendedAd(30);
+
+    ad.fire('ended');
+    await flush();
+    jest.advanceTimersByTime(500);
+    await flush();
+
+    expect(ad.seen).toContain('ads:allAdsCompleted');
+  });
+
+  test('times the extension from the playhead when the media reports no duration', async () => {
+    const ad = await extendedAd(35);
+    Object.defineProperty(ad.video, 'duration', { value: Infinity, configurable: true });
+
+    await playMedia(ad);
+    jest.advanceTimersByTime(4000);
+    await flush();
+    expect(ad.seen).not.toContain('ads:allAdsCompleted');
+
+    jest.advanceTimersByTime(1000);
+    await flush();
+    jest.advanceTimersByTime(500); // the adStopped reply window
+    await flush();
+    expect(ad.seen).toContain('ads:allAdsCompleted');
+  });
+
+  test('refuses a duration change once the ad has ended', async () => {
+    const ad = await playAd();
+    await ad.fromCreative('createSession');
+    await playMedia(ad);
+    ad.posted.length = 0;
+
+    // The creative is still up, waiting to acknowledge adStopped.
+    await ad.fromCreative(SIMID_CREATIVE.REQUEST_CHANGE_AD_DURATION, { duration: 45 });
+
+    expect(ad.posted[0]).toMatchObject({ type: 'reject', args: { messageId: 7 } });
+  });
+
+  test('ignores a media error or load timeout that arrives after the ad ended', async () => {
+    const ad = await playAd(undefined, { mediaLoadTimeout: 100 });
+    await ad.fromCreative('createSession');
+    const vastError = jest.spyOn(tracker(ad.plugin), 'error');
+
+    ad.fire('ended');
+    jest.advanceTimersByTime(200);
+    ad.fire('error');
+    await flush();
+
+    expect(ad.seen).not.toContain('ads:error');
+    expect(vastError).not.toHaveBeenCalled();
   });
 
   test('without a duration change the ad still ends with its media', async () => {
