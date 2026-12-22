@@ -491,8 +491,8 @@ describe('SIMID: the creative changes the ad duration', () => {
     await flush();
   };
 
-  async function extendedAd(duration: number) {
-    const ad = await playAd();
+  async function extendedAd(duration: number, config = {}) {
+    const ad = await playAd(undefined, config);
     await ad.fromCreative('createSession');
     await ad.fromCreative(SIMID_CREATIVE.REQUEST_CHANGE_AD_DURATION, { duration });
     return ad;
@@ -554,7 +554,7 @@ describe('SIMID: the creative changes the ad duration', () => {
   });
 
   test('with an unknown duration, keeps the ad up until the creative asks to stop', async () => {
-    const ad = await extendedAd(-2);
+    const ad = await extendedAd(-2, { simidMaxExtension: 0 });
 
     await playMedia(ad);
     jest.advanceTimersByTime(60_000);
@@ -569,6 +569,50 @@ describe('SIMID: the creative changes the ad duration', () => {
     await flush();
 
     expect(stopCodes(ad)).toEqual([4]);
+    expect(ad.seen).toContain('ads:allAdsCompleted');
+  });
+
+  test('ends an ad of unknown duration 30 seconds after its media by default', async () => {
+    const ad = await extendedAd(-2);
+
+    await playMedia(ad);
+    jest.advanceTimersByTime(29_000);
+    await flush();
+    expect(ad.seen).not.toContain('ads:allAdsCompleted');
+
+    jest.advanceTimersByTime(1000);
+    await flush();
+    jest.advanceTimersByTime(500);
+    await flush();
+
+    expect(stopCodes(ad)).toEqual([3]);
+    expect(ad.seen).toContain('ads:allAdsCompleted');
+  });
+
+  test('rejects a duration past the configured limit with 1202, and accepts one at the limit', async () => {
+    const ad = await playAd(undefined, { simidMaxExtension: 10 });
+    await ad.fromCreative('createSession');
+    ad.posted.length = 0;
+
+    await ad.fromCreative(SIMID_CREATIVE.REQUEST_CHANGE_AD_DURATION, { duration: 41 });
+    await ad.fromCreative(SIMID_CREATIVE.REQUEST_CHANGE_AD_DURATION, { duration: 40 });
+
+    expect(ad.posted).toMatchObject([{ type: 'reject', args: { value: { errorCode: 1202 } } }, { type: 'resolve' }]);
+    expect(ad.durations).toEqual([40]);
+  });
+
+  test('a request made while the ad is held does not restart the limit', async () => {
+    const ad = await extendedAd(-2, { simidMaxExtension: 10 });
+    await playMedia(ad);
+    jest.advanceTimersByTime(8000);
+    await flush();
+
+    await ad.fromCreative(SIMID_CREATIVE.REQUEST_CHANGE_AD_DURATION, { duration: -2 });
+    jest.advanceTimersByTime(2000);
+    await flush();
+    jest.advanceTimersByTime(500);
+    await flush();
+
     expect(ad.seen).toContain('ads:allAdsCompleted');
   });
 

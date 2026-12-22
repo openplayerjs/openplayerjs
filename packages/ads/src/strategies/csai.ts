@@ -18,6 +18,7 @@ import {
   MEDIA_LOAD_TIMEOUT_MS,
   NON_LINEAR_DISMISS_MAX_WAIT_S,
   NON_LINEAR_POLL_INTERVAL_MS,
+  SIMID_MAX_EXTENSION_S,
   SIMID_UNLOAD_TIMEOUT_MS,
 } from '../constants';
 import { OmidSession } from '../omid';
@@ -129,6 +130,7 @@ export type NormalizedCsaiConfig = {
   mediaLoadTimeout: number;
   seekPastMidrolls: 'all' | 'last';
   nonLinearMaxDuration: number;
+  simidMaxExtension: number;
 };
 
 /** Merge flat top-level fields with the `csai` sub-config (sub-config wins). */
@@ -179,6 +181,7 @@ function normalizeCsaiConfig(config: AdsPluginConfig): NormalizedCsaiConfig {
     mediaLoadTimeout: merged.mediaLoadTimeout ?? MEDIA_LOAD_TIMEOUT_MS,
     seekPastMidrolls: merged.seekPastMidrolls ?? 'all',
     nonLinearMaxDuration: merged.nonLinearMaxDuration ?? NON_LINEAR_DISMISS_MAX_WAIT_S,
+    simidMaxExtension: merged.simidMaxExtension ?? SIMID_MAX_EXTENSION_S,
   };
 }
 
@@ -1134,6 +1137,13 @@ export class CsaiAdStrategy implements AdSessionStrategy {
             reject(1200, 'The ad has ended');
             return;
           }
+          // With no media duration yet, the limit is left to the clock (`tickAdClock`).
+          const limit = this.cfg.simidMaxExtension;
+          const mediaDuration = this.adDurationChange?.mediaDuration ?? this.adVideo.duration;
+          if (limit > 0 && duration > mediaDuration + limit) {
+            reject(1202, `The ad can outlast its media by ${limit} seconds at most`);
+            return;
+          }
           this.adDurationChange = { ...this.adDurationChange, duration };
           resolve();
           if (duration > 0 && this.currentBreakMeta) {
@@ -1937,7 +1947,15 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     } catch {
       /* ignore */
     }
-    if (!unknown && remaining <= 0) this.endAd?.();
+    if (!unknown && remaining <= 0) {
+      this.endAd?.();
+      return;
+    }
+    const limit = this.cfg.simidMaxExtension;
+    if (limit > 0 && change.mediaEndedAt !== undefined && Date.now() - change.mediaEndedAt >= limit * 1000) {
+      this.simidStopCode = SIMID_STOP_CODE.PLAYER_INITIATED;
+      this.endAd?.();
+    }
   }
 
   private cancelAdDurationChange(): void {

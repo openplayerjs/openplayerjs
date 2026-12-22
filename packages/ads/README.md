@@ -433,6 +433,7 @@ All fields are optional. When provided under `csai`, these override the flat equ
 | `mediaLoadTimeout`        | `number` (ms)                                                 | `8000`                             | How long an ad's media file may take to load before it is abandoned with VAST error 402. `0`: no limit                                                                                    |
 | `seekPastMidrolls`        | `'all' \| 'last'`                                             | `'all'`                            | Mid-rolls the viewer seeks or starts past: play every one, or only the latest (the others are marked played)                                                                              |
 | `nonLinearMaxDuration`    | `number` (s)                                                  | `30`                               | Longest a non-linear ad stays up when its tag suggests longer                                                                                                                             |
+| `simidMaxExtension`       | `number` (s)                                                  | `30`                               | Longest a SIMID creative can keep a linear ad up after its media ends. `0`: no limit                                                                                                      |
 | `eventSink`               | `(event: AdLifecycleEvent) => void`                           | —                                  | Receives structured lifecycle events (`request`, `impression`, `quartile`, `complete`, `skip`, `error`)                                                                                   |
 
 ### `SsaiAdConfig`
@@ -725,11 +726,13 @@ the ad on screen after its media ends.
 - While the ad is held after its media, play requests do nothing (the media is not replayed) and the creative's
   `requestPlay` is rejected.
 - A duration shorter than the media ends the ad when it is reached.
+- The ad can outlast its media by `simidMaxExtension` seconds at most (default 30; `0` removes the limit). A longer
+  duration is rejected with error 1202, and an ad of unknown length is ended by the player when the limit is reached.
 - Any other value is rejected with error 1202.
 - The VAST quartiles and `complete` follow the media, not the new duration. A skip, a `requestStop` or a creative
   `fatalError` still ends the ad at any time.
 
-`adStopped` carries the SIMID stop code: `2` when the ad ran its course, `4` after `requestStop`, `5` when a non-linear
+`adStopped` carries the SIMID stop code: `2` when the ad ran its course, `3` when the player ended it at `simidMaxExtension`, `4` after `requestStop`, `5` when a non-linear
 ad's time is up, `0` when the ad's media failed. `SIMID_STOP_CODE` exports the values.
 
 ### Non-linear SIMID ads

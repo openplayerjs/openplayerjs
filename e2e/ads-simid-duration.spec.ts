@@ -1,6 +1,7 @@
 // eslint-disable-next-line import/no-extraneous-dependencies
 import { expect, test } from '@playwright/test';
 import {
+  adLog,
   ADS,
   eventNames,
   LONG_AD_CLIP,
@@ -63,5 +64,24 @@ test.describe('Ads — SIMID ad duration', () => {
     expect(Date.now() - mediaEnded).toBeGreaterThan(3_000);
     await expect(page.locator('.op-ads__simid iframe')).toHaveCount(0);
     await waitForContent(page, 0.5);
+  });
+
+  test('an extension past simidMaxExtension is refused, and the ad ends with its media', async ({ page }) => {
+    await serveAds(page, { pre: vast({ id: 'ad', media: LONG_AD_CLIP, simid: EXTENDER }) });
+    const refused = page.waitForEvent('console', (m) => m.text().includes('does not support requested duration'));
+    await openPlayer(page, {
+      simidMaxExtension: 2,
+      breaks: [{ id: 'pre', at: 'preroll', source: { type: 'VAST', src: `${ADS}/pre` } }],
+    });
+    await page.click(sel.play);
+    await refused;
+
+    await expect
+      .poll(async () => (await adLog(page)).some((e) => (e.data as { quartile?: number })?.quartile === 100), {
+        timeout: 20_000,
+      })
+      .toBe(true);
+    // Granted, the ad would stay up for five more seconds.
+    await expect.poll(() => eventNames(page), { timeout: 3_000 }).toContain('ads:break:end');
   });
 });

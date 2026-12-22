@@ -24,6 +24,9 @@ export const NON_LINEAR_POLL_INTERVAL_MS = 50;
 /** Longest (seconds) a non-linear ad stays up, whatever its minSuggestedDuration says. */
 export const NON_LINEAR_DISMISS_MAX_WAIT_S = 30;
 
+/** Longest (seconds) a SIMID creative can keep a linear ad up after its media ends (`simidMaxExtension`). */
+export const SIMID_MAX_EXTENSION_S = 30;
+
 // ─── SIMID ────────────────────────────────────────────────────────────────────
 
 /** Default iframe width (px) used as fallback when DOM layout is unavailable. */
