@@ -112,7 +112,7 @@ All ad events (`ads:X`) are emitted on the **shared EventBus** (`ctx.events`) re
 - A DATERANGE `SCTE35-OUT` opens a break whatever command it carries (time_signals are common there), unless it decodes to a splice_insert that isn't an OUT.
 - Breaks are matched by event id first (splice_event_id / segmentation_event_id), then cue id (`-in` suffix), then segmentation type (end = start + 1). Cancelled event ids are remembered so a later OUT for them is ignored.
 - Provider/distributor advertisement segments (0x30–0x33) inside an open break are its ads (`ads:ad:start`/`ads:impression`/`ads:ad:end`); a splice_insert break, or a 0x30 break on its own, is one ad.
-- Finished break ids are remembered: re-entering a cue (seek back, cue re-activation) is not a new impression. `seeked` outside a break ends it as `skip`; inside, the quartiles jumped over are marked fired without being reported.
+- Finished break ids are remembered: re-entering a cue (seek back, cue re-activation) is not a new impression. `seeked` outside a break ends it as `skip`; inside, the quartiles jumped over are marked fired without being reported. Progress is ignored between `seeking` and `seeked`: browsers fire `timeupdate` at the target first, which would report skipped quartiles or complete a break the viewer seeked past.
 - `source:set` ends open breaks (`skip`, reason `source`) and forgets finished/cancelled ids.
 - The overlay (`ads-ssai`, `canSeek: false`, countdown) is what disables the seek bar; it is removed when the last break ends and on `destroy()`.
 

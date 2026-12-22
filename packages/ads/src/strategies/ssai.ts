@@ -112,11 +112,25 @@ export class SsaiAdStrategy implements AdSessionStrategy {
     // after subtitle/metadata track list changes.
     this.cleanups.push(ctx.on('texttrack:listchange', () => this.scanTracks(media)));
 
-    const onTimeUpdate = () => this.checkProgress(media.currentTime);
+    // Browsers fire timeupdate at the seek target before seeked; progress waits for seeked,
+    // which decides whether the seek left the break or jumped quartiles.
+    let seeking = false;
+    const onSeeking = () => {
+      seeking = true;
+    };
+    media.addEventListener('seeking', onSeeking);
+    this.cleanups.push(() => media.removeEventListener('seeking', onSeeking));
+
+    const onTimeUpdate = () => {
+      if (!seeking) this.checkProgress(media.currentTime);
+    };
     media.addEventListener('timeupdate', onTimeUpdate);
     this.cleanups.push(() => media.removeEventListener('timeupdate', onTimeUpdate));
 
-    const onSeeked = () => this.onSeeked(media.currentTime);
+    const onSeeked = () => {
+      seeking = false;
+      this.onSeeked(media.currentTime);
+    };
     media.addEventListener('seeked', onSeeked);
     this.cleanups.push(() => media.removeEventListener('seeked', onSeeked));
 

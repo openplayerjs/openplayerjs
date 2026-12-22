@@ -67,7 +67,7 @@ function makeStrategy(config: Parameters<SsaiAdStrategy['init']>[1] = {}) {
     track.activeCues = active;
     track.dispatchEvent(new Event('cuechange'));
   };
-  const time = (t: number, event: 'timeupdate' | 'seeked' = 'timeupdate') => {
+  const time = (t: number, event: 'timeupdate' | 'seeking' | 'seeked' = 'timeupdate') => {
     media.currentTime = t;
     media.dispatchEvent(new Event(event));
   };
@@ -185,6 +185,28 @@ describe('SSAI — seeking', () => {
     t.time(32);
     t.time(50);
     expect(t.quartiles).toEqual([75, 100]);
+  });
+
+  // Browsers fire timeupdate at the seek target before seeked.
+  test('the timeupdate a forward seek fires before seeked does not report the quartiles it jumped', () => {
+    const t = open();
+    t.time(12);
+    t.time(32, 'seeking');
+    t.time(32);
+    t.time(32, 'seeked');
+    t.time(50);
+    expect(t.quartiles).toEqual([75, 100]);
+  });
+
+  test('the timeupdate a seek past a break fires before seeked does not complete it', () => {
+    const t = open();
+    t.time(15);
+    t.time(120, 'seeking');
+    t.time(120);
+    t.time(120, 'seeked');
+    expect(t.log).not.toContain('allAdsCompleted');
+    expect(t.quartiles).toEqual([]);
+    expect(t.sink).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'skip', metadata: { reason: 'seek' } }));
   });
 
   test('seeking out of a break ends it unfinished', () => {
