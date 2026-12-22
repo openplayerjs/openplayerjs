@@ -152,3 +152,36 @@ describe('PlayControl: source:set resets play button to paused state', () => {
     expect(el.classList.contains('op-controls__playpause--pause')).toBe(false);
   });
 });
+
+describe('PlayControl: seeking after the end', () => {
+  function makeEnded() {
+    const p = makeCore();
+    Object.defineProperty(p.media, 'duration', { value: 60, configurable: true });
+    const el = createPlayControl().create(p);
+    document.body.appendChild(el);
+    p.media.currentTime = 60;
+    p.events.emit('ended');
+    expect(el.title).toBe('Restart');
+    return { p, el };
+  }
+
+  test('a seek back into the content makes the button play from there', () => {
+    const { p, el } = makeEnded();
+    p.media.currentTime = 40;
+    p.events.emit('seeking');
+    expect(el.title).toBe('Play');
+    expect(el.classList.contains('op-controls__playpause--replay')).toBe(false);
+
+    el.click();
+    expect(p.media.currentTime).toBe(40);
+  });
+
+  test('a seek that stays at the end keeps the restart button', () => {
+    const { p, el } = makeEnded();
+    p.events.emit('seeking');
+    expect(el.title).toBe('Restart');
+
+    el.click();
+    expect(p.media.currentTime).toBe(0);
+  });
+});
