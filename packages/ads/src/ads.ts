@@ -120,6 +120,7 @@ export class AdsPlugin implements PlayerPlugin {
     // Install dispatch proxies so that scheduler-initiated calls go through
     // AdsPlugin's own methods — enabling jest.spyOn(plugin, 'startBreak') etc.
     if (this.csai) {
+      this.csai.contentSuspended = () => !!this.interstitialBridge?.isPlaying();
       this.csai._dispatchStartBreak = (b, kind, opts) => this.startBreak(b, kind, opts);
       this.csai._dispatchStartBreakGroup = (breaks, kind) => this.startBreakGroup(breaks, kind);
       this.csai._dispatchPlayBreakFromVast = (...args) => this.playBreakFromVast(...args);
@@ -191,7 +192,7 @@ export class AdsPlugin implements PlayerPlugin {
     const tolerance = this.csai?.cfg.breakTolerance ?? 0.25;
     this.scteBridge = new ScteBridge(ctx, source, resolveUrl, {
       tolerance,
-      isBusy: () => !!this.csai?.isBusy(),
+      isBusy: () => !!this.csai?.isBusy() || !!this.interstitialBridge?.isPlaying(),
       play: (url, cue) =>
         this.playBreakFromVast(
           { kind: 'url', value: url },

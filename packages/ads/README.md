@@ -455,18 +455,20 @@ core.on('ads:break:start', ({ id, kind }) => console.log(kind, id)); // 'interst
 
 - Each interstitial is a break: `ads:break:start` / `ads:break:end` with `kind: 'interstitial'`, the date
   range `ID` as `id`, and its position on the content timeline as `at`. `ads:allAdsCompleted` follows a
-  break that played to its end.
+  break in which at least one ad played.
 - Each asset is an ad: `ads:ad:start` / `ads:ad:end` with its `index` in the asset list. `ads:impression`
   fires on the asset's first frame. `ads:quartile` and `ads:timeupdate` come from the asset's own
   playback position.
 - An asset hls.js gives up on fires `ads:error` (`reason: 'interstitial'`) and ends that ad. hls.js then
-  moves to the next asset or back to the content.
+  moves to the next asset or back to the content. An `X-ASSET-LIST` that fails to load fires `ads:error` too,
+  often before its break would start. A break whose ads all failed ends without `ads:allAdsCompleted`, and
+  `eventSink` receives `skip` (`reason: 'error'`).
 - While a break plays, the overlay (`ads-interstitial`) shows the ad label and a countdown, and seeking is
   blocked (`canSeek: false`).
 - `eventSink` receives `impression`, `quartile`, `complete`, `skip` and `error` entries for these breaks.
 - The ads plugin fires no ad-server beacons for interstitials. Report them from `eventSink`.
-- Don't combine interstitials with CSAI mid-rolls in the same stream. When hls.js plays an asset on its
-  own in the `<video>`, the `<video>`'s time is the ad's, which the mid-roll schedule would misread.
+- Client-side breaks and SCTE-35 cues that come due during an interstitial wait until it ends. A client-side
+  post-roll plays after a post-roll interstitial.
 
 ---
 

@@ -15,7 +15,7 @@ type OpenAd = {
   quartiles: Set<number>;
 };
 
-type OpenBreak = { id: string; startTime: number; ad?: OpenAd };
+type OpenBreak = { id: string; startTime: number; ad?: OpenAd; played: boolean };
 
 export type InterstitialBridgeDeps = {
   label: string;
@@ -70,12 +70,17 @@ export class InterstitialBridge {
     this.hideOverlay();
   }
 
+  /** True while an interstitial plays: the `<video>`'s clock may be the ad's, not the content's. */
+  isPlaying(): boolean {
+    return !!this.open;
+  }
+
   private handle(signal: InterstitialSignal): void {
     switch (signal.type) {
       case 'start':
         if (this.open?.id === signal.id) return;
         this.endBreak('skip');
-        this.open = { id: signal.id, startTime: signal.startTime };
+        this.open = { id: signal.id, startTime: signal.startTime, played: false };
         this.ctx.events.emit('ads:break:start', { id: signal.id, kind: KIND, at: signal.startTime });
         this.showOverlay(0, signal.duration);
         return;
@@ -94,17 +99,20 @@ export class InterstitialBridge {
         return;
       }
       case 'asset:error':
-        if (this.open?.id !== signal.id) return;
+        // An asset list can fail while the content still plays, before its break would open.
         this.ctx.events.emit('ads:error', { reason: 'interstitial', message: signal.message, owner: KIND });
         this.deps.sink({
           type: 'error',
           breakId: signal.id,
           metadata: { index: signal.index, message: signal.message },
         });
-        if (this.open.ad?.index === signal.index) this.endAd(false);
+        if (this.open?.id !== signal.id) return;
+        // hls.js does not always end a break that was waiting for the list.
+        if (signal.index < 0) this.endBreak('error');
+        else if (this.open.ad?.index === signal.index) this.endAd(false);
         return;
       case 'end':
-        if (this.open?.id === signal.id) this.endBreak('complete');
+        if (this.open?.id === signal.id) this.endBreak(this.open.played ? 'complete' : 'error');
         return;
     }
   }
@@ -119,6 +127,7 @@ export class InterstitialBridge {
     const p = ad.progress();
     if (!ad.impression && p.currentTime > 0) {
       ad.impression = true;
+      this.open.played = true;
       this.ctx.events.emit('ads:impression', { break: this.ref(), index: ad.index });
       this.deps.sink({ type: 'impression', breakId: this.open.id, metadata: { index: ad.index } });
     }
@@ -152,7 +161,7 @@ export class InterstitialBridge {
     this.ctx.events.emit('ads:ad:end', { break: this.ref(), index: ad.index });
   }
 
-  private endBreak(reason: 'complete' | 'skip' | 'source'): void {
+  private endBreak(reason: 'complete' | 'skip' | 'source' | 'error'): void {
     const brk = this.open;
     if (!brk) return;
     this.endAd(false);

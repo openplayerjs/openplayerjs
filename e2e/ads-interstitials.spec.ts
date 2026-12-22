@@ -11,6 +11,45 @@ import { clickPlay, loadExample } from './helpers/player';
 
 type LogEntry = { name: string; data: Record<string, unknown> };
 
+// No `.html`: the test server redirects it and drops the query.
+const PLAYER = '/e2e/fixtures/interstitials/player';
+const CSAI_POSTROLL = JSON.stringify({
+  breaks: [{ id: 'post', at: 'postroll', source: { type: 'VAST', src: 'https://ads.test/post.xml' } }],
+});
+
+const names = (entries: LogEntry[]) =>
+  entries
+    .filter((e) => /break|error|Completed|ended/.test(e.name))
+    .map((e) => [e.name, e.data?.id].filter(Boolean).join(' '));
+
+const clock = (page: Page) =>
+  page.evaluate(() => (window as unknown as { clock: { rewind: number; durations: number[] } }).clock);
+
+/** Serves the content with this interstitial in place of its own two. */
+const onlyInterstitial = (page: Page, attributes: string) =>
+  page.route('**/primary.m3u8*', async (r) => {
+    const response = await r.fetch();
+    const lines = (await response.text()).split('\n').filter((l) => !l.startsWith('#EXT-X-DATERANGE'));
+    const at = lines.findIndex((l) => l.startsWith('#EXT-X-PROGRAM-DATE-TIME')) + 1;
+    lines.splice(at, 0, `#EXT-X-DATERANGE:CLASS="com.apple.hls.interstitial",${attributes}`);
+    await r.fulfill({ response, body: lines.join('\n') });
+  });
+
+/** Plays until the content (not an ad) ends. */
+async function playToEnd(page: Page, query = ''): Promise<LogEntry[]> {
+  await page.route('https://ads.test/**', (r) =>
+    r.fulfill({
+      contentType: 'text/xml',
+      headers: { 'access-control-allow-origin': '*' },
+      body: '<VAST version="3.0"></VAST>',
+    })
+  );
+  await loadExample(page, `${PLAYER}?${query}`);
+  await clickPlay(page);
+  await expect.poll(async () => (await log(page)).some((e) => e.name === 'ended'), { timeout: 45_000 }).toBe(true);
+  return log(page);
+}
+
 const log = (page: Page) => page.evaluate(() => (window as unknown as { adLog: LogEntry[] }).adLog);
 
 test.describe('Ads — HLS Interstitials', () => {
@@ -75,5 +114,69 @@ test.describe('Ads — HLS Interstitials', () => {
         { timeout: 60_000 }
       )
       .toBeNull();
+  });
+
+  test('the end of an ad is not the end of the content: a CSAI post-roll waits, position and duration hold', async ({
+    page,
+  }) => {
+    const entries = await playToEnd(page, `ads=${encodeURIComponent(CSAI_POSTROLL)}`);
+    expect(entries.filter((e) => e.name === 'ended')).toHaveLength(1);
+    const order = names(entries);
+    expect(order.indexOf('ads:break:start post')).toBeGreaterThan(order.indexOf('ads:break:end break-list'));
+    const { rewind, durations } = await clock(page);
+    expect(rewind).toBeLessThan(1);
+    expect(durations).toEqual([12]);
+  });
+
+  test('ads that fail to load are errors, not completed breaks', async ({ page }) => {
+    await page.route('**/ad.m3u8*', (r) => r.fulfill({ status: 404 }));
+    const order = names(await playToEnd(page));
+    expect(order.filter((n) => n.startsWith('ads:break:start'))).toHaveLength(2);
+    expect(order).toContain('ads:error');
+    expect(order).not.toContain('ads:allAdsCompleted');
+  });
+
+  test('a failed X-ASSET-LIST neither replays the previous break nor rewinds the content', async ({ page }) => {
+    await page.route('**/assets.json*', (r) => r.fulfill({ status: 404 }));
+    const order = names(await playToEnd(page));
+    expect(order).toEqual([
+      'ads:break:start break-uri',
+      'ads:break:end break-uri',
+      'ads:allAdsCompleted',
+      'ads:error',
+      'ended',
+    ]);
+    expect((await clock(page)).rewind).toBeLessThan(1);
+  });
+
+  test('a pre-roll whose X-ASSET-LIST fails while the viewer waits closes its break', async ({ page }) => {
+    await onlyInterstitial(page, 'ID="pre",START-DATE="2026-01-01T00:00:00.000Z",CUE="PRE",X-ASSET-LIST="assets.json"');
+    await page.route('**/assets.json*', async (r) => {
+      await new Promise((done) => setTimeout(done, 3000));
+      await r.fulfill({ status: 404 });
+    });
+    expect(names(await playToEnd(page))).toEqual(['ads:break:start pre', 'ads:error', 'ads:break:end pre', 'ended']);
+  });
+
+  test('interstitials play with preload="none"', async ({ page }) => {
+    const order = names(await playToEnd(page, 'preload=none'));
+    expect(await page.locator('#player').evaluate((v: HTMLVideoElement) => v.preload)).toBe('none');
+    expect(order.filter((n) => n.startsWith('ads:break:start'))).toEqual([
+      'ads:break:start break-uri',
+      'ads:break:start break-list',
+    ]);
+  });
+
+  test('the content ends once, after a post-roll interstitial', async ({ page }) => {
+    await onlyInterstitial(
+      page,
+      'ID="last",START-DATE="2026-01-01T00:00:12.000Z",CUE="POST",DURATION=4.0,X-ASSET-URI="ad.m3u8"'
+    );
+    expect(names(await playToEnd(page))).toEqual([
+      'ads:break:start last',
+      'ads:break:end last',
+      'ads:allAdsCompleted',
+      'ended',
+    ]);
   });
 });

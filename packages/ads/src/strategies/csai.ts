@@ -401,6 +401,9 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     };
   }
 
+  /** @internal Set by AdsPlugin: the `<video>` is showing an engine-played ad, so its clock and `ended` are not the content's. */
+  contentSuspended: () => boolean = () => false;
+
   /** @internal An ad break is playing or about to. */
   isBusy(): boolean {
     return this.active || this.startingBreak;
@@ -526,7 +529,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   /** @internal */ shouldInterceptPreroll(): boolean {
     const pre = this.scheduler.getPrerollBreak();
     if (!pre) return false;
-    if (this.active || this.startingBreak) return false;
+    if (this.active || this.startingBreak || this.contentSuspended()) return false;
     const media = this.ctx.core.media;
     const t = media?.currentTime ?? 0;
     if (t > 0.25) return false;
@@ -543,7 +546,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     if (!content) return;
 
     const onTime = () => {
-      if (this.active || this.startingBreak) return;
+      if (this.active || this.startingBreak || this.contentSuspended()) return;
       const t = content.currentTime || 0;
       let due = this.scheduler.getDueMidrollBreaks(t);
       if (!due.length) return;
@@ -571,7 +574,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     this.globalUnsubs.push(() => content.removeEventListener('timeupdate', onTime));
 
     const onEnded = () => {
-      if (this.active || this.startingBreak) return;
+      if (this.active || this.startingBreak || this.contentSuspended()) return;
       void (async () => {
         if (this.scheduler.vmapLoadPromise) await this.scheduler.vmapLoadPromise.catch(() => undefined);
         while (!this.active && !this.startingBreak) {

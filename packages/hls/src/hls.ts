@@ -1,4 +1,4 @@
-import type { IEngine, MediaEngineContext, MediaSource } from '@openplayerjs/core';
+import type { IEngine, MediaEngineContext, MediaSource, MediaSurface } from '@openplayerjs/core';
 import { BaseMediaEngine } from '@openplayerjs/core';
 import type {
   ErrorData,
@@ -8,12 +8,26 @@ import type {
   InterstitialAssetStartedData,
   InterstitialEndedData,
   InterstitialStartedData,
+  InterstitialsUpdatedData,
   LevelLoadedData,
   LevelUpdatedData,
 } from 'hls.js';
 import Hls from 'hls.js';
 
 const ERROR_RECOVERY_THROTTLE_MS = 3000;
+/** How long the content may take to be back after a post-roll before `ended` is reported anyway. */
+const POSTROLL_SETTLE_MS = 1000;
+
+/** Media events that describe the ad, not the content, while an interstitial has the `<video>` to itself. */
+const AD_CLOCK_EVENTS = new Set([
+  'loadstart',
+  'loadedmetadata',
+  'durationchange',
+  'timeupdate',
+  'seeking',
+  'seeked',
+  'ended',
+]);
 
 // hls.js types `.on`/`.off` per-event via its `Events` enum. The generic forwarder is
 // event-agnostic, so handlers use a `never[]` param list: by parameter contravariance this
@@ -70,6 +84,7 @@ export type HlsInterstitialSignal =
       progress: () => HlsInterstitialProgress;
     }
   | { type: 'asset:end'; id: string; index: number; progress: HlsInterstitialProgress }
+  /** hls.js gave up on an asset, or on the whole `X-ASSET-LIST` (`index` -1, possibly before any `start`). */
   | { type: 'asset:error'; id: string; index: number; message: string }
   | { type: 'end'; id: string };
 
@@ -158,7 +173,45 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
    */
   onInterstitial?: (signal: HlsInterstitialSignal) => void;
 
-  private bindInterstitials(): void {
+  /** The interstitial hls.js is playing, from its first asset until it hands the `<video>` back. */
+  private playingInterstitial: InterstitialStartedData['event'] | null = null;
+
+  /**
+   * An asset that is not appended in place replaces the content in the `<video>`: its clock, duration and
+   * `ended` are the ad's. Keep those off the player's bus, so the content is not taken to be over.
+   */
+  protected override createMediaSurfaceShim(media: HTMLMediaElement): MediaSurface {
+    const shim = super.createMediaSurfaceShim(media);
+    const on = shim.on.bind(shim);
+    shim.on = ((event: string, handler: (payload?: unknown) => void, options?: AddEventListenerOptions) =>
+      on(
+        event as Parameters<MediaSurface['on']>[0],
+        () => {
+          const adOwnsVideo = this.playingInterstitial?.appendInPlace === false;
+          if (adOwnsVideo && (AD_CLOCK_EVENTS.has(event) || (event === 'pause' && media.ended))) return;
+          handler();
+        },
+        options
+      )) as MediaSurface['on'];
+    return shim;
+  }
+
+  /**
+   * hls.js 1.7 loses track of the content it is playing when the interstitial after it leaves the schedule
+   * (its asset list failed): at the old boundary it replays the previous interstitial and rewinds. Bring the
+   * item it holds up to date with the new schedule.
+   */
+  private realignSchedule(schedule: InterstitialsUpdatedData['schedule']): void {
+    const item = this.adapter?.interstitialsManager?.playingItem;
+    if (!item || item.event || !item.nextEvent || schedule.includes(item)) return;
+    const next = item.nextEvent.identifier;
+    if (schedule.some((s) => s.event?.identifier === next)) return;
+    const previous = item.previousEvent?.identifier;
+    const current = schedule.find((s) => !s.event && s.previousEvent?.identifier === previous);
+    if (current) Object.assign(item, current);
+  }
+
+  private bindInterstitials(media: HTMLMediaElement): void {
     const { Events } = this.HlsClass;
     // Older hls.js builds (and minimal mocks) have no interstitial events.
     if (!Events.INTERSTITIAL_STARTED) return;
@@ -175,7 +228,31 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
       };
     };
 
-    this.onAdapterEvent(Events.INTERSTITIAL_STARTED, (_: unknown, { event }: InterstitialStartedData) =>
+    // hls.js reports every asset error as non-fatal, and marks the asset it gives up on (`asset.error`) only
+    // afterwards. It may end the ad and the break in the same task, so settle errors before those signals.
+    let failures: InterstitialAssetErrorData[] = [];
+    const flushFailures = () => {
+      const pending = failures;
+      failures = [];
+      for (const { asset, event, assetListIndex } of pending) {
+        if (!asset?.error || !event) continue;
+        send({ type: 'asset:error', id: event.identifier, index: assetListIndex, message: asset.error.message });
+      }
+    };
+
+    // hls.js handles a failed asset list before this engine hears of it, and may already have ended the break.
+    const failedLists = new WeakSet<object>();
+    const listFailed = (event: InterstitialStartedData['event'], error: Error) => {
+      if (failedLists.has(event)) return;
+      failedLists.add(event);
+      send({ type: 'asset:error', id: event.identifier, index: -1, message: error.message });
+    };
+
+    this.onAdapterEvent(Events.INTERSTITIALS_UPDATED, (_: unknown, { schedule }: InterstitialsUpdatedData) =>
+      this.realignSchedule(schedule)
+    );
+    this.onAdapterEvent(Events.INTERSTITIAL_STARTED, (_: unknown, { event }: InterstitialStartedData) => {
+      flushFailures();
       send({
         type: 'start',
         id: event.identifier,
@@ -183,9 +260,13 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
         duration: Number.isFinite(event.duration) ? event.duration : 0,
         assetCount: event.assetList?.length ?? 0,
         restrictions: { skip: !!event.restrictions?.skip, jump: !!event.restrictions?.jump },
-      })
-    );
-    this.onAdapterEvent(Events.INTERSTITIAL_ASSET_STARTED, (_: unknown, data: InterstitialAssetStartedData) =>
+      });
+    });
+    this.onAdapterEvent(Events.INTERSTITIAL_ASSET_STARTED, (_: unknown, data: InterstitialAssetStartedData) => {
+      flushFailures();
+      this.playingInterstitial = data.event;
+      // hls.js took the pause at the end of the content for the viewer's, and would leave the post-roll paused.
+      if (this.endHeld) queueMicrotask(() => void media.play()?.catch(() => undefined));
       send({
         type: 'asset:start',
         id: data.event.identifier,
@@ -194,25 +275,75 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
         uri: data.asset.uri,
         // The asset player is created per asset; read it live for quartiles and the countdown.
         progress: () => progressOf(data),
-      })
-    );
-    this.onAdapterEvent(Events.INTERSTITIAL_ASSET_ENDED, (_: unknown, data: InterstitialAssetEndedData) =>
-      send({ type: 'asset:end', id: data.event.identifier, index: data.assetListIndex, progress: progressOf(data) })
-    );
-    this.onAdapterEvent(Events.INTERSTITIAL_ASSET_ERROR, (_: unknown, data: InterstitialAssetErrorData) => {
-      const { asset, event } = data;
-      if (!asset || !event) return;
-      // hls.js reports every asset error as non-fatal and only afterwards marks the asset it gives up on
-      // (`asset.error`), then moves to the next asset or back to the primary content.
-      const session = this.session;
-      queueMicrotask(() => {
-        if (session !== this.session || !asset.error) return;
-        send({ type: 'asset:error', id: event.identifier, index: data.assetListIndex, message: asset.error.message });
       });
     });
-    this.onAdapterEvent(Events.INTERSTITIAL_ENDED, (_: unknown, { event }: InterstitialEndedData) =>
-      send({ type: 'end', id: event.identifier })
-    );
+    this.onAdapterEvent(Events.INTERSTITIAL_ASSET_ENDED, (_: unknown, data: InterstitialAssetEndedData) => {
+      flushFailures();
+      send({ type: 'asset:end', id: data.event.identifier, index: data.assetListIndex, progress: progressOf(data) });
+    });
+    this.onAdapterEvent(Events.INTERSTITIAL_ASSET_ERROR, (_: unknown, data: InterstitialAssetErrorData) => {
+      failures.push(data);
+      const session = this.session;
+      queueMicrotask(() => {
+        if (session === this.session) flushFailures();
+      });
+    });
+    this.onAdapterEvent(Events.ERROR, (_: unknown, data: ErrorData) => {
+      if (!data.interstitial) return;
+      const { ASSET_LIST_LOAD_ERROR, ASSET_LIST_LOAD_TIMEOUT, ASSET_LIST_PARSING_ERROR } = this.HlsClass.ErrorDetails;
+      const lists: string[] = [ASSET_LIST_LOAD_ERROR, ASSET_LIST_LOAD_TIMEOUT, ASSET_LIST_PARSING_ERROR];
+      if (!lists.includes(data.details)) return;
+      listFailed(data.interstitial, data.error);
+      // A post-roll that fails this late may never open, let alone end.
+      queueMicrotask(() => {
+        if (this.endHeld && !this.playingInterstitial) this.endContent(media);
+      });
+    });
+    this.onAdapterEvent(Events.INTERSTITIAL_ENDED, (_: unknown, data: InterstitialEndedData) => {
+      const { event, schedule, scheduleIndex } = data;
+      flushFailures();
+      if (event.error && !event.assetList?.length) listFailed(event, event.error);
+      const ownedVideo = this.playingInterstitial?.appendInPlace === false;
+      const last = !schedule[scheduleIndex] && schedule.at(-1)?.event === event;
+      this.playingInterstitial = null;
+      send({ type: 'end', id: event.identifier });
+      if (this.endHeld || (ownedVideo && last)) this.endContent(media);
+    });
+
+    // The browser may end the content just before hls.js starts a post-roll. The content is over after it.
+    const holdEnd = (e: Event) => {
+      const due = this.adapter?.interstitialsManager?.schedule.at(-1)?.event;
+      if (this.playingInterstitial || !due || due.hasPlayed || due.error) return;
+      this.endHeld = true;
+      e.stopImmediatePropagation();
+    };
+    // The viewer went back into the content instead of waiting for the post-roll.
+    const releaseEnd = () => {
+      if (!this.playingInterstitial) this.endHeld = false;
+    };
+    if (this.hlsConfig.enableInterstitialPlayback) {
+      this.addMediaListener(media, 'ended', holdEnd, { capture: true });
+      this.addMediaListener(media, 'playing', releaseEnd);
+    }
+  }
+
+  /** Set while an `ended` waits for the post-roll that follows it. */
+  private endHeld = false;
+
+  /** hls.js re-attaches the content after a post-roll without playing it, so the browser fires no `ended`. */
+  private endContent(media: HTMLMediaElement): void {
+    this.endHeld = false;
+    const session = this.session;
+    const settle = () => {
+      clearTimeout(timer);
+      media.removeEventListener('durationchange', onDuration);
+      if (session === this.session) media.dispatchEvent(new Event('ended'));
+    };
+    const onDuration = () => {
+      if (media.duration > 0) settle();
+    };
+    const timer = setTimeout(settle, POSTROLL_SETTLE_MS);
+    media.addEventListener('durationchange', onDuration);
   }
 
   getAdapter<T = Hls>(): T | undefined {
@@ -272,7 +403,8 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
     };
 
     const onPause = () => {
-      if (!autoStartLoad && this.adapter) {
+      // hls.js runs loading itself around an interstitial, whose assets pause the video as they end.
+      if (!autoStartLoad && this.adapter && !this.playingInterstitial) {
         this.adapter.stopLoad();
         this.startedLoad = false;
       }
@@ -308,7 +440,7 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
       ctx.core.isLive = details.live;
       if (this.onCue && details) this.emitScteCues(details);
     });
-    this.bindInterstitials();
+    this.bindInterstitials(ctx.media);
     this.onAdapterEvent(this.HlsClass.Events.SUBTITLE_TRACKS_UPDATED, () => ctx.events.emit('texttrack:listchange'));
     this.onAdapterEvent(this.HlsClass.Events.ERROR, (_: unknown, data: ErrorData) => {
       if (data.fatal) {
@@ -391,7 +523,9 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
     if (autoStartLoad) return;
     if (this.startedLoad) return;
     this.startedLoad = true;
-    this.adapter.startLoad();
+    // hls.js places its interstitial schedule from the start position, which a bare startLoad() discards.
+    if (this.hlsConfig.enableInterstitialPlayback) this.adapter.startLoad(this.adapter.startPosition);
+    else this.adapter.startLoad();
   }
 
   /**
@@ -401,7 +535,12 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
    * when the ad ends (or on any teardown path).
    */
   attachMedia(video: HTMLVideoElement, src: string): () => void {
-    const hls = new this.HlsClass({ autoStartLoad: true, enableInterstitialPlayback: false, ...this.hlsConfig });
+    const hls = new this.HlsClass({
+      autoStartLoad: true,
+      ...this.hlsConfig,
+      // An ad creative must not open ad breaks of its own.
+      enableInterstitialPlayback: false,
+    });
     hls.loadSource(src);
     hls.attachMedia(video);
     return () => {
@@ -423,6 +562,8 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
     this.adapter?.destroy();
     this.adapter = null;
     this.startedLoad = false;
+    this.playingInterstitial = null;
+    this.endHeld = false;
     this.seenCueIds.clear();
     this.airPlaySource?.remove();
     this.airPlaySource = null;

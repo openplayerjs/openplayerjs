@@ -8,7 +8,13 @@
 import type { Core, Lease, PluginContext } from '@openplayerjs/core';
 import { DisposableStore, EventBus, StateManager, getOverlayManager } from '@openplayerjs/core';
 import { AdsPlugin } from '../src/ads';
-import type { AdLifecycleEvent, InterstitialProgress, InterstitialSignal, InterstitialSource } from '../src/types';
+import type {
+  AdLifecycleEvent,
+  InterstitialProgress,
+  InterstitialSignal,
+  InterstitialSource,
+  ScteSource,
+} from '../src/types';
 
 type Engine = InterstitialSource & { name: string; fire(s: InterstitialSignal): void };
 
@@ -201,7 +207,6 @@ describe('AdsPlugin — HLS Interstitials', () => {
     engine.fire(start());
     engine.fire(asset('ad-1', 0).signal);
     engine.fire({ type: 'asset:error', id: 'ad-1', index: 0, message: 'boom' });
-    engine.fire({ type: 'asset:error', id: 'other', index: 0, message: 'ignored' });
 
     expect(log.slice(2)).toEqual([
       ['ads:error', { reason: 'interstitial', message: 'boom', owner: 'interstitial' }],
@@ -328,5 +333,92 @@ describe('AdsPlugin — HLS Interstitials', () => {
 
     engine.fire(start('b'));
     expect(names(log)).toEqual(['ads:break:start']);
+  });
+
+  test('a break whose ads all failed is not reported as completed', () => {
+    const engine = makeEngine();
+    const { ctx, bus } = makeCtx(engine);
+    const sink = jest.fn<void, [AdLifecycleEvent]>();
+    const plugin = new AdsPlugin({ eventSink: sink });
+    plugin.setup(ctx);
+    const log = record(bus);
+
+    engine.fire(start());
+    engine.fire(asset('ad-1', 0).signal);
+    engine.fire({ type: 'asset:error', id: 'ad-1', index: 0, message: '404' });
+    engine.fire({ type: 'end', id: 'ad-1' });
+
+    expect(names(log)).toEqual(['ads:break:start', 'ads:ad:start', 'ads:error', 'ads:ad:end', 'ads:break:end']);
+    expect(sink).toHaveBeenLastCalledWith({ type: 'skip', breakId: 'ad-1', metadata: { reason: 'error' } });
+    plugin.destroy();
+  });
+
+  test('an asset list that fails before its break opens is still an error', () => {
+    const engine = makeEngine();
+    const { ctx, bus } = makeCtx(engine);
+    const plugin = new AdsPlugin({});
+    plugin.setup(ctx);
+    const log = record(bus);
+    engine.fire({ type: 'asset:error', id: 'later', index: -1, message: '404' });
+    expect(log).toEqual([['ads:error', { reason: 'interstitial', message: '404', owner: 'interstitial' }]]);
+    plugin.destroy();
+  });
+
+  test('an asset list that fails while its break waits for it ends the break', () => {
+    const engine = makeEngine();
+    const { ctx, bus } = makeCtx(engine);
+    const plugin = new AdsPlugin({});
+    plugin.setup(ctx);
+    const log = record(bus);
+    engine.fire(start());
+    engine.fire({ type: 'asset:error', id: 'ad-1', index: -1, message: '404' });
+    engine.fire({ type: 'end', id: 'ad-1' });
+    expect(names(log)).toEqual(['ads:break:start', 'ads:error', 'ads:break:end']);
+    plugin.destroy();
+  });
+
+  test('the ad clock starts no client-side break; a mid-roll due meanwhile plays afterwards', () => {
+    const engine = makeEngine();
+    const { ctx, video } = makeCtx(engine);
+    const source = { type: 'VAST' as const, src: 'https://ads.example/v.xml' };
+    const plugin = new AdsPlugin({
+      breaks: [
+        { id: 'mid', at: 3, source },
+        { id: 'post', at: 'postroll', source },
+      ],
+    });
+    plugin.setup(ctx);
+    const startBreak = jest.spyOn(plugin, 'startBreak').mockResolvedValue();
+
+    engine.fire(start());
+    video.currentTime = 3.5;
+    video.dispatchEvent(new Event('timeupdate'));
+    video.dispatchEvent(new Event('ended'));
+    expect(startBreak).not.toHaveBeenCalled();
+
+    engine.fire({ type: 'end', id: 'ad-1' });
+    video.dispatchEvent(new Event('timeupdate'));
+    expect(startBreak).toHaveBeenCalledWith(expect.objectContaining({ id: 'mid' }), 'midroll', undefined);
+    plugin.destroy();
+  });
+
+  test('a SCTE-35 cue due during an interstitial waits for it', async () => {
+    const engine = makeEngine();
+    const { ctx, video } = makeCtx(engine);
+    const scteSource: ScteSource = {};
+    const resolveScteUrl = jest.fn(() => null);
+    const plugin = new AdsPlugin({ adDelivery: 'hybrid', hybrid: { scteSource, resolveScteUrl } });
+    plugin.setup(ctx);
+    scteSource.onCue?.({ id: 'cue', scte35Out: '', startTime: 2, plannedDuration: 30 });
+
+    engine.fire(start());
+    video.currentTime = 3;
+    video.dispatchEvent(new Event('timeupdate'));
+    expect(resolveScteUrl).not.toHaveBeenCalled();
+    engine.fire({ type: 'end', id: 'ad-1' });
+    video.dispatchEvent(new Event('timeupdate'));
+    expect(resolveScteUrl).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
+    plugin.destroy();
   });
 });

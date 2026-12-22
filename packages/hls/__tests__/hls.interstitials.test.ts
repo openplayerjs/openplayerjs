@@ -13,6 +13,7 @@ type Handler = (event: string, data: unknown) => void;
 const handlers = new Map<string, Handler>();
 let withInterstitialEvents = true;
 let lastConfig: Record<string, unknown> | undefined;
+let lastHls: { startLoad: jest.Mock; stopLoad: jest.Mock; interstitialsManager: unknown } | undefined;
 
 jest.mock('hls.js', () => {
   const base: Record<string, string> = {
@@ -24,6 +25,7 @@ jest.mock('hls.js', () => {
     ERROR: 'ERROR',
   };
   const interstitial: Record<string, string> = {
+    INTERSTITIALS_UPDATED: 'hlsInterstitialsUpdated',
     INTERSTITIAL_STARTED: 'hlsInterstitialStarted',
     INTERSTITIAL_ASSET_STARTED: 'hlsInterstitialAssetStarted',
     INTERSTITIAL_ASSET_ENDED: 'hlsInterstitialAssetEnded',
@@ -39,10 +41,24 @@ jest.mock('hls.js', () => {
       static get Events() {
         return withInterstitialEvents ? { ...base, ...interstitial } : base;
       }
+      static ErrorDetails: Record<string, string> = {
+        ASSET_LIST_LOAD_ERROR: 'assetListLoadError',
+        ASSET_LIST_LOAD_TIMEOUT: 'assetListLoadTimeout',
+        ASSET_LIST_PARSING_ERROR: 'assetListParsingError',
+      };
       constructor(config: Record<string, unknown>) {
         lastConfig = config;
+        lastHls = this as unknown as typeof lastHls;
       }
-      on = jest.fn((event: string, handler: Handler) => handlers.set(event, handler));
+      startPosition = 0;
+      interstitialsManager: unknown = null;
+      on = jest.fn((event: string, handler: Handler) => {
+        const prev = handlers.get(event);
+        handlers.set(event, (e, d) => {
+          prev?.(e, d);
+          handler(e, d);
+        });
+      });
       off = jest.fn();
       loadSource = jest.fn();
       attachMedia = jest.fn();
@@ -54,8 +70,9 @@ jest.mock('hls.js', () => {
   };
 });
 
-function makeCtx() {
+function makeCtx(preload = 'auto') {
   const media = document.createElement('video');
+  media.preload = preload as HTMLMediaElement['preload'];
   document.body.appendChild(media);
   const surface = new HtmlMediaSurface(media);
   return {
@@ -83,12 +100,13 @@ function makeEvent(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function setup() {
+function setup(preload?: string) {
   const engine = new HlsMediaEngine({ enableInterstitialPlayback: true });
   const signals: HlsInterstitialSignal[] = [];
   engine.onInterstitial = (s) => signals.push(s);
-  engine.attach(makeCtx());
-  return { engine, signals };
+  const ctx = makeCtx(preload);
+  engine.attach(ctx);
+  return { engine, signals, ctx, media: ctx.media };
 }
 
 beforeEach(() => {
@@ -109,7 +127,7 @@ describe('HlsMediaEngine — HLS Interstitials', () => {
     const { signals } = setup();
     fire('hlsInterstitialStarted', { event: makeEvent() });
     fire('hlsInterstitialStarted', { event: makeEvent({ identifier: 'ad-2', duration: NaN, assetList: undefined }) });
-    fire('hlsInterstitialEnded', { event: makeEvent() });
+    fire('hlsInterstitialEnded', { event: makeEvent(), schedule: [], scheduleIndex: 0 });
 
     expect(signals).toEqual([
       {
@@ -144,7 +162,13 @@ describe('HlsMediaEngine — HLS Interstitials', () => {
     fire('hlsInterstitialAssetStarted', data);
 
     const s = signals[0] as Extract<HlsInterstitialSignal, { type: 'asset:start' }>;
-    expect(s).toMatchObject({ type: 'asset:start', id: 'ad-1', index: 1, assetCount: 2, uri: 'b.m3u8' });
+    expect(s).toMatchObject({
+      type: 'asset:start',
+      id: 'ad-1',
+      index: 1,
+      assetCount: 2,
+      uri: 'b.m3u8',
+    });
     expect(s.progress()).toEqual({ currentTime: 2, duration: 10, breakTime: 7, breakDuration: 15 });
     player.currentTime = 6;
     expect(s.progress().currentTime).toBe(6);
@@ -196,5 +220,189 @@ describe('HlsMediaEngine — HLS Interstitials', () => {
     withInterstitialEvents = false;
     setup();
     expect([...handlers.keys()].some((k) => k.startsWith('hlsInterstitial'))).toBe(false);
+  });
+
+  test('a failed asset is reported before the break hls.js ends in the same task', () => {
+    const { signals } = setup();
+    const event = makeEvent();
+    const failed: { uri: string; error?: Error } = { uri: 'a.m3u8' };
+    fire('hlsInterstitialStarted', { event });
+    fire('hlsInterstitialAssetError', { event, asset: failed, assetListIndex: 0 });
+    failed.error = new Error('gone');
+    fire('hlsInterstitialEnded', { event, schedule: [{ event }, {}], scheduleIndex: 1 });
+    expect(signals.map((s) => s.type)).toEqual(['start', 'asset:error', 'end']);
+  });
+
+  test('a failed X-ASSET-LIST is reported; other errors about interstitials are not', () => {
+    const { signals } = setup();
+    const error = new Error('404');
+    fire('ERROR', { details: 'assetListLoadError', fatal: false, interstitial: makeEvent(), error });
+    fire('ERROR', { details: 'bufferStalledError', fatal: false, interstitial: makeEvent(), error });
+    fire('ERROR', { details: 'fragLoadError', fatal: false, error });
+    expect(signals).toEqual([{ type: 'asset:error', id: 'ad-1', index: -1, message: '404' }]);
+  });
+
+  test('a failed X-ASSET-LIST is reported once, before the break hls.js already ended', () => {
+    const { signals } = setup();
+    const event = makeEvent({ assetList: [], error: new Error('404') });
+    fire('hlsInterstitialStarted', { event });
+    fire('hlsInterstitialEnded', { event, schedule: [{}], scheduleIndex: 0 });
+    fire('ERROR', { details: 'assetListLoadError', fatal: false, interstitial: event, error: new Error('404') });
+    expect(signals.map((s) => s.type)).toEqual(['start', 'asset:error', 'end']);
+  });
+
+  test('an ad creative never plays interstitials of its own', () => {
+    const { engine } = setup();
+    engine.attachMedia(document.createElement('video'), 'ad.m3u8')();
+    expect(lastConfig?.enableInterstitialPlayback).toBe(false);
+  });
+
+  test('a deferred load (preload="none") starts from the position hls.js planned its schedule for', () => {
+    const { ctx } = setup('none');
+    ctx.events.emit('cmd:startLoad');
+    expect(lastHls?.startLoad).toHaveBeenCalledWith(0);
+  });
+
+  describe('while an asset has the <video> to itself', () => {
+    const play = (appendInPlace: boolean, preload?: string) => {
+      const t = setup(preload);
+      const event = makeEvent({ appendInPlace });
+      const schedule = [{ event }, {}];
+      const seen: string[] = [];
+      for (const e of ['ended', 'timeupdate', 'durationchange', 'pause', 'playing'] as const) {
+        t.ctx.events.on(e, () => seen.push(e));
+      }
+      fire('hlsInterstitialStarted', { event, schedule, scheduleIndex: 0 });
+      fire('hlsInterstitialAssetStarted', { event, asset: { uri: 'a.m3u8' }, assetListIndex: 0, player: {} });
+      const dom = (...names: string[]) => names.forEach((n) => t.media.dispatchEvent(new Event(n)));
+      return { ...t, event, schedule, seen, dom };
+    };
+
+    test('its clock and end stay off the player bus; play state does not', () => {
+      const t = play(false);
+      t.dom('durationchange', 'timeupdate', 'playing', 'pause');
+      Object.defineProperty(t.media, 'ended', { value: true, configurable: true });
+      t.dom('pause', 'ended');
+      expect(t.seen).toEqual(['playing', 'pause']);
+
+      Object.defineProperty(t.media, 'ended', { value: false, configurable: true });
+      fire('hlsInterstitialEnded', { event: t.event, schedule: t.schedule, scheduleIndex: 1 });
+      t.dom('timeupdate', 'ended');
+      expect(t.seen.slice(2)).toEqual(['timeupdate', 'ended']);
+    });
+
+    test('an asset appended in place shares the content clock, so everything passes', () => {
+      const t = play(true);
+      t.dom('timeupdate', 'ended');
+      expect(t.seen).toEqual(['timeupdate', 'ended']);
+    });
+
+    test('the pause at its end does not stop a deferred load', () => {
+      const t = play(false, 'none');
+      t.dom('pause');
+      expect(lastHls?.stopLoad).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('post-roll', () => {
+    beforeEach(() => jest.useFakeTimers({ doNotFake: ['queueMicrotask'] }));
+    afterEach(() => jest.useRealTimers());
+
+    const setupPostroll = (state: Record<string, unknown> = {}) => {
+      const t = setup();
+      const event = makeEvent({ appendInPlace: false, hasPlayed: false, ...state });
+      const schedule = [{}, { event }];
+      if (lastHls) lastHls.interstitialsManager = { schedule };
+      const ended = jest.fn();
+      t.ctx.events.on('ended', ended);
+      const run = () => {
+        fire('hlsInterstitialAssetStarted', { event, asset: { uri: 'a.m3u8' }, assetListIndex: 0, player: {} });
+        Object.assign(event, { hasPlayed: true });
+        fire('hlsInterstitialEnded', { event, schedule, scheduleIndex: -1 });
+      };
+      return { ...t, event, ended, run };
+    };
+
+    test('the content ends once, after the post-roll, when hls.js has put it back', async () => {
+      const t = setupPostroll();
+      const play = jest.spyOn(t.media, 'play').mockResolvedValue();
+      t.media.dispatchEvent(new Event('ended'));
+      expect(t.ended).not.toHaveBeenCalled();
+      t.run();
+      await Promise.resolve();
+      expect(play).toHaveBeenCalled();
+      expect(t.ended).not.toHaveBeenCalled();
+
+      Object.defineProperty(t.media, 'duration', { value: 12, configurable: true });
+      t.media.dispatchEvent(new Event('durationchange'));
+      jest.runAllTimers();
+      expect(t.ended).toHaveBeenCalledTimes(1);
+    });
+
+    test('the end is reported even if the content never comes back, but not for a detached source', () => {
+      const t = setupPostroll();
+      t.run();
+      jest.runAllTimers();
+      expect(t.ended).toHaveBeenCalledTimes(1);
+
+      const u = setupPostroll();
+      u.run();
+      u.engine.detach();
+      jest.runAllTimers();
+      expect(u.ended).not.toHaveBeenCalled();
+    });
+
+    test('a post-roll whose asset list fails after the content ended does not keep the end back', async () => {
+      const t = setupPostroll();
+      t.media.dispatchEvent(new Event('ended'));
+      const error = new Error('404');
+      Object.assign(t.event, { error });
+      fire('ERROR', { details: 'assetListLoadError', fatal: false, interstitial: t.event, error });
+      await Promise.resolve();
+      jest.runAllTimers();
+      expect(t.ended).toHaveBeenCalledTimes(1);
+    });
+
+    test('going back into the content drops the held end', async () => {
+      const t = setupPostroll();
+      t.media.dispatchEvent(new Event('ended'));
+      t.media.dispatchEvent(new Event('playing'));
+      const event = makeEvent({ identifier: 'mid' });
+      fire('hlsInterstitialEnded', { event, schedule: [{ event }, {}], scheduleIndex: 1 });
+      await Promise.resolve();
+      jest.runAllTimers();
+      expect(t.ended).not.toHaveBeenCalled();
+    });
+
+    test.each([{ hasPlayed: true }, { error: new Error('x') }])(
+      'a finished or failed one holds nothing: %p',
+      (state) => {
+        const t = setupPostroll(state);
+        t.media.dispatchEvent(new Event('ended'));
+        expect(t.ended).toHaveBeenCalledTimes(1);
+      }
+    );
+  });
+
+  test('the content item hls.js holds is realigned when the interstitial after it is dropped', () => {
+    setup();
+    const a = makeEvent({ identifier: 'a' });
+    const b = makeEvent({ identifier: 'b' });
+    const playingItem = { start: 4, end: 8, previousEvent: a, nextEvent: b };
+    if (lastHls) lastHls.interstitialsManager = { playingItem };
+
+    fire('hlsInterstitialsUpdated', {
+      schedule: [{ event: a }, { start: 4, end: 8.1, previousEvent: a }, { event: b }],
+    });
+    expect(playingItem.end).toBe(8);
+
+    fire('hlsInterstitialsUpdated', {
+      schedule: [
+        { start: 0, end: 4, previousEvent: null, nextEvent: a },
+        { event: a },
+        { start: 4, end: 12, previousEvent: a, nextEvent: null },
+      ],
+    });
+    expect(playingItem).toEqual({ start: 4, end: 12, previousEvent: a, nextEvent: null });
   });
 });
