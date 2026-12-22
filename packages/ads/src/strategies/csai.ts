@@ -292,6 +292,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     duration: number;
     mediaEndedAt?: number;
     mediaDuration?: number;
+    pausedAt?: number;
     timer?: ReturnType<typeof setInterval>;
   };
   /** Ends the playing ad now, whatever its media is doing. Set while an ad's media is mounted. */
@@ -1095,7 +1096,8 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         },
         onPause: () => this.ctx.events.emit('cmd:pause'),
         onPlay: () => {
-          if (this.heldAfterMedia) return false;
+          // A held ad has no media to play: only a paused one can be resumed.
+          if (this.heldAfterMedia && !this.heldPaused) return false;
           this.ctx.events.emit('cmd:play');
         },
         onClickThrough: (url) => {
@@ -1155,6 +1157,9 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       simidCreativeInfo
     );
     this.simidSession = session;
+    // A held ad has only its clock to pause, with native controls (no surface commands) too.
+    this.sessionUnsubs.push(this.ctx.events.on('cmd:pause', () => this.pauseHeldAd()));
+    this.sessionUnsubs.push(this.ctx.events.on('cmd:play', () => this.resumeHeldAd()));
     this.sessionUnsubs.push(() => {
       this.simidSession?.destroy();
       this.simidSession = undefined;
@@ -1624,7 +1629,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
             /* ignore */
           }
         }
-        // `play()` on ended media starts it over; a held ad has nothing left to play.
+        // `play()` on ended media starts it over; a held ad only has its clock to restart.
         if (this.heldAfterMedia) return;
         v()
           ?.play()
@@ -1751,8 +1756,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       const cur = v.currentTime;
       if (!Number.isFinite(dur) || dur <= 0 || !Number.isFinite(cur)) return;
       emitDuration();
-      const remaining = Math.max(0, dur - cur);
-      this.bus.emit('ads:timeupdate', { break: meta, currentTime: cur, remainingTime: remaining, duration: dur });
+      this.emitAdTime(meta, cur, dur);
       this.tracker?.setDuration?.(dur);
       // setProgress() fires start/firstQuartile/midpoint/thirdQuartile itself; complete must be explicit.
       this.tracker?.setProgress?.(cur);
@@ -1912,7 +1916,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     if (change.duration !== -2 && change.duration <= mediaDuration) return false;
     change.mediaEndedAt = Date.now();
     change.mediaDuration = mediaDuration;
-    change.timer = setInterval(() => this.tickAdClock(), AD_DURATION_TICK_MS);
+    this.startAdClock();
     this.log('SIMID ad outlasts its media', { duration: change.duration, mediaDuration });
     this.tickAdClock();
     return true;
@@ -1923,15 +1927,65 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     return this.adDurationChange?.mediaEndedAt !== undefined;
   }
 
+  private get heldPaused(): boolean {
+    return this.adDurationChange?.pausedAt !== undefined;
+  }
+
+  private startAdClock(): void {
+    this.adDurationChange!.timer = setInterval(() => this.tickAdClock(), AD_DURATION_TICK_MS);
+  }
+
+  // The VAST and OMID playback events ended with the media; only the player and the creative are told.
+  private pauseHeldAd(): void {
+    const change = this.adDurationChange;
+    if (!change || !this.heldAfterMedia || this.heldPaused) return;
+    change.pausedAt = Date.now();
+    clearInterval(change.timer);
+    this.simidSession?.pause();
+    if (this.currentBreakMeta) this.bus.emit('ads:pause', { break: this.currentBreakMeta });
+  }
+
+  private resumeHeldAd(): void {
+    const change = this.adDurationChange;
+    if (change?.pausedAt === undefined) return;
+    change.mediaEndedAt! += Date.now() - change.pausedAt;
+    change.pausedAt = undefined;
+    this.startAdClock();
+    this.simidSession?.resume();
+    if (this.currentBreakMeta) this.bus.emit('ads:resume', { break: this.currentBreakMeta });
+  }
+
+  /**
+   * `ads:timeupdate` follows the SIMID duration when there is one. An unknown one (-2) has no
+   * remaining time, and its duration is whatever the ad has run for, never less than the media's.
+   */
+  private emitAdTime(meta: { kind: string; id: string }, mediaTime: number, mediaDuration: number): void {
+    const change = this.adDurationChange;
+    const elapsed = this.heldAfterMedia ? this.adElapsedSeconds() : mediaTime;
+    if (change?.duration === -2) {
+      const duration = Math.max(mediaDuration, elapsed);
+      this.bus.emit('ads:timeupdate', { break: meta, currentTime: elapsed, duration });
+      return;
+    }
+    const duration = change?.duration ?? mediaDuration;
+    const currentTime = Math.min(elapsed, duration);
+    const remainingTime = Math.max(0, duration - currentTime);
+    this.bus.emit('ads:timeupdate', { break: meta, currentTime, remainingTime, duration });
+  }
+
+  /** Time the ad has run: the playhead, then the unpaused time it has been held after its media. */
+  private adElapsedSeconds(): number {
+    const change = this.adDurationChange;
+    if (change?.mediaEndedAt === undefined) return this.adVideo?.currentTime || 0;
+    return (change.mediaDuration ?? 0) + ((change.pausedAt ?? Date.now()) - change.mediaEndedAt) / 1000;
+  }
+
   /** Updates the countdown for a SIMID-set duration, and ends the ad when it runs out. */
   private tickAdClock(): void {
     const change = this.adDurationChange;
     const v = this.adVideo;
     if (!change || !v) return;
-    const elapsed =
-      change.mediaEndedAt === undefined
-        ? v.currentTime || 0
-        : (change.mediaDuration ?? 0) + (Date.now() - change.mediaEndedAt) / 1000;
+    const elapsed = this.adElapsedSeconds();
     const unknown = change.duration === -2;
     const remaining = unknown ? 0 : Math.max(0, change.duration - elapsed);
     try {
@@ -1947,12 +2001,18 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     } catch {
       /* ignore */
     }
+    if (change.mediaEndedAt !== undefined) {
+      this.dom.setSkipClock(elapsed);
+      if (this.currentBreakMeta) this.emitAdTime(this.currentBreakMeta, elapsed, change.mediaDuration ?? 0);
+      // A listener may have skipped the ad.
+      if (this.adDurationChange !== change) return;
+    }
     if (!unknown && remaining <= 0) {
       this.endAd?.();
       return;
     }
     const limit = this.cfg.simidMaxExtension;
-    if (limit > 0 && change.mediaEndedAt !== undefined && Date.now() - change.mediaEndedAt >= limit * 1000) {
+    if (limit > 0 && change.mediaEndedAt !== undefined && elapsed - (change.mediaDuration ?? 0) >= limit) {
       this.simidStopCode = SIMID_STOP_CODE.PLAYER_INITIATED;
       this.endAd?.();
     }

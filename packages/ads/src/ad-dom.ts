@@ -193,10 +193,21 @@ export class AdDomManager {
     this.sessionUnsubs.push(() => wrap.remove());
   }
 
+  /** Set while the ad outlasts its media: the skip countdown runs on the ad's clock, not the playhead. */
+  private skipClock?: number;
+  private refreshSkipUi?: () => void;
+
+  setSkipClock(seconds: number) {
+    this.skipClock = seconds;
+    this.refreshSkipUi?.();
+  }
+
   hideSkipUi() {
     if (this.skipWrap) this.skipWrap.style.display = 'none';
     this.skipOffsetRaw = undefined;
     this.skipAtSeconds = undefined;
+    this.skipClock = undefined;
+    this.refreshSkipUi = undefined;
   }
 
   setupSkipUIForPodItem(
@@ -221,7 +232,7 @@ export class AdDomManager {
       const skipAt = computeSkipAtSeconds(skipOffset, dur);
       if (skipAt == null) return;
       this.skipAtSeconds = skipAt;
-      const cur = v.currentTime || 0;
+      const cur = this.skipClock ?? (v.currentTime || 0);
       const remaining = Math.max(0, skipAt - cur);
       if (this.skipWrap) this.skipWrap.style.display = 'block';
       if (this.skipBtn) {
@@ -231,6 +242,7 @@ export class AdDomManager {
       }
     };
 
+    this.refreshSkipUi = update;
     v.addEventListener('timeupdate', update);
     v.addEventListener('loadedmetadata', update);
     update();
@@ -246,7 +258,7 @@ export class AdDomManager {
     log: (...a: unknown[]) => void
   ): boolean {
     if (this.skipOffsetRaw && this.skipAtSeconds != null && adVideo) {
-      const cur = adVideo.currentTime || 0;
+      const cur = this.skipClock ?? (adVideo.currentTime || 0);
       if (cur + 0.01 < this.skipAtSeconds) {
         log('skip requested too early', { cur, skipAt: this.skipAtSeconds, reason });
         return false;
