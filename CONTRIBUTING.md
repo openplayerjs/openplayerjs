@@ -148,6 +148,9 @@ either: the script lists them, and `pnpm run release --include core` (or any pac
 
 If a release fails part-way, fix the cause and run it again. It continues at the same versions.
 
+A release ends by waiting up to ten minutes for CI to publish every version to npm. If one is missing, the script
+fails and links to the Publish runs: use "Re-run failed jobs" there. Running the release again repeats the check.
+
 ---
 
 ### Cross-package imports

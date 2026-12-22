@@ -420,12 +420,44 @@ function readChangelogEntry(changelog, { title, tag }) {
   return entry ? entry.slice(entry.indexOf('\n')).trim() : null;
 }
 
+// ─── npm ─────────────────────────────────────────────────────────────────────
+
+/** Whether npm has a version. Throws when the registry gives no clear answer. */
+async function isOnNpm({ pkg, version }) {
+  const res = await fetch(`https://registry.npmjs.org/@openplayerjs%2f${pkg}/${version}`, {
+    headers: { 'cache-control': 'no-cache' },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (res.status !== 200 && res.status !== 404) throw new Error(`npm registry answered HTTP ${res.status}`);
+  return res.status === 200;
+}
+
+/**
+ * The releases npm still lacks after `attempts` looks. publish.yml publishes them after their tag is pushed, so
+ * they take a few minutes to appear, and a failed job shows up only as a version that never does.
+ */
+async function missingFromNpm(releases, { attempts = 1, delayMs = 15_000, check = isOnNpm, onWait = () => {} } = {}) {
+  let missing = releases;
+  for (let attempt = 1; ; attempt++) {
+    const last = attempt >= attempts;
+    const found = await Promise.all(missing.map(release => check(release).catch((err) => {
+      if (last) throw err;
+      return false;
+    })));
+    missing = missing.filter((_, i) => !found[i]);
+    if (!missing.length || last) return missing;
+    onWait(missing);
+    await new Promise(done => setTimeout(done, delayMs));
+  }
+}
+
 module.exports = {
   addChangelogEntry,
   bumpFor,
   commitEntries,
   generateReleaseNotes,
   maxVersion,
+  missingFromNpm,
   openRepo,
   parseLog,
   planRelease,

@@ -18,6 +18,9 @@
  * Each package is pushed on its own: GitHub starts no workflow when more than three tags arrive in one push.
  * If a release fails part-way, run it again. Released packages are skipped, and the rest keep their version.
  *
+ * CI publishes to npm after a tag is pushed. Every run ends by checking that npm has the latest version of each
+ * package, so running it again with nothing to release repeats that check.
+ *
  * Usage:
  *   node scripts/orchestrate-release.cjs [options]
  *
@@ -38,6 +41,7 @@ const {
   addChangelogEntry,
   generateReleaseNotes,
   maxVersion,
+  missingFromNpm,
   openRepo,
   planRelease,
   readChangelogEntry,
@@ -152,7 +156,8 @@ function warnSharedBuildChanges() {
 }
 
 /**
- * Push the tag a rejected push left behind. The plan counts it as released, so nothing else would.
+ * Push the tag a rejected push left behind, and say whether there was one. The plan counts it as released, so
+ * nothing else would push it.
  * Its GitHub Release follows here, unless other packages of the same core release are still to come.
  */
 function pushLeftoverTags() {
@@ -174,6 +179,7 @@ function pushLeftoverTags() {
       createGitHubRelease({ tagName: `v${version}`, name: version, body, targetCommitish: repo.git('rev-parse', `${tag}^{commit}`) });
     }
   }
+  return tags.length > 0;
 }
 
 const upstreamRef = () => repo.git('rev-parse', '--symbolic-full-name', '@{upstream}').replace(/^refs\/remotes\/[^/]+\//, 'refs/heads/');
@@ -264,6 +270,7 @@ function preflightUpstream() {
 // ─── GitHub Release creation ──────────────────────────────────────────────────
 
 const REPO_SLUG = 'openplayerjs/openplayerjs';
+const PUBLISH_RUNS = `https://github.com/${REPO_SLUG}/actions/workflows/publish.yml`;
 
 /**
  * Resolve a GitHub token: prefer an ambient GITHUB_TOKEN, else parse it out of
@@ -397,6 +404,36 @@ function createGitHubRelease({ tagName, name, body, targetCommitish, makeLatest 
   }
 }
 
+// ─── npm ─────────────────────────────────────────────────────────────────────
+
+/** Fail unless npm has the last released version of every package. After a push, give CI ten minutes. */
+async function confirmPublished({ wait }) {
+  const releases = PACKAGES.map(pkg => ({ pkg, version: repo.releasedVersion(pkg) })).filter(r => r.version);
+  const names = list => list.map(r => `@openplayerjs/${r.pkg}@${r.version}`).join(', ');
+  if (wait) console.log('\nWaiting for CI to publish to npm…');
+  let missing;
+  try {
+    missing = await missingFromNpm(releases, {
+      attempts: wait ? 40 : 1,
+      onWait: list => console.log(`  not on npm yet: ${names(list)}`),
+    });
+  } catch (err) {
+    console.warn(`\n⚠ Could not check npm (${err.message}). Check the Publish jobs: ${PUBLISH_RUNS}`);
+    return;
+  }
+  if (!missing.length) {
+    console.log('\n✔ npm has the latest release of every package.');
+    return;
+  }
+  console.error(
+    `\n✖ Released, but not on npm: ${names(missing)}\n` +
+    `  Open the Publish run of each tag and use "Re-run failed jobs": ${PUBLISH_RUNS}\n` +
+    `  If the job needs a code change, merge it and release again with --include ${missing.map(r => r.pkg).join(',')}.\n` +
+    `  Run this command again to repeat the check.\n`,
+  );
+  if (!isDryRun) process.exitCode = 1;
+}
+
 // ─── Main ────────────────────────────────────────────────────────────────────
 
 /** Every package at one version, under one changelog entry and one `v<version>` GitHub Release. */
@@ -435,7 +472,7 @@ function releasePackages({ releases }) {
   }
 }
 
-function main() {
+async function main() {
   const [increment = null] = option('--increment', ['major', 'minor', 'patch']);
   const include = option('--include', PACKAGES);
 
@@ -445,7 +482,7 @@ function main() {
   preflightUpstream();
   preflightGithubToken();
   checkTagAncestry();
-  pushLeftoverTags();
+  const pushedLeftovers = pushLeftoverTags();
 
   const plan = planRelease(repo, { increment, include });
   if (plan.mode !== 'core') warnSharedBuildChanges();
@@ -458,11 +495,13 @@ function main() {
 
   if (!plan.releases.length) {
     console.log('\n✔ Nothing to release.');
+    await confirmPublished({ wait: pushedLeftovers });
     return;
   }
   preflightBuild();
   if (plan.mode === 'packages') releasePackages(plan);
   else releaseFamily(plan);
+  await confirmPublished({ wait: !isDryRun });
   if (isDryRun) console.log('\n✔ Dry-run complete. Nothing was written.');
 }
 

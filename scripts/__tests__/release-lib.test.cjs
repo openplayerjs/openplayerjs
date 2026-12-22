@@ -12,7 +12,7 @@ const { tmpdir } = require('node:os');
 const { dirname, join, resolve } = require('node:path');
 const { BUNDLED_DEPS, PACKAGES } = require('../changelog-config.cjs');
 const {
-  addChangelogEntry, commitEntries, generateReleaseNotes, openRepo, planRelease, readChangelogEntry,
+  addChangelogEntry, commitEntries, generateReleaseNotes, missingFromNpm, openRepo, planRelease, readChangelogEntry,
   resumeReleaseNotes,
 } = require('../release-lib.cjs');
 
@@ -242,4 +242,24 @@ test('a changelog entry goes on top, and a retry replaces it', () => {
     '# Changelog\n\n## [@openplayerjs/ads@1.0.1](https://github.com/openplayerjs/openplayerjs/releases/tag/@openplayerjs/ads%401.0.1) (2026-01-02)\n\nretry\n\n## [1.0.0](x) (2026-01-01)\n\nfirst\n',
   );
   assert.equal(readChangelogEntry(twice, entry), 'retry');
+});
+
+// ─── npm ─────────────────────────────────────────────────────────────────────
+
+test('missingFromNpm waits for CI, and reports the versions that never appear', async () => {
+  const releases = ['core', 'ads', 'hls'].map(pkg => ({ pkg, version: '1.0.1' }));
+  const looks = { core: 0, ads: 0, hls: 0 };
+  const check = async ({ pkg }) => {
+    looks[pkg]++;
+    if (pkg === 'ads' && looks.ads === 1) throw new Error('registry hiccup');
+    return pkg === 'core' || (pkg === 'ads' && looks.ads === 3);
+  };
+  const missing = await missingFromNpm(releases, { attempts: 4, delayMs: 0, check });
+  assert.deepEqual(missing.map(r => r.pkg), ['hls']);
+  assert.deepEqual(looks, { core: 1, ads: 3, hls: 4 });
+});
+
+test('missingFromNpm fails instead of guessing when the registry never answers', async () => {
+  const check = async () => { throw new Error('offline'); };
+  await assert.rejects(missingFromNpm([{ pkg: 'core', version: '1.0.0' }], { attempts: 2, delayMs: 0, check }), /offline/);
 });
