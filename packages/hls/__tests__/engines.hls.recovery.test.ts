@@ -274,6 +274,23 @@ describe('HlsMediaEngine: loading', () => {
     expect(t.hls.startLoad).toHaveBeenCalledTimes(2);
     expect(t.hls.stopLoad).toHaveBeenCalledTimes(1);
   });
+
+  test('preload="none": a pause before a seek out of the buffer is done stops loading only after it', () => {
+    const t = setup({ preload: 'none' });
+    const buffered = { length: 1, start: () => 0, end: () => 4 };
+    t.dom('play', { paused: false, buffered });
+    Object.defineProperty(t.media, 'seeking', { value: true, configurable: true });
+    t.dom('seeking', { currentTime: 9 });
+    t.dom('pause', { paused: true });
+    expect(t.hls.stopLoad).not.toHaveBeenCalled();
+    t.dom('seeked');
+    expect(t.hls.stopLoad).toHaveBeenCalledTimes(1);
+
+    // A seek inside the buffer needs no loading.
+    t.dom('play', { paused: false });
+    t.dom('pause', { paused: true, currentTime: 2 });
+    expect(t.hls.stopLoad).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('HlsMediaEngine: HLS types', () => {
