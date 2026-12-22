@@ -1,7 +1,7 @@
 import { EVENT_OPTIONS } from '@openplayerjs/core';
 import { NON_LINEAR_DEFAULT_DURATION_S, SEEK_NEAR_END_DELTA_S, SKIP_NEAR_END_THRESHOLD_S } from './constants';
 import type { AdsPluginConfig, VastParsed } from './types';
-import { computeSkipAtSeconds, extractSkipOffsetFromCreative, parseTimecodeToSeconds } from './vast-parser';
+import { computeSkipAtSeconds, extractSkipOffsetFromCreative, frameUrl, parseTimecodeToSeconds } from './vast-parser';
 
 // ─── Standalone export (no class state needed) ────────────────────────────────
 
@@ -377,8 +377,10 @@ export class AdDomManager {
       img.style.height = 'auto';
       node = img;
     } else if (iframeRes) {
+      const url = frameUrl(iframeRes?.url || iframeRes?.uri || iframeRes?.value || iframeRes);
+      if (!url) return null;
       const ifr = document.createElement('iframe');
-      ifr.src = String(iframeRes?.url || iframeRes?.uri || iframeRes?.value || iframeRes);
+      ifr.src = url;
       ifr.style.border = '0';
       ifr.style.width = '100%';
       ifr.style.height = '100%';
@@ -476,8 +478,10 @@ export class AdDomManager {
       img.style.height = 'auto';
       node = img;
     } else if (iframeRes) {
+      const url = frameUrl(iframeRes?.url || iframeRes?.uri || iframeRes?.value || iframeRes);
+      if (!url) return null;
       const ifr = document.createElement('iframe');
-      ifr.src = String(iframeRes?.url || iframeRes?.uri || iframeRes?.value || iframeRes);
+      ifr.src = url;
       ifr.style.border = '0';
       ifr.style.width = '100%';
       ifr.style.height = '100%';

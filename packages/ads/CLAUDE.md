@@ -140,6 +140,7 @@ Check behaviour against the IAB sources, not against existing fakes: the SIMID s
 - One `OmidSession` per ad, on the ad video (not content), torn down with that ad's session.
 - `SimidRpcChannel` accepts messages only from the creative iframe's `contentWindow`. Keep it that way: any frame can `postMessage` the page.
 - Creative requests get `resolve`/`reject`. An ad with an initialized creative waits up to `SIMID_UNLOAD_TIMEOUT_MS` for the reply to `adStopped`/`adSkipped` before unloading.
+- An iframe URL from an ad tag goes through `frameUrl()` (http/https only): the SIMID sandbox needs `allow-same-origin`, so a `javascript:` URL would run as the page.
 - Raw-XML fallbacks must be scoped with `findAdElement()`; a pod document holds several ads.
 - A `pause` with `video.ended` true is the end of the ad, not a pause.
 - A `pause` before the ad's first frame is not reported: the next `playing` is the ad start, so no `resume` would follow.

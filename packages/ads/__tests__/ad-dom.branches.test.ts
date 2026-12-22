@@ -739,3 +739,19 @@ describe('AdDomManager.safeWindowOpen', () => {
     expect(() => dom.safeWindowOpen('not-a-url://')).not.toThrow();
   });
 });
+
+describe('AdDomManager iframe resources', () => {
+  it('does not render an iframe resource whose URL is not http(s)', () => {
+    const { dom } = makeDom();
+    const src = (el: HTMLElement | null) => el?.querySelector('iframe')?.src;
+
+    expect(dom.renderCompanion({ iFrameResource: 'javascript:alert(1)' })).toBeNull();
+    expect(dom.renderNonLinear({ iframeResource: 'javascript:alert(1)' })).toBeNull();
+    expect(src(dom.renderCompanion({ iFrameResource: 'https://example.com/c.html' }))).toBe(
+      'https://example.com/c.html'
+    );
+    expect(src(dom.renderNonLinear({ iframeResource: { value: 'https://example.com/n.html' } }))).toBe(
+      'https://example.com/n.html'
+    );
+  });
+});
