@@ -617,22 +617,31 @@ describe('AdsPlugin VASTTracker method calls', () => {
     await playP;
   });
 
-  test('trackImpression is called immediately when ad starts', async () => {
+  test('trackImpression waits for the first frame of the ad, and fires once', async () => {
     vastGetMock.mockResolvedValueOnce(linearParsed());
 
     const { ctx } = makeCtx();
     const p = new AdsPlugin({ allowNativeControls: false, resumeContent: false });
     p.setup(ctx);
+    const impressions: unknown[] = [];
+    ctx.events.on('ads:impression', (e) => impressions.push(e));
 
     const playP = p.playAds('https://example.com/vast.xml');
     await waitForAdVideo(); // ensures ad is mounted
     const adVideo = document.querySelector('video.op-ads__media') as HTMLVideoElement;
     expect(adVideo).toBeTruthy();
 
-    // trackImpression must be called synchronously after ad mount (before any events fire).
+    // An ad that is loaded but never shown (autoplay refused, media error) is not an impression.
     const tracker = (p as unknown as AdsPluginInternals).tracker;
     expect(tracker).toBeTruthy();
+    expect(tracker.trackImpression).not.toHaveBeenCalled();
+    expect(impressions).toEqual([]);
+
+    adVideo.dispatchEvent(new Event('playing'));
+    adVideo.dispatchEvent(new Event('pause'));
+    adVideo.dispatchEvent(new Event('playing'));
     expect(tracker.trackImpression).toHaveBeenCalledTimes(1);
+    expect(impressions).toHaveLength(1);
 
     adVideo.dispatchEvent(new Event('ended'));
     await playP;

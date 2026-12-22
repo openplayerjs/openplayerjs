@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<body>
+  <script>
+    // A minimal SIMID creative. Tests drive it through `window.simid` and read what the player sent it.
+    let messageId = 0;
+    window.received = [];
+    const post = (type, args) => {
+      parent.postMessage({ sessionId: 'e2e', messageId: ++messageId, timestamp: Date.now(), type, args: args || {} }, '*');
+      return messageId;
+    };
+    const resolve = (to) => post('resolve', { messageId: to, value: {} });
+    window.simid = { post };
+
+    addEventListener('message', (event) => {
+      const message = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
+      window.received.push(message);
+      console.log(`simid:${message.type}`);
+      if (['SIMID:Player:init', 'SIMID:Player:startCreative'].includes(message.type)) resolve(message.messageId);
+      if (['SIMID:Player:adStopped', 'SIMID:Player:adSkipped'].includes(message.type)) resolve(message.messageId);
+    });
+
+    post('createSession');
+  </script>
+</body>
+</html>

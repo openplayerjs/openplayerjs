@@ -225,6 +225,7 @@ describe('AdsPlugin (ultimate patch)', () => {
 
     adVideo.currentTime = 1;
     adVideo.dispatchEvent(new Event('loadedmetadata'));
+    adVideo.dispatchEvent(new Event('playing')); // first frame: the impression
     adVideo.dispatchEvent(new Event('timeupdate'));
     expect(skipBtn.textContent).toMatch(/\d+/i);
 

@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 
-import { Core } from '@openplayerjs/core';
+import { Core, getOverlayManager } from '@openplayerjs/core';
 import { PlayControl } from '../src/controls/play';
 import { togglePlayback } from '../src/playback';
 
@@ -31,6 +31,36 @@ describe('togglePlayback', () => {
     Object.defineProperty(p.media, 'paused', { value: false, configurable: true });
     await togglePlayback(p);
     expect(p.pause).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('an ad kept up after its media ended', () => {
+  test("follows the overlay's word, not the ended media", async () => {
+    const p = makeCore();
+    const adVideo = document.createElement('video');
+    Object.defineProperty(adVideo, 'paused', { value: true, configurable: true });
+    Object.defineProperty(adVideo, 'ended', { value: true, configurable: true });
+    p.play = jest.fn(async () => undefined) as unknown as Core['play'];
+    p.pause = jest.fn(() => undefined) as unknown as Core['pause'];
+    const overlay = getOverlayManager(p);
+    overlay.activate({
+      id: 'ads',
+      priority: 100,
+      mode: 'countdown',
+      duration: 45,
+      value: 10,
+      canSeek: false,
+      fullscreenVideoEl: adVideo,
+      playing: true,
+    });
+
+    await togglePlayback(p);
+    expect(p.pause).toHaveBeenCalledTimes(1);
+    expect(p.play).not.toHaveBeenCalled();
+
+    overlay.update('ads', { playing: false });
+    await togglePlayback(p);
+    expect(p.play).toHaveBeenCalledTimes(1);
   });
 });
 

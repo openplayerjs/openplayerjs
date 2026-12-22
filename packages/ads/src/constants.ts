@@ -21,6 +21,12 @@ export const NON_LINEAR_DEFAULT_DURATION_S = 10;
 /** Polling interval (ms) used by dismissNonLinear to check whether the overlay is empty. */
 export const NON_LINEAR_POLL_INTERVAL_MS = 50;
 
+/** Longest (seconds) a non-linear ad stays up, whatever its minSuggestedDuration says. */
+export const NON_LINEAR_DISMISS_MAX_WAIT_S = 30;
+
+/** Longest (seconds) a SIMID creative can keep a linear ad up after its media ends (`simidMaxExtension`). */
+export const SIMID_MAX_EXTENSION_S = 30;
+
 // ─── SIMID ────────────────────────────────────────────────────────────────────
 
 /** Default iframe width (px) used as fallback when DOM layout is unavailable. */
@@ -28,3 +34,14 @@ export const SIMID_DEFAULT_WIDTH_PX = 640;
 
 /** Default iframe height (px) used as fallback when DOM layout is unavailable. */
 export const SIMID_DEFAULT_HEIGHT_PX = 360;
+
+/** How long a finished ad waits for its SIMID creative to acknowledge before unloading it. */
+export const SIMID_UNLOAD_TIMEOUT_MS = 500;
+
+/** Default wait for a VAST response (`adRequestTimeout`); matches the common 8 s ad SDK default. */
+export const AD_REQUEST_TIMEOUT_MS = 8000;
+/** Default wait for an ad's media file to load (`mediaLoadTimeout`, VAST error 402). */
+export const MEDIA_LOAD_TIMEOUT_MS = 8000;
+
+/** How often the countdown updates while a SIMID creative keeps the ad up after its media ended. */
+export const AD_DURATION_TICK_MS = 250;

@@ -7,16 +7,21 @@ import type { SimidCallbacks } from '../src/simid';
 // ─── Test helpers ─────────────────────────────────────────────────────────────
 
 function mockContentWindow(iframe: HTMLIFrameElement, postMessage: jest.Mock) {
+  const creativeWindow = { postMessage };
   Object.defineProperty(iframe, 'contentWindow', {
-    get: () => ({ postMessage }),
+    get: () => creativeWindow,
     configurable: true,
   });
 }
+
+/** The iframe whose window `dispatch` speaks as. */
+let creativeFrame: HTMLIFrameElement;
 
 function makeIframe(): HTMLIFrameElement {
   const iframe = document.createElement('iframe');
   iframe.src = 'about:blank';
   document.body.appendChild(iframe);
+  creativeFrame = iframe;
   return iframe;
 }
 
@@ -50,7 +55,10 @@ function makeCallbacks(overrides: Partial<SimidCallbacks> = {}): SimidCallbacks 
 
 /** Dispatch a message with the given data (object or JSON string). */
 function dispatch(data: unknown, asString = false) {
-  window.dispatchEvent(new MessageEvent('message', { data: asString ? JSON.stringify(data) : data }));
+  const event = new MessageEvent('message', { data: asString ? JSON.stringify(data) : data });
+  // Defined rather than passed to the constructor, which rejects the mocked window.
+  Object.defineProperty(event, 'source', { value: creativeFrame.contentWindow });
+  window.dispatchEvent(event);
 }
 
 /**
@@ -122,9 +130,9 @@ describe('SIMID_CREATIVE constants', () => {
     expect(SIMID_CREATIVE.REQUEST_STOP).toBe('SIMID:Creative:requestStop');
     expect(SIMID_CREATIVE.REQUEST_PAUSE).toBe('SIMID:Creative:requestPause');
     expect(SIMID_CREATIVE.REQUEST_PLAY).toBe('SIMID:Creative:requestPlay');
-    expect(SIMID_CREATIVE.CLICK_THROUGH).toBe('SIMID:Creative:clickThrough');
+    expect(SIMID_CREATIVE.CLICK_THROUGH).toBe('SIMID:Creative:clickThru');
     expect(SIMID_CREATIVE.REPORT_TRACKING).toBe('SIMID:Creative:reportTracking');
-    expect(SIMID_CREATIVE.FATAL).toBe('SIMID:Creative:fatal');
+    expect(SIMID_CREATIVE.FATAL).toBe('SIMID:Creative:fatalError');
     expect(SIMID_CREATIVE.LOG).toBe('SIMID:Creative:log');
   });
 });
@@ -191,7 +199,7 @@ describe('SimidSession', () => {
   it('ignores malformed JSON string messages', () => {
     const cbs = makeCallbacks();
     new SimidSession(iframe, video, cbs);
-    window.dispatchEvent(new MessageEvent('message', { data: 'not-json{{{' }));
+    dispatch('not-json{{{');
     expect(cbs.onSkip).not.toHaveBeenCalled();
   });
 
@@ -205,7 +213,7 @@ describe('SimidSession', () => {
   it('ignores null message data', () => {
     const cbs = makeCallbacks();
     new SimidSession(iframe, video, cbs);
-    window.dispatchEvent(new MessageEvent('message', { data: null }));
+    dispatch(null);
     expect(cbs.onSkip).not.toHaveBeenCalled();
   });
 
@@ -611,7 +619,7 @@ describe('SimidSession', () => {
     expect(cbs.onTrackingEvent).toHaveBeenCalledWith('start', expect.any(Object));
   });
 
-  it('calls onFatal when SIMID:Creative:fatal received with error code and reason', () => {
+  it('calls onFatal when SIMID:Creative:fatalError received with error code and reason', () => {
     const cbs = makeCallbacks();
     new SimidSession(iframe, video, cbs);
     dispatch({ type: SIMID_CREATIVE.FATAL, messageId: 8, errorCode: 901, reason: 'critical failure' });
@@ -809,7 +817,7 @@ describe('SimidSession', () => {
     await expect(session.stop()).resolves.toBeUndefined();
   });
 
-  it('fatal() sends SIMID:Player:fatal with errorCode and reason', () => {
+  it('fatal() sends SIMID:Player:fatalError with errorCode and reason', () => {
     const postSpy = jest.fn();
     mockContentWindow(iframe, postSpy);
     const session = new SimidSession(iframe, video, makeCallbacks());
@@ -1265,12 +1273,12 @@ describe('SimidSession', () => {
     new SimidSession(iframe, video, makeCallbacks());
 
     // Dispatch with an explicit origin (mirrors a real cross-origin postMessage from the iframe).
-    window.dispatchEvent(
-      new MessageEvent('message', {
-        origin: 'https://creative.test',
-        data: { type: 'createSession', messageId: 0, sessionId: 'sess-pin', args: {} },
-      })
-    );
+    const event = new MessageEvent('message', {
+      origin: 'https://creative.test',
+      data: { type: 'createSession', messageId: 0, sessionId: 'sess-pin', args: {} },
+    });
+    Object.defineProperty(event, 'source', { value: iframe.contentWindow });
+    window.dispatchEvent(event);
 
     // Session should have responded (sendResolve sent), proving postMsg ran with pinned origin.
     expect(postSpy.mock.calls.some((c) => c[0].type === SIMID_PLAYER.RESOLVE)).toBe(true);

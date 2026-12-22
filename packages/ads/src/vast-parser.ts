@@ -76,10 +76,45 @@ export function computeSkipAtSeconds(skipOffset: string | undefined, duration: n
 
 // ─── Media file selection ─────────────────────────────────────────────────────
 
-export function pickBestMediaFile(mediaFiles: VastParsed[], preferredMediaTypes: string[]): NormalizedMediaFile | null {
+/** VPAID, JavaScript and Flash "media files" are code, which a `<video>` element cannot play. */
+const NOT_VIDEO_TYPE = /^(application\/(x-)?javascript|text\/javascript|application\/x-shockwave-flash)$/i;
+
+function isPlayableMediaFile(m: VastParsed): boolean {
+  if (String(m?.apiFramework || '').toUpperCase() === 'VPAID') return false;
+  return !NOT_VIDEO_TYPE.test(String(m?.mimeType || m?.type || '').trim());
+}
+
+/** What the player can render, for choosing among an ad's media files. */
+export type MediaFileEnv = {
+  /** Whether a media type can be played here (e.g. `canPlayType`, or an HLS engine for `m3u8`). */
+  canPlay?: (type: string) => boolean;
+  /** Rendered width in device pixels; the narrowest rendition at least this wide wins. */
+  targetWidth?: number;
+};
+
+/** The rendition for a player `targetWidth` wide: the narrowest at least that wide, else the widest. */
+function pickForWidth(candidates: NormalizedMediaFile[], targetWidth: number): NormalizedMediaFile {
+  const byBitrate = (a: NormalizedMediaFile, b: NormalizedMediaFile) => (b.bitrate || 0) - (a.bitrate || 0);
+  const sized = candidates.filter((m) => m.width > 0);
+  if (!sized.length) return [...candidates].sort(byBitrate)[0];
+  const wideEnough = sized.filter((m) => m.width >= targetWidth);
+  if (wideEnough.length) {
+    const narrowest = Math.min(...wideEnough.map((m) => m.width));
+    return wideEnough.filter((m) => m.width === narrowest).sort(byBitrate)[0];
+  }
+  const widest = Math.max(...sized.map((m) => m.width));
+  return sized.filter((m) => m.width === widest).sort(byBitrate)[0];
+}
+
+export function pickBestMediaFile(
+  mediaFiles: VastParsed[],
+  preferredMediaTypes: string[],
+  env: MediaFileEnv = {}
+): NormalizedMediaFile | null {
   if (!Array.isArray(mediaFiles) || mediaFiles.length === 0) return null;
 
   const normalized = mediaFiles
+    .filter(isPlayableMediaFile)
     .map((m) => ({
       type: String(m?.mimeType || m?.type || ''),
       fileURL: String(m?.fileURL || m?.url || m?.src || ''),
@@ -88,16 +123,22 @@ export function pickBestMediaFile(mediaFiles: VastParsed[], preferredMediaTypes:
       height: Number(m?.height || 0),
       raw: m,
     }))
-    .filter((m) => Boolean(m.fileURL));
+    .filter((m) => Boolean(m.fileURL))
+    .filter((m) => !m.type || !env.canPlay || env.canPlay(m.type));
 
   if (normalized.length === 0) return null;
 
+  const choose = (candidates: NormalizedMediaFile[]) =>
+    env.targetWidth && env.targetWidth > 0
+      ? pickForWidth(candidates, env.targetWidth)
+      : [...candidates].sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0))[0];
+
   for (const t of preferredMediaTypes) {
     const candidates = normalized.filter((m) => (m.type || '').toLowerCase() === t.toLowerCase());
-    if (candidates.length) return candidates.sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0))[0];
+    if (candidates.length) return choose(candidates);
   }
 
-  return normalized.sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0))[0];
+  return choose(normalized);
 }
 
 export function extractSkipOffsetFromCreative(creative: VastParsed): string | undefined {
@@ -151,6 +192,39 @@ export function extractSkipOffsetFromCreative(creative: VastParsed): string | un
 // ─── SIMID detection ──────────────────────────────────────────────────────────
 
 /**
+ * The part of a raw VAST document that belongs to `creative`, so that raw-XML
+ * fallbacks don't read a neighbouring ad's elements. A single-ad document is returned
+ * whole; `null` means the creative's ad cannot be identified.
+ */
+export function findAdElement(rawDoc: XMLDocument, creative: VastParsed): XMLDocument | Element | null {
+  const ads = Array.from(rawDoc.getElementsByTagName('Ad'));
+  if (ads.length <= 1) return rawDoc;
+
+  const mediaFiles: VastParsed[] = creative?.mediaFiles || creative?.linear?.mediaFiles || [];
+  const urls = new Set(mediaFiles.map((mf) => String(mf?.fileURL || mf?.url || '').trim()).filter(Boolean));
+  return (
+    ads.find((ad) =>
+      Array.from(ad.getElementsByTagName('MediaFile')).some((el) => urls.has((el.textContent || '').trim()))
+    ) ?? null
+  );
+}
+
+/**
+ * An ad tag's URL for an iframe, or undefined unless it is http(s): a `javascript:` URL would run
+ * with the page's origin.
+ */
+export function frameUrl(raw: unknown): string | undefined {
+  const url = String(raw ?? '').trim();
+  if (!url) return undefined;
+  try {
+    const { href } = new URL(url, document.baseURI);
+    return href.startsWith('https://') || href.startsWith('http://') ? href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Looks for a SIMID MediaFile in a VAST creative or raw XMLDocument.
  * SIMID MediaFiles have `apiFramework="SIMID"` and `type="text/html"`.
  * Returns the URL of the first SIMID creative found, or undefined.
@@ -175,7 +249,7 @@ export function extractSimidUrl(creative: VastParsed, rawDoc?: XMLDocument | nul
   for (const mf of mediaFiles) {
     const framework = String(mf?.apiFramework || mf?.APIFramework || '').toLowerCase();
     if (framework === 'simid') {
-      const url = String(mf?.fileURL || mf?.url || mf?.src || '').trim();
+      const url = frameUrl(mf?.fileURL || mf?.url || mf?.src);
       if (url) return url;
     }
   }
@@ -183,13 +257,14 @@ export function extractSimidUrl(creative: VastParsed, rawDoc?: XMLDocument | nul
   // Path 2: raw XML doc fallback
   // Real-world SIMID ads use <InteractiveCreativeFile apiFramework="SIMID"> (VAST 4.x),
   // but some older implementations may use <MediaFile apiFramework="SIMID">.
-  if (rawDoc) {
+  const adDoc = rawDoc ? findAdElement(rawDoc, creative) : null;
+  if (adDoc) {
     for (const tagName of ['InteractiveCreativeFile', 'MediaFile']) {
-      const els = Array.from(rawDoc.getElementsByTagName(tagName));
+      const els = Array.from(adDoc.getElementsByTagName(tagName));
       for (const el of els) {
         const framework = (el.getAttribute('apiFramework') || '').toLowerCase();
         if (framework === 'simid') {
-          const url = (el.textContent || '').trim();
+          const url = frameUrl(el.textContent);
           if (url) return url;
         }
       }
@@ -205,7 +280,7 @@ export function extractSimidUrl(creative: VastParsed, rawDoc?: XMLDocument | nul
  * Extracts AdVerification entries from a parsed VAST response or raw XMLDocument.
  * Returns an array of verification resources usable by OmidSession.
  */
-export function extractAdVerifications(parsed: VastParsed, rawDoc?: XMLDocument | null): AdVerification[] {
+export function extractAdVerifications(parsed: VastParsed, rawDoc?: XMLDocument | Element | null): AdVerification[] {
   const out: AdVerification[] = [];
 
   // Path 1: library-parsed object
@@ -288,7 +363,32 @@ export function extractAdsFromParsed(parsed: VastParsed): VastParsed[] {
   return [];
 }
 
-export function collectPodAds(parsed: VastParsed, preferredMediaTypes: string[]): PodAd[] {
+/**
+ * Ads with a linear creative that lists media files, none of which the player can play (VAST error 403).
+ * One entry per ad, for its first such creative; an ad with any playable creative is not listed.
+ */
+export function collectUnplayableLinearAds(
+  parsed: VastParsed,
+  preferredMediaTypes: string[],
+  env?: MediaFileEnv
+): { ad: VastParsed; creative: VastParsed }[] {
+  const out: { ad: VastParsed; creative: VastParsed }[] = [];
+  for (const ad of extractAdsFromParsed(parsed)) {
+    const creatives: VastParsed[] = ad?.creatives || ad?.Creatives || [];
+    let unplayable: VastParsed | undefined;
+    let playable = false;
+    for (const creative of creatives) {
+      const mediaFiles = creative?.mediaFiles || creative?.linear?.mediaFiles;
+      if (!Array.isArray(mediaFiles) || mediaFiles.length === 0) continue;
+      if (pickBestMediaFile(mediaFiles, preferredMediaTypes, env)) playable = true;
+      else unplayable ??= creative;
+    }
+    if (unplayable && !playable) out.push({ ad, creative: unplayable });
+  }
+  return out;
+}
+
+export function collectPodAds(parsed: VastParsed, preferredMediaTypes: string[], env?: MediaFileEnv): PodAd[] {
   const ads = extractAdsFromParsed(parsed);
   const out: PodAd[] = [];
 
@@ -307,7 +407,7 @@ export function collectPodAds(parsed: VastParsed, preferredMediaTypes: string[])
         creative?.linear?.MediaFiles ||
         creative?.linear?.mediafiles ||
         [];
-      const mf = pickBestMediaFile(mediaFiles, preferredMediaTypes);
+      const mf = pickBestMediaFile(mediaFiles, preferredMediaTypes, env);
       if (!mf) continue;
 
       const skipOffset = extractSkipOffsetFromCreative(creative);
@@ -335,7 +435,7 @@ export function collectPodAds(parsed: VastParsed, preferredMediaTypes: string[])
   });
 }
 
-export function collectPodAdsFromXml(doc: XMLDocument, preferredMediaTypes: string[]): PodAd[] {
+export function collectPodAdsFromXml(doc: XMLDocument, preferredMediaTypes: string[], env?: MediaFileEnv): PodAd[] {
   if (!doc) return [];
   const ads = Array.from(doc.getElementsByTagName('Ad'));
   const out: PodAd[] = [];
@@ -367,7 +467,7 @@ export function collectPodAdsFromXml(doc: XMLDocument, preferredMediaTypes: stri
         rawEl: m,
       }));
 
-      const mf = pickBestMediaFile(mediaFiles, preferredMediaTypes);
+      const mf = pickBestMediaFile(mediaFiles, preferredMediaTypes, env);
       if (!mf) continue;
 
       out.push({
@@ -390,6 +490,19 @@ export function collectPodAdsFromXml(doc: XMLDocument, preferredMediaTypes: stri
 }
 
 // ─── Non-linear collection ────────────────────────────────────────────────────
+
+/**
+ * The SIMID creative of a non-linear ad: a `<NonLinear apiFramework="SIMID">` whose
+ * `<IFrameResource>` is the creative's URL. Undefined for any other non-linear.
+ */
+export function extractSimidNonLinear(nl: VastParsed): { url: string; adParameters: string } | undefined {
+  if (String(nl?.apiFramework ?? '').toLowerCase() !== 'simid') return undefined;
+  const resource = nl?.iframeResource ?? nl?.iFrameResource ?? nl?.IFrameResource;
+  const url = frameUrl(typeof resource === 'object' ? (resource?.value ?? resource?.url ?? resource?.uri) : resource);
+  if (!url) return undefined;
+  const params = nl?.adParameters;
+  return { url, adParameters: String((typeof params === 'object' ? params?.value : params) ?? '') };
+}
 
 export function collectNonLinearCreatives(
   parsed: VastParsed
@@ -485,8 +598,11 @@ export function collectNonLinearFromXml(doc: XMLDocument): XmlNonLinearItem[] {
     const iframeRes = firstChildText(nl, 'IFrameResource');
     const htmlRes = firstChildText(nl, 'HTMLResource');
     const click = firstChildText(nl, 'NonLinearClickThrough');
+    const adParameters = firstChildText(nl, 'AdParameters');
 
     const nonLinear: VastParsed = {
+      apiFramework: nl.getAttribute('apiFramework') || undefined,
+      adParameters: adParameters || undefined,
       width: w || undefined,
       height: h || undefined,
       minSuggestedDuration,

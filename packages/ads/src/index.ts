@@ -40,27 +40,42 @@ import './events';
 export { AdsPlugin } from './ads';
 export { extendAds, installAds } from './install';
 export { OmidSession } from './omid';
-export { SIMID_CREATIVE, SIMID_PLAYER, SimidSession } from './simid';
+export type { OmidSessionOptions } from './omid';
+export { SIMID_CREATIVE, SIMID_PLAYER, SIMID_STOP_CODE, SimidSession } from './simid';
+export type { SimidStopCode } from './simid';
 export { CsaiAdStrategy } from './strategies/csai';
 export { HybridAdStrategy } from './strategies/hybrid';
 export { decodeSplice } from './strategies/scte35';
-export type { SpliceCommand } from './strategies/scte35';
+export type { SegmentationDescriptor, SpliceCommand } from './strategies/scte35';
 export { SsaiAdStrategy } from './strategies/ssai';
 export type {
   AdDeliveryMode,
   AdLifecycleEvent,
+  AdBlockerFallbackConfig,
   AdsBreakConfig,
   AdSessionStrategy,
   AdsEvent,
   AdsPluginConfig,
   AdsSource,
   AdsSourceType,
+  AdTagResolverContext,
   AdTagRequest,
   AdVerification,
   CsaiAdConfig,
   HybridAdConfig,
+  InterstitialProgress,
+  InterstitialSignal,
+  InterstitialSource,
   NormalizedMediaFile,
+  OmidAccessMode,
+  OmidConfig,
   ScteOutCue,
   ScteSource,
   SsaiAdConfig,
+  SsaiAvail,
+  SsaiAvailList,
+  SsaiTrackedAd,
+  SsaiTrackingConfig,
+  SsaiTrackingEvent,
+  SsaiTrackingEventName,
 } from './types';

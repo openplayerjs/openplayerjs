@@ -1,18 +1,20 @@
 /**
- * OmidSession — Full IAB OMID (Open Measurement Interface Definition) integration.
+ * OmidSession — IAB OMID (Open Measurement) session for one video ad.
  *
- * Integrates with the IAB OMID Session Client SDK, which must be loaded by the page
- * before ads play (e.g. <script src="omweb-v1.js"></script>).
+ * The page must load the OM SDK service script and the OMID JS Session Client before
+ * ads play. The player uses `window.OmidSessionClient`, which the published client
+ * fills with its API under `default` and/or a version key.
  *
- * The SDK exposes:
- *   window.OmidSessionClient  — namespace containing AdSession, Context, Partner,
- *                               VideoEvents, AdEvents, etc.
+ * Verification scripts are handed to the SDK, which loads them according to their
+ * access mode. The player does not add them to the page.
  *
  * Spec: https://iabtechlab.com/standards/open-measurement-sdk/
+ * Client: https://github.com/InteractiveAdvertisingBureau/Open-Measurement-JSClients
  *
  * Usage:
  *   if (OmidSession.isAvailable()) {
  *     const omid = new OmidSession(adVideo, verifications, 'limited');
+ *     omid.loaded();
  *     omid.impression();
  *     omid.start(duration, volume);
  *     // … quartile calls …
@@ -20,7 +22,21 @@
  *   }
  */
 
-import type { AdVerification } from './types';
+import type { AdVerification, OmidAccessMode } from './types';
+
+/** The package version, written in by the Rollup build; source runs (tests) report `dev`. */
+declare const __PACKAGE_VERSION__: string | undefined;
+const PARTNER_VERSION = typeof __PACKAGE_VERSION__ === 'string' ? __PACKAGE_VERSION__ : 'dev';
+
+/** What the SDK is told about the ad and its page, beyond the verification scripts. */
+export type OmidSessionOptions = {
+  /** URL that best represents the page's content. Sent only when set. */
+  contentUrl?: string;
+  /** The creative's VAST `<UniversalAdId>`. */
+  universalAdId?: { value: string; idRegistry: string };
+  /** `audio` when the ad's media is audio-only. Default `video`. */
+  creativeType?: 'video' | 'audio';
+};
 
 // ─── Loose typing for the OMID SDK (loaded at runtime) ───────────────────────
 
@@ -33,24 +49,26 @@ type OmidInteractionType = 'click' | 'invocationCountExceeded' | 'acceptedLinear
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type OmidObject = any;
 
-type OmidContext = {
-  new (partner: OmidObject, verificationScriptResources: OmidObject[]): OmidObject;
-  setVideoElement?(el: HTMLVideoElement): void;
-};
+type OmidSessionEvent = { type?: string };
 
 type OmidAdSession = {
-  new (context: OmidObject): OmidObject;
+  /** False when the client could not reach the OM SDK service script. */
+  isSupported?(): boolean;
+  setCreativeType(creativeType: string): void;
+  setImpressionType(impressionType: string): void;
+  registerSessionObserver(observer: (event: OmidSessionEvent) => void): void;
+  error(errorType: string, message: string): void;
   start(): void;
   finish(): void;
-  triggerSessionStart(): void;
-  error(errorType: string, message: string): void;
 };
 
-type OmidVideoEvents = {
-  new (adSession: OmidObject): OmidObject;
+type OmidAdEvents = {
   impressionOccurred(): void;
   loaded(vastProperties: OmidObject): void;
-  start(duration: number, videoPlayerVolume: number): void;
+};
+
+type OmidMediaEvents = {
+  start(duration: number, mediaPlayerVolume: number): void;
   firstQuartile(): void;
   midpoint(): void;
   thirdQuartile(): void;
@@ -60,33 +78,62 @@ type OmidVideoEvents = {
   bufferStart(): void;
   bufferFinish(): void;
   skipped(): void;
-  volumeChange(videoPlayerVolume: number): void;
+  volumeChange(mediaPlayerVolume: number): void;
   playerStateChange(playerState: OmidPlayerState): void;
   adUserInteraction(interactionType: OmidInteractionType): void;
 };
 
 type OmidSessionClientNamespace = {
-  AdSession: OmidAdSession;
-  Context: OmidContext;
+  AdSession: new (context: OmidObject) => OmidAdSession;
+  AdEvents: new (adSession: OmidAdSession) => OmidAdEvents;
+  MediaEvents: new (adSession: OmidAdSession) => OmidMediaEvents;
+  Context: new (
+    partner: OmidObject,
+    verificationScriptResources: OmidObject[],
+    contentUrl?: string | null,
+    customReferenceData?: string | null,
+    universalAdId?: OmidObject
+  ) => OmidObject;
+  UniversalAdId?: new (value: string, idRegistry: string) => OmidObject;
   Partner: new (name: string, version: string) => OmidObject;
-  VerificationScriptResource: new (scriptUrl: string, vendorKey?: string, params?: string) => OmidObject;
-  VideoEvents: OmidVideoEvents;
-  AdEvents: new (adSession: OmidObject) => { impressionOccurred(): void };
+  VerificationScriptResource: new (
+    scriptUrl: string,
+    vendorKey?: string,
+    params?: string,
+    accessMode?: string
+  ) => OmidObject;
   VastProperties: new (isSkippable: boolean, skipOffset: number, isAutoPlay: boolean, position: string) => OmidObject;
-  AccessMode: { FULL: string; DOMAIN: string; LIMITED: string };
+  CreativeType?: { VIDEO: string; AUDIO?: string };
+  ImpressionType?: { BEGIN_TO_RENDER: string };
 };
 
 function getOmidClient(): OmidSessionClientNamespace | null {
-  return (window as { OmidSessionClient?: OmidSessionClientNamespace }).OmidSessionClient ?? null;
+  const root = (window as { OmidSessionClient?: Record<string, unknown> }).OmidSessionClient;
+  if (!root) return null;
+  const client = (root.default ?? Object.values(root)[0]) as OmidSessionClientNamespace | undefined;
+  return client?.AdSession ? client : null;
+}
+
+/** The client's UniversalAdId, or null: older clients lack it, and it rejects empty fields. */
+function universalAdIdFor(omid: OmidSessionClientNamespace, id: OmidSessionOptions['universalAdId']): OmidObject {
+  if (!id?.value || !id.idRegistry || !omid.UniversalAdId) return null;
+  try {
+    return new omid.UniversalAdId(id.value, id.idRegistry);
+  } catch {
+    return null;
+  }
 }
 
 // ─── OmidSession ──────────────────────────────────────────────────────────────
 
 export class OmidSession {
-  private adSession: OmidObject = null;
-  private videoEvents: OmidObject = null;
-  private adEvents: OmidObject = null;
+  private adSession: OmidAdSession | null = null;
+  private mediaEvents: OmidMediaEvents | null = null;
+  private adEvents: OmidAdEvents | null = null;
   private destroyed = false;
+  private running = false;
+  /** Events reported before the SDK confirmed the session, which it would reject. */
+  private queue: (() => void)[] = [];
 
   /**
    * Returns true if the IAB OMID Session Client SDK is present on the page.
@@ -97,9 +144,10 @@ export class OmidSession {
   }
 
   /**
-   * Injects a verification script into the page as a <script> element.
-   * The `params` string is passed via `omidVerificationParameters` on the script element
-   * so the verification provider can read it from its own initialization logic.
+   * Adds a script to the page with the verification parameters as a data attribute.
+   *
+   * Not used by the player, and best avoided: the script gets full page access,
+   * outside OMID. Pass verifications to the constructor and the SDK loads them.
    */
   static injectVerificationScript(scriptUrl: string, params: string): HTMLScriptElement {
     const s = document.createElement('script');
@@ -113,194 +161,146 @@ export class OmidSession {
   constructor(
     adVideo: HTMLVideoElement,
     verifications: AdVerification[],
-    accessMode: 'domain' | 'limited' = 'limited'
+    accessMode: OmidAccessMode = 'limited',
+    options: OmidSessionOptions = {}
   ) {
     const omid = getOmidClient();
     if (!omid) return; // SDK not loaded — session is a no-op
 
     try {
-      const partner = new omid.Partner('OpenPlayerJS', '3.0.0');
+      const partner = new omid.Partner('OpenPlayerJS', PARTNER_VERSION);
+      const resources = verifications.map(
+        (v) =>
+          new omid.VerificationScriptResource(v.scriptUrl, v.vendor || undefined, v.params || undefined, accessMode)
+      );
+      const context: OmidObject = new omid.Context(
+        partner,
+        resources,
+        options.contentUrl || null,
+        null,
+        universalAdIdFor(omid, options.universalAdId)
+      );
+      context.setVideoElement(adVideo);
 
-      const verificationResources = verifications.map((v) => {
-        const res = new omid.VerificationScriptResource(v.scriptUrl, v.vendor || undefined, v.params || undefined);
-        return res;
+      const adSession = new omid.AdSession(context);
+      // No service script to talk to: nothing would reach the verification scripts.
+      if (adSession.isSupported?.() === false) return;
+      adSession.setCreativeType(
+        options.creativeType === 'audio' ? (omid.CreativeType?.AUDIO ?? 'audio') : (omid.CreativeType?.VIDEO ?? 'video')
+      );
+      adSession.setImpressionType(omid.ImpressionType?.BEGIN_TO_RENDER ?? 'beginToRender');
+      this.adEvents = new omid.AdEvents(adSession);
+      this.mediaEvents = new omid.MediaEvents(adSession);
+      this.adSession = adSession;
+      adSession.registerSessionObserver((event) => {
+        if (event.type === 'sessionStart') this.flush();
       });
-
-      const sdkAccessMode =
-        accessMode === 'domain' ? (omid.AccessMode?.DOMAIN ?? 'domain') : (omid.AccessMode?.LIMITED ?? 'limited');
-
-      const context: OmidObject = new omid.Context(partner, verificationResources);
-      if (typeof context.setVideoElement === 'function') context.setVideoElement(adVideo);
-      if (typeof context.setAccessMode === 'function') context.setAccessMode(sdkAccessMode);
-
-      this.adSession = new omid.AdSession(context);
-      this.videoEvents = new omid.VideoEvents(this.adSession);
-      this.adEvents = new omid.AdEvents(this.adSession);
-      this.adSession.start();
+      adSession.start();
     } catch (_) {
       // OMID setup failure must not break ad playback.
       this.adSession = null;
-      this.videoEvents = null;
+      this.mediaEvents = null;
       this.adEvents = null;
     }
   }
 
-  // ─── Session events ──────────────────────────────────────────────────────────
+  private flush(): void {
+    this.running = true;
+    for (const report of this.queue.splice(0)) this.safely(report);
+  }
 
-  /**
-   * Must be called once before any tracking events.
-   * Triggers the OMID session start and fires an impression.
-   */
-  impression(): void {
-    if (!this.adSession || this.destroyed) return;
+  private safely(report: () => void): void {
     try {
-      if (typeof this.adSession.triggerSessionStart === 'function') this.adSession.triggerSessionStart?.();
-      else this.adSession.start?.();
-      this.adEvents?.impressionOccurred?.();
+      report();
     } catch {
       /* ignore */
     }
+  }
+
+  private report(event: () => void): void {
+    if (!this.adSession || this.destroyed) return;
+    if (this.running) this.safely(event);
+    else this.queue.push(event);
+  }
+
+  // ─── Session events ──────────────────────────────────────────────────────────
+
+  impression(): void {
+    this.report(() => this.adEvents?.impressionOccurred());
   }
 
   loaded(isSkippable = false, skipOffset = 0, isAutoPlay = false, position = 'preroll'): void {
-    if (!this.videoEvents || this.destroyed) return;
-    try {
+    this.report(() => {
       const omid = getOmidClient();
       if (!omid) return;
-      const vastProps = new omid.VastProperties(isSkippable, skipOffset, isAutoPlay, position);
-      this.videoEvents.loaded(vastProps);
-    } catch {
-      /* ignore */
-    }
+      this.adEvents?.loaded(new omid.VastProperties(isSkippable, skipOffset, isAutoPlay, position));
+    });
   }
 
   start(duration: number, volume: number): void {
-    if (!this.videoEvents || this.destroyed) return;
-    try {
-      this.videoEvents.start(duration, volume);
-    } catch {
-      /* ignore */
-    }
+    this.report(() => this.mediaEvents?.start(duration, volume));
   }
 
   firstQuartile(): void {
-    if (!this.videoEvents || this.destroyed) return;
-    try {
-      this.videoEvents.firstQuartile();
-    } catch {
-      /* ignore */
-    }
+    this.report(() => this.mediaEvents?.firstQuartile());
   }
 
   midpoint(): void {
-    if (!this.videoEvents || this.destroyed) return;
-    try {
-      this.videoEvents.midpoint();
-    } catch {
-      /* ignore */
-    }
+    this.report(() => this.mediaEvents?.midpoint());
   }
 
   thirdQuartile(): void {
-    if (!this.videoEvents || this.destroyed) return;
-    try {
-      this.videoEvents.thirdQuartile();
-    } catch {
-      /* ignore */
-    }
+    this.report(() => this.mediaEvents?.thirdQuartile());
   }
 
   complete(): void {
-    if (!this.videoEvents || this.destroyed) return;
-    try {
-      this.videoEvents.complete();
-    } catch {
-      /* ignore */
-    }
+    this.report(() => this.mediaEvents?.complete());
   }
 
   pause(): void {
-    if (!this.videoEvents || this.destroyed) return;
-    try {
-      this.videoEvents.pause();
-    } catch {
-      /* ignore */
-    }
+    this.report(() => this.mediaEvents?.pause());
   }
 
   resume(): void {
-    if (!this.videoEvents || this.destroyed) return;
-    try {
-      this.videoEvents.resume();
-    } catch {
-      /* ignore */
-    }
+    this.report(() => this.mediaEvents?.resume());
   }
 
   skipped(): void {
-    if (!this.videoEvents || this.destroyed) return;
-    try {
-      this.videoEvents.skipped();
-    } catch {
-      /* ignore */
-    }
+    this.report(() => this.mediaEvents?.skipped());
   }
 
   volumeChange(volume: number): void {
-    if (!this.videoEvents || this.destroyed) return;
-    try {
-      this.videoEvents.volumeChange(volume);
-    } catch {
-      /* ignore */
-    }
+    this.report(() => this.mediaEvents?.volumeChange(volume));
   }
 
   playerStateChange(state: OmidPlayerState): void {
-    if (!this.videoEvents || this.destroyed) return;
-    try {
-      this.videoEvents.playerStateChange(state);
-    } catch {
-      /* ignore */
-    }
+    this.report(() => this.mediaEvents?.playerStateChange(state));
   }
 
   adUserInteraction(interactionType: OmidInteractionType): void {
-    if (!this.videoEvents || this.destroyed) return;
-    try {
-      this.videoEvents.adUserInteraction(interactionType);
-    } catch {
-      /* ignore */
-    }
+    this.report(() => this.mediaEvents?.adUserInteraction(interactionType));
   }
 
   bufferStart(): void {
-    if (!this.videoEvents || this.destroyed) return;
-    try {
-      this.videoEvents.bufferStart();
-    } catch {
-      /* ignore */
-    }
+    this.report(() => this.mediaEvents?.bufferStart());
   }
 
   bufferFinish(): void {
-    if (!this.videoEvents || this.destroyed) return;
-    try {
-      this.videoEvents.bufferFinish();
-    } catch {
-      /* ignore */
-    }
+    this.report(() => this.mediaEvents?.bufferFinish());
+  }
+
+  /** Tells the verification scripts that the ad's media failed. */
+  error(message: string): void {
+    this.report(() => this.adSession?.error('media', message));
   }
 
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
-    try {
-      this.adSession?.finish?.();
-    } catch {
-      /* ignore */
-    }
+    this.queue = [];
+    this.safely(() => this.adSession?.finish());
     this.adSession = null;
-    this.videoEvents = null;
+    this.mediaEvents = null;
     this.adEvents = null;
   }
 }

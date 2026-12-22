@@ -35,6 +35,7 @@ declare module '@openplayerjs/core' {
     'ads:unmute': { break: AdBreakRef };
     'ads:volumeChange': { break: AdBreakRef; volume: number; muted: boolean };
     'ads:allAdsCompleted': { break: AdBreakRef };
+    'ads:adblocker:ssai_fallback': { break: AdBreakRef };
     'ads:error': { reason?: string; error?: unknown; message?: string; owner?: string };
   }
 }

@@ -91,6 +91,21 @@ function thirdPartyLicenses() {
   };
 }
 
+/**
+ * Replaces `__PACKAGE_VERSION__` in a package's code with its version (as a string literal), so the build
+ * reports the version it was published as. Source runs (Jest) leave it undeclared.
+ */
+function packageVersion(version) {
+  const literal = JSON.stringify(String(version));
+  return {
+    name: 'package-version',
+    transform(code) {
+      if (!code.includes('__PACKAGE_VERSION__')) return null;
+      return { code: code.replace(/\b__PACKAGE_VERSION__\b/g, literal), map: null };
+    },
+  };
+}
+
 function plugins(minify = false) {
   const base = [
     resolve({ browser: true, extensions: ['.cjs', '.mjs', '.js', '.ts', '.json'] }),
@@ -108,4 +123,4 @@ const sharedPluginsMinified = () => plugins(true);
 const CORE_EXTERNAL = ['@openplayerjs/core'];
 const CORE_GLOBALS  = { '@openplayerjs/core': 'OpenPlayerJS' };
 
-module.exports = { treeshake, sharedPlugins, sharedPluginsMinified, CORE_EXTERNAL, CORE_GLOBALS };
+module.exports = { treeshake, sharedPlugins, sharedPluginsMinified, packageVersion, CORE_EXTERNAL, CORE_GLOBALS };

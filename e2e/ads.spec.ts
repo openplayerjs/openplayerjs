@@ -1,11 +1,28 @@
 // eslint-disable-next-line import/no-extraneous-dependencies
 import { expect, test } from '@playwright/test';
+import { serveAds, vast, type AdServer } from './helpers/ads';
 import { loadExample, sel, waitForPlayback } from './helpers/player';
 
 test.describe('Ads — VMAP schedule', () => {
+  let server: AdServer;
+
   test.beforeEach(async ({ page }) => {
+    server = await serveAds(page, {});
+    // The example's VMAP names a public ad host; answer it locally so the tests don't depend on it.
+    await page.route('https://playertest.longtailvideo.com/**', (route) =>
+      route.fulfill({
+        contentType: 'text/xml',
+        headers: { 'access-control-allow-origin': '*' },
+        body: vast({ id: 'preroll' }),
+      })
+    );
     await loadExample(page, '/examples/ads.html');
   });
+
+  /** Waiting for the overlay to be hidden alone would pass when no ad ever showed. */
+  const waitForPreroll = async () => {
+    await expect.poll(() => server.tracked, { timeout: 20_000 }).toContain('preroll/complete');
+  };
 
   // ── Render ─────────────────────────────────────────────────────────────────
 
@@ -48,6 +65,7 @@ test.describe('Ads — VMAP schedule', () => {
 
   test('content video plays after preroll ends', async ({ page }) => {
     await page.click(sel.play);
+    await waitForPreroll();
 
     // Wait for the ads overlay to be removed (preroll complete)
     await expect(page.locator('.op-ads')).toBeHidden({ timeout: 35_000 });
@@ -58,6 +76,7 @@ test.describe('Ads — VMAP schedule', () => {
 
   test('content currentTime advances after all preroll ads are done', async ({ page }) => {
     await page.click(sel.play);
+    await waitForPreroll();
     await expect(page.locator('.op-ads')).toBeHidden({ timeout: 35_000 });
 
     await expect
