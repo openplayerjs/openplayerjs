@@ -227,9 +227,6 @@ importers:
       '@types/node':
         specifier: 24.19.5
         version: 24.19.5
-      '@typescript-eslint/eslint-plugin':
-        specifier: 8.74.0
-        version: 8.74.0(@typescript-eslint/parser@8.74.0(eslint@10.15.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2)(typescript@6.0.3))(eslint@10.15.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2)(typescript@6.0.3)
       '@typescript-eslint/parser':
         specifier: 8.74.0
         version: 8.74.0(eslint@10.15.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2)(typescript@6.0.3)
@@ -333,7 +330,7 @@ importers:
         version: 1.7.5
 
   packages/player:
-    devDependencies:
+    dependencies:
       '@openplayerjs/core':
         specifier: workspace:^
         version: link:../core

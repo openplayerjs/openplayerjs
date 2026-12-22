@@ -40,9 +40,6 @@
     "ui",
     "controls"
   ],
-  "devDependencies": {
-    "@openplayerjs/core": "workspace:^"
-  },
   "peerDependencies": {
     "@openplayerjs/core": "workspace:^"
   },

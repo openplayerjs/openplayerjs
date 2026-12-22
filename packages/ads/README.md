@@ -26,7 +26,31 @@ This package provides ad insertion for OpenPlayerJS. It supports three delivery 
 npm install @openplayerjs/ads @openplayerjs/core
 ```
 
-`@dailymotion/vast-client` and `@dailymotion/vmap` are regular dependencies of this package, so your package manager installs them with it. The CDN (UMD) bundle includes them.
+`@dailymotion/vast-client` and `@dailymotion/vmap` are regular dependencies of this package, so your package manager
+installs them with it. The ESM build (`dist/index.js`, what bundlers use) imports them rather than including them, so your
+app ships one copy and a fix can be applied with your package manager's overrides without waiting for a new release. The
+CDN (UMD) bundle includes them; their MIT notices are in `dist/openplayer-ads.js.LICENSE.txt`.
+
+### Without a bundler (import map)
+
+A page that loads the ESM build directly in the browser must also map both `@dailymotion/*` packages, or it fails with
+`Failed to resolve module specifier`. Bundlers need none of this.
+
+```html
+<script type="importmap">
+  {
+    "imports": {
+      "@openplayerjs/core": "https://cdn.jsdelivr.net/npm/@openplayerjs/core@latest/dist/index.js",
+      "@openplayerjs/ads": "https://cdn.jsdelivr.net/npm/@openplayerjs/ads@latest/dist/index.js",
+      "@dailymotion/vast-client": "https://cdn.jsdelivr.net/npm/@dailymotion/vast-client@6/dist/vast-client.min.js",
+      "@dailymotion/vmap": "https://cdn.jsdelivr.net/npm/@dailymotion/vmap@3/dist/vmap-js.js"
+    }
+  }
+</script>
+```
+
+If the page also uses `@openplayerjs/hls`, map `hls.js` too (see its README). In production, pin exact versions instead of
+`@latest`.
 
 ### Do I need `@openplayerjs/hls`?
 

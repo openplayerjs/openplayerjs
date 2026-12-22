@@ -48,6 +48,25 @@ const player = new Core(video, {
 });
 ```
 
+### Without a bundler (import map)
+
+The ESM build imports hls.js instead of including it. A page that loads it directly in the browser must also map `hls.js`,
+or it fails with `Failed to resolve module specifier "hls.js"`. Bundlers need none of this.
+
+```html
+<script type="importmap">
+  {
+    "imports": {
+      "@openplayerjs/core": "https://cdn.jsdelivr.net/npm/@openplayerjs/core@latest/dist/index.js",
+      "@openplayerjs/hls": "https://cdn.jsdelivr.net/npm/@openplayerjs/hls@latest/dist/index.js",
+      "hls.js": "https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.mjs"
+    }
+  }
+</script>
+```
+
+In production, pin exact versions instead of `@latest`.
+
 ---
 
 ## UMD / CDN usage
@@ -244,6 +263,15 @@ You can then use `extendControls` + `addControl` from `@openplayerjs/player` to 
 | -------------------- | ---------------- |
 | `@openplayerjs/core` | `>=3.0.0`        |
 | `hls.js`             | `^1.7.0`         |
+
+---
+
+## Bundle contents & licenses
+
+- **ESM** (`dist/index.js`, what bundlers use): hls.js is **not** included. Your installed copy is imported, so your app
+  ships one hls.js and you can update or patch it on your own.
+- **UMD** (`dist/openplayer-hls.js`, CDN): includes hls.js for drop-in use. Its Apache-2.0 notice is in
+  `dist/openplayer-hls.js.LICENSE.txt`.
 
 ---
 

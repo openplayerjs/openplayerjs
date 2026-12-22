@@ -117,9 +117,12 @@ you'll find — do not "simplify" them.
 
 **R7 — Cross-package imports use the package name.**
 `import { EventBus } from '@openplayerjs/core'` — never `../../core/src/…`. Aliases are wired
-in `tsconfig.base.json` (IDE/build), `jest.config.cjs` (tests), and `rollup.config.mjs`
-(bundles). `@openplayerjs/core` is **external** in every consumer package's Rollup build; if
-core code appears inside `dist/` of hls/ads/player/youtube, the build is wrong.
+in `tsconfig.base.json` (IDE/build) and `jest.config.cjs` (tests); Rollup keeps them external
+(`CORE_EXTERNAL` in `rollup.shared.cjs`). `@openplayerjs/core` is **external** in every consumer
+package's Rollup build; if core code appears inside `dist/` of hls/ads/player/youtube, the build
+is wrong. Likewise the **ESM** builds (`dist/index.js`) keep third-party deps external — hls.js in
+hls, `@dailymotion/*` in ads; only the UMD (CDN) builds inline them, with a generated
+`<bundle>.LICENSE.txt`. An example page that imports one of these needs it in its import map.
 
 **R8 — Do not touch `tsconfig.base.json` target/lib.**
 `target: "ES2022"` + `lib: [... "ESNext.Disposable"]` is load-bearing: ES2020 breaks
