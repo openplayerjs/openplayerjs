@@ -127,7 +127,7 @@ describe('PlayControl: source:set resets play button to paused state', () => {
     // must still reset to the "play" icon via the source:set handler.
     p.events.emit('source:set');
     expect(el.classList.contains('op-controls__playpause--pause')).toBe(false);
-    expect(el.getAttribute('aria-pressed')).toBe('false');
+    expect(el.title).toBe('Play');
   });
 
   test('source:set clears the ended/replay state as well', () => {

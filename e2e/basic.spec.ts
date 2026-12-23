@@ -32,7 +32,6 @@ test.describe('Basic — HLS + VAST preroll', () => {
   });
 
   test('play button aria-label reflects state', async ({ page }) => {
-    // Before play: aria-pressed not set to pause state
     const btn = page.locator(sel.play);
     await expect(btn).not.toHaveClass(/op-controls__playpause--pause/);
 

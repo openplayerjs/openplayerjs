@@ -701,7 +701,7 @@ describe('CaptionsControl – provider-based captions', () => {
     { id: 'en', label: 'English', language: 'en' },
   ];
 
-  test.each(['button', 'menu'])('turning captions off with the %s keeps the language for the next time', (how) => {
+  test.each(['button', 'menu', 'menu, twice'])('turning captions off with the %s keeps the language for the next time', (how) => {
     const player = makeCore();
     const provider = makeProvider({ tracks: languages, active: 'en' });
     setCaptionTrackProvider(player, provider);
@@ -714,6 +714,7 @@ describe('CaptionsControl – provider-based captions', () => {
         .list()
         .find((p) => p.id === 'captions');
       entry!.getSubmenu(player)!.items[0].onSelect();
+      if (how === 'menu, twice') entry!.getSubmenu(player)!.items[0].onSelect();
     }
     expect(provider._active).toBeNull();
     button.click();

@@ -19,7 +19,7 @@ export class FullscreenControl extends BaseControl {
   /** Inline sizes replaced while in fullscreen, to put back on exit. */
   private readonly sizes = new Map<HTMLElement, InlineSize>();
 
-  private button: HTMLButtonElement | null = null;
+  private button!: HTMLButtonElement;
 
   protected build(): HTMLElement {
     const core = this.core;
@@ -133,7 +133,6 @@ export class FullscreenControl extends BaseControl {
 
   /** On iPhone only a `<video>` can go fullscreen, so content in an iframe cannot. */
   private updateAvailability(): void {
-    if (!this.button) return;
     const { media, surface } = this.core;
     const video = this.activeOverlay?.fullscreenVideoEl ?? (surface.element === media ? media : null);
     this.button.style.display = canFullscreen(this.resolveFullscreenContainer(), video) ? '' : 'none';

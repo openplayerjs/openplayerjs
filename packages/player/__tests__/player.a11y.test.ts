@@ -16,6 +16,7 @@ import { createAnnouncer } from '../src/a11y';
 import createPlayControl from '../src/controls/play';
 import createProgressControl from '../src/controls/progress';
 import createVolumeControl from '../src/controls/volume';
+import { createCenterOverlayDom } from '../src/overlay';
 import { createUI } from '../src/ui';
 
 function makeVideoCore() {
@@ -37,7 +38,7 @@ beforeEach(() => {
 // ─── 4.1.2 Button accessible names ───────────────────────────────────────────
 
 describe('WCAG 4.1.2 — button accessible names', () => {
-  test('play button has accessible name and aria-pressed', () => {
+  test('play button has an accessible name and no pressed state, as its name changes', () => {
     const core = makeVideoCore();
     const ctrl = nn(createPlayControl());
     const el = ctrl.create(core) as HTMLElement;
@@ -47,8 +48,21 @@ describe('WCAG 4.1.2 — button accessible names', () => {
     const hasLabel =
       btn.getAttribute('aria-label') || btn.querySelector(':scope > span.op-player__sr-only')?.textContent?.trim();
     expect(hasLabel).toBeTruthy();
-    // Play/pause is a toggle — must expose pressed state
-    expect(btn.hasAttribute('aria-pressed')).toBe(true);
+    expect(btn.hasAttribute('aria-pressed')).toBe(false);
+
+    core.events.emit('playing');
+    expect(btn.title).toBe('Pause');
+    expect(btn.hasAttribute('aria-pressed')).toBe(false);
+  });
+
+  test('center play button has an accessible name and no pressed state, as its name changes', () => {
+    const { button, showButton } = createCenterOverlayDom(makeVideoCore());
+    expect(button.textContent).toBe('Play');
+    expect(button.hasAttribute('aria-pressed')).toBe(false);
+
+    showButton(false);
+    expect(button.textContent).toBe('Pause');
+    expect(button.hasAttribute('aria-pressed')).toBe(false);
   });
 
   test('mute button has an accessible name and no pressed state, as its name changes', () => {

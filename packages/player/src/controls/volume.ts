@@ -78,7 +78,6 @@ export class VolumeControl extends BaseControl {
       wrapper.setAttribute('aria-valuetext', `${volumeLabel}: ${formattedVol}`);
     };
 
-    // The label says what the button does; a pressed state on top of it would contradict it.
     const updateBtn = (vol: number) => {
       const v = formatVolume(vol);
       const muted = v === 0;
