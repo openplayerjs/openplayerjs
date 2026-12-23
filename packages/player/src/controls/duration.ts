@@ -39,7 +39,7 @@ export class DurationControl extends BaseControl {
 
     this.onPlayer('durationchange', update);
     this.onPlayer('timeupdate', update);
-    this.overlayMgr.bus.on('overlay:changed', update);
+    this.dispose.add(this.overlayMgr.bus.on('overlay:changed', update));
 
     update();
     return el;

@@ -174,6 +174,7 @@ new OpenPlayerJS('my-video', { youtube: { noCookie: true } });
 | Short URL           | `https://youtu.be/<id>`                       |
 | Embed URL           | `https://www.youtube.com/embed/<id>`          |
 | Shorts URL          | `https://www.youtube.com/shorts/<id>`         |
+| Live URL            | `https://www.youtube.com/live/<id>`           |
 | No-cookie embed URL | `https://www.youtube-nocookie.com/embed/<id>` |
 | Bare video ID       | `dQw4w9WgXcQ` (11 characters)                 |
 

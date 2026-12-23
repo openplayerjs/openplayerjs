@@ -46,6 +46,7 @@ export const defaultLabels = Object.freeze({
   loading: 'Loading...',
   media: 'Media',
   mute: 'Mute',
+  of: 'of',
   off: 'Off',
   pause: 'Pause',
   play: 'Play',

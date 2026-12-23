@@ -116,7 +116,9 @@ export function createControlGrid(controlsRoot: HTMLElement, mainRoot?: HTMLElem
         return;
       }
 
-      const row = placement.v === 'top' ? top : placement.v === 'middle' ? middle : bottom;
+      // The UMD wrapper and the `controls` slot keys also name the middle row `center`.
+      const v: string = placement.v;
+      const row = v === 'top' ? top : v === 'middle' || v === 'center' ? middle : bottom;
       const col = placement.h === 'left' ? row.left : placement.h === 'center' ? row.center : row.right;
 
       col.appendChild(el);
@@ -126,6 +128,10 @@ export function createControlGrid(controlsRoot: HTMLElement, mainRoot?: HTMLElem
 
 export function registerControl(name: string, factory: () => Control | null) {
   registry.set(name, factory);
+}
+
+export function hasControl(name: string): boolean {
+  return registry.has(name);
 }
 
 export function getControl(name: string): Control | null {

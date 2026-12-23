@@ -11,6 +11,7 @@ jest.mock('../src/control', () => {
   return {
     buildControls: jest.fn(() => []),
     registerControl: jest.fn(),
+    hasControl: actual.hasControl,
     normalizeControlsConfig: actual.normalizeControlsConfig,
     DEFAULT_CONTROLS: actual.DEFAULT_CONTROLS,
   };

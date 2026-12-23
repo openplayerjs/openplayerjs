@@ -286,6 +286,7 @@ Two keys accept a `%s` placeholder that is replaced at runtime with a dynamic va
 | `loading`         | `'Loading...'`       | `aria-label` on the loading-spinner overlay element                                                                  |
 | `media`           | `'Media'`            | `aria-label` on the inner `.op-media` container element                                                              |
 | `mute`            | `'Mute'`             | Mute button tooltip/title and screen reader label when sound is on                                                   |
+| `of`              | `'of'`               | Joins the time and the duration in the seek announcement (e.g. `'Seek to 1:23 of 5:00'`)                             |
 | `off`             | `'Off'`              | "Off" option label in the captions Settings sub-menu                                                                 |
 | `pause`           | `'Pause'`            | Play button tooltip/title and screen reader label while playing                                                      |
 | `play`            | `'Play'`             | Play button tooltip/title and screen reader label while paused; also the centre-overlay button label                 |
@@ -499,25 +500,27 @@ Use these string IDs in `buildControls` to place the built-in controls:
 
 The built-in keyboard handling is active whenever the player wrapper has focus. You can override the `step` config option to change seek distances.
 
-| Key               | Action                                                             |
-| ----------------- | ------------------------------------------------------------------ |
-| `Space` / `Enter` | Play / Pause (when player has focus)                               |
-| `K`               | Play / Pause                                                       |
-| `M`               | Mute / Unmute                                                      |
-| `F`               | Toggle fullscreen                                                  |
-| `←` (Left arrow)  | Seek back 5 s (or the configured `step` value)                     |
-| `→` (Right arrow) | Seek forward 5 s (or the configured `step` value)                  |
-| `J`               | Seek back 10 s (or double the configured `step` value)             |
-| `L`               | Seek forward 10 s (or double the configured `step` value)          |
-| `↑` (Up arrow)    | Volume up                                                          |
-| `↓` (Down arrow)  | Volume down                                                        |
-| `Home`            | Seek to the beginning                                              |
-| `End`             | Seek to the end of the media (no-op for live streams)              |
-| `0`–`9`           | While the progress bar has focus: seek to 0%–90% of total duration |
-| `,`               | While paused: step back one frame                                  |
-| `.`               | While paused: step forward one frame                               |
-| `<`               | Slow down playback rate by `0.25`                                  |
-| `>`               | Speed up playback rate by `0.25`                                   |
+| Key               | Action                                                                      |
+| ----------------- | --------------------------------------------------------------------------- |
+| `Space` / `Enter` | Play / Pause (when player has focus)                                        |
+| `K`               | Play / Pause                                                                |
+| `M`               | Mute / Unmute                                                               |
+| `F`               | Toggle fullscreen (on iPhone, only the video itself can go fullscreen)      |
+| `←` (Left arrow)  | Seek back 5 s (or the configured `step` value)                              |
+| `→` (Right arrow) | Seek forward 5 s (or the configured `step` value)                           |
+| `J`               | Seek back 10 s (or double the configured `step` value)                      |
+| `L`               | Seek forward 10 s (or double the configured `step` value)                   |
+| `↑` (Up arrow)    | Volume up                                                                   |
+| `↓` (Down arrow)  | Volume down                                                                 |
+| `Home`            | Seek to the beginning                                                       |
+| `End`             | Seek to the end of the media (no-op for live streams)                       |
+| `0`–`9`           | While the progress bar has focus: seek to 0%–90% of total duration          |
+| `,`               | While paused: step back one frame                                           |
+| `.`               | While paused: step forward one frame                                        |
+| `<`               | Slow down playback rate by `0.25`                                           |
+| `>`               | Speed up playback rate by `0.25`, up to `2` or the highest of `speed.rates` |
+
+Combinations with `Ctrl`, `Cmd` or `Alt` are left to the browser, and so are keys typed in a text field, or `Enter` on a link, inside the player. Seek keys do nothing during an ad that cannot be seeked.
 
 ---
 

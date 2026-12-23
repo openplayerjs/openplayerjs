@@ -127,9 +127,11 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
       },
       subscribe: (notify) => {
         let attempts = 0;
+        let timer: number | undefined;
         const MAX_POLL_ATTEMPTS = 10;
         const POLL_INTERVAL_MS = 500;
         const poll = () => {
+          timer = undefined;
           const tracks = adapter.getAvailableCaptionTracks();
           if (tracks.length > 0) {
             if (activeTrackId === undefined) {
@@ -149,13 +151,23 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
                 activeTrackId = adapter.getActiveCaptionTrack() ?? tracks[0]?.id ?? null;
               }
             }
+            offPlaying();
             notify();
             return;
           }
           if (++attempts < MAX_POLL_ATTEMPTS) timer = window.setTimeout(poll, POLL_INTERVAL_MS);
         };
-        let timer = window.setTimeout(poll, POLL_INTERVAL_MS);
-        return () => window.clearTimeout(timer);
+        const start = () => {
+          attempts = 0;
+          if (timer === undefined) timer = window.setTimeout(poll, POLL_INTERVAL_MS);
+        };
+        // YouTube lists the tracks only once the video plays, which may be long after it loaded.
+        const offPlaying = surface.on('playing', start);
+        start();
+        return () => {
+          offPlaying();
+          window.clearTimeout(timer);
+        };
       },
     };
     setCaptionTrackProvider(ctx.core, captionProvider);
@@ -163,6 +175,8 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
     this.ytSurface = surface;
     this.ytAdapter = adapter;
     await surface.mount(ctx.container);
+    // Detached while mounting.
+    if (this.ytSurface !== surface) return;
 
     const offShow = ctx.events.on('ui:controls:show', () => {
       controlsVisible = true;
@@ -238,9 +252,9 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
       const v = u.searchParams.get('v');
       if (v) return v;
 
-      // /embed/<id>  or  /shorts/<id>
+      // /embed/<id>, /shorts/<id>  or  /live/<id>
       const parts = u.pathname.split('/').filter(Boolean);
-      const pivotIdx = parts.findIndex((p) => p === 'embed' || p === 'shorts');
+      const pivotIdx = parts.findIndex((p) => ['embed', 'shorts', 'live'].includes(p));
       if (pivotIdx >= 0 && parts[pivotIdx + 1]) return parts[pivotIdx + 1];
 
       // Last-resort: only when the source was explicitly declared as YouTube via

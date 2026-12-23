@@ -28,5 +28,9 @@ export async function togglePlayback(core: Core): Promise<void> {
     return;
   }
 
-  await core.play();
+  try {
+    await core.play();
+  } catch {
+    // Core already reports a source that cannot be played as `error`.
+  }
 }

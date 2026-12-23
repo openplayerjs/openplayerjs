@@ -28,6 +28,7 @@ The foundational runtime. No runtime dependencies. Every other package peer-depe
 - **`pause()` is ignored only when `idle`.** While loading it must reach the engine, to call off a pending `play()`.
 - **`playRequested`** carries playback over to the next source in `tryNextSource()`. `cmd:play` sets it; a pause, `ended` or a new `src` clears it.
 - **`load()` throws** when no engine can play the sources. Call `loadOrFail()` where nobody awaits the result, so that it surfaces as `error`.
+- **An `attach()` that rejects** is reported as `error` by `Core.load()`, unless the source has changed since.
 - **`OverlayManager`** is stored in a `WeakMap` (`_overlayManagers`). Do not store it as a property on `Core`.
 
 ## Adding a new event

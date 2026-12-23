@@ -3,6 +3,7 @@ import { getSharedAnnouncer, setA11yLabel } from '../a11y';
 import { resolveUIConfig } from '../configuration';
 import type { Control } from '../control';
 import { getActiveMedia } from '../playback';
+import { applyVolume, rememberVolume, toggleMute } from '../volume';
 import { BaseControl } from './base';
 
 export class VolumeControl extends BaseControl {
@@ -35,7 +36,6 @@ export class VolumeControl extends BaseControl {
     wrapper.tabIndex = 0;
     wrapper.setAttribute('aria-valuemin', '0');
     wrapper.setAttribute('aria-valuemax', '100');
-    wrapper.setAttribute('aria-valuenow', `${core.volume}`);
     setA11yLabel(wrapper, volumeControlLabel);
     wrapper.setAttribute('aria-orientation', 'vertical');
     wrapper.setAttribute('role', 'slider');
@@ -44,7 +44,7 @@ export class VolumeControl extends BaseControl {
     slider.className = 'op-controls__volume--input';
     slider.tabIndex = -1;
     slider.type = 'range';
-    slider.value = core.volume.toString();
+    // The range goes first: the browser rounds the value to the range it has at that moment.
     slider.min = '0';
     slider.max = '1';
     slider.step = '0.1';
@@ -53,7 +53,6 @@ export class VolumeControl extends BaseControl {
     const display = document.createElement('progress');
     display.className = 'op-controls__volume--display';
     display.max = 10;
-    display.value = core.volume * 10;
 
     wrapper.appendChild(slider);
     wrapper.appendChild(display);
@@ -61,12 +60,9 @@ export class VolumeControl extends BaseControl {
     const btn = document.createElement('button');
     btn.tabIndex = 0;
     btn.type = 'button';
-    btn.title = muteLabel;
     btn.className = 'op-controls__mute';
-    setA11yLabel(btn, muteLabel);
-    btn.setAttribute('aria-pressed', 'false');
 
-    let lastVolume = core.volume;
+    rememberVolume(core, core.volume);
 
     const formatVolume = (vol: number) => {
       if (vol >= 1) return 1;
@@ -77,23 +73,33 @@ export class VolumeControl extends BaseControl {
     const updateSlider = (vol: number) => {
       const v = formatVolume(vol);
       display.value = v * 10;
-      const formattedVol = Math.floor(v * 100);
+      const formattedVol = Math.round(v * 100);
       wrapper.setAttribute('aria-valuenow', `${formattedVol}`);
       wrapper.setAttribute('aria-valuetext', `${volumeLabel}: ${formattedVol}`);
     };
 
     const updateBtn = (vol: number) => {
       const v = formatVolume(vol);
-      if (v <= 0.5 && v > 0) {
-        btn.classList.remove('op-controls__mute--muted');
-        btn.classList.add('op-controls__mute--half');
-      } else if (v === 0) {
-        btn.classList.add('op-controls__mute--muted');
-        btn.classList.remove('op-controls__mute--half');
-      } else {
-        btn.classList.remove('op-controls__mute--muted');
-        btn.classList.remove('op-controls__mute--half');
-      }
+      const muted = v === 0;
+      const label = muted ? unmuteLabel : muteLabel;
+      btn.classList.toggle('op-controls__mute--muted', muted);
+      btn.classList.toggle('op-controls__mute--half', !muted && v <= 0.5);
+      btn.title = label;
+      setA11yLabel(btn, label);
+      btn.setAttribute('aria-pressed', muted ? 'true' : 'false');
+    };
+
+    /** Shows core's volume; returns it. */
+    const refresh = () => {
+      const muted = core.muted || core.volume === 0;
+      const vol = formatVolume(core.volume);
+      const shown = muted ? 0 : vol;
+
+      rememberVolume(core, vol);
+      slider.value = shown.toString();
+      updateSlider(shown);
+      updateBtn(shown);
+      return { muted, vol };
     };
 
     this.listen(
@@ -102,19 +108,9 @@ export class VolumeControl extends BaseControl {
       (e: Event) => {
         const vol = Number((e.target as HTMLInputElement).value);
         const v = formatVolume(vol);
-        lastVolume = v;
-        core.volume = v;
-        core.muted = v === 0;
-
-        const el = getActiveMedia(core);
-        if (el && el !== core.surface) {
-          try {
-            el.volume = v;
-            el.muted = v === 0;
-          } catch {
-            // ignore
-          }
-        }
+        // Dragged to silence, there is no volume to go back to: unmuting uses the full one.
+        rememberVolume(core, v || 1);
+        applyVolume(core, v);
 
         updateSlider(v);
         updateBtn(v);
@@ -133,44 +129,11 @@ export class VolumeControl extends BaseControl {
       'click',
       (e: Event) => {
         const me = e as MouseEvent;
-        const el = getActiveMedia(core);
-        let announcePct: number;
-        if (!core.muted) {
-          if (core.volume > 0) lastVolume = core.volume;
-          core.volume = 0;
-          core.muted = true;
-          announcePct = 0;
-
-          if (el && el !== core.surface) {
-            try {
-              el.volume = 0;
-              el.muted = true;
-              btn.title = muteLabel;
-              setA11yLabel(btn, muteLabel);
-            } catch {
-              // ignore
-            }
-          }
-        } else {
-          const restore = lastVolume > 0 ? lastVolume : 1;
-          core.volume = restore;
-          core.muted = false;
-          announcePct = Math.round(restore * 100);
-
-          if (el && el !== core.surface) {
-            try {
-              el.volume = restore;
-              el.muted = false;
-              btn.title = unmuteLabel;
-              setA11yLabel(btn, unmuteLabel);
-            } catch {
-              // ignore
-            }
-          }
-        }
+        const volume = toggleMute(core);
+        refresh();
         if (volTimer) clearTimeout(volTimer);
         volTimer = null;
-        announce(fmt('volumePercent', String(announcePct)));
+        announce(fmt('volumePercent', String(Math.round(volume * 100))));
         me.preventDefault();
         me.stopPropagation();
       },
@@ -199,31 +162,17 @@ export class VolumeControl extends BaseControl {
     };
 
     this.onPlayer('loadedmetadata', () => {
-      const muted = core.muted || core.volume === 0;
-      const vol = formatVolume(core.volume);
-
-      if (vol > 0) lastVolume = vol;
-      slider.value = (muted ? 0 : vol).toString();
-
-      updateSlider(muted ? 0 : vol);
-      updateBtn(muted ? 0 : vol);
+      const { muted, vol } = refresh();
       syncActiveMedia(muted, vol);
     });
 
     this.onPlayer('volumechange', () => {
       if (syncingVolume) return;
-      const muted = core.muted || core.volume === 0;
-      const vol = formatVolume(core.volume);
-
-      if (vol > 0) lastVolume = vol;
-      slider.value = (muted ? 0 : vol).toString();
-
-      updateSlider(muted ? 0 : vol);
-      updateBtn(muted ? 0 : vol);
-      btn.setAttribute('aria-pressed', muted ? 'true' : 'false');
-
+      const { muted, vol } = refresh();
       syncActiveMedia(muted, vol);
     });
+
+    refresh();
 
     const container = document.createElement('div');
     container.className = 'op-controls__volume--container';

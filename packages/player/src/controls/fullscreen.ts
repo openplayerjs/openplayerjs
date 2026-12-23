@@ -2,58 +2,22 @@ import { EVENT_OPTIONS } from '@openplayerjs/core';
 import { getSharedAnnouncer, setA11yLabel } from '../a11y';
 import { resolveUIConfig } from '../configuration';
 import type { Control } from '../control';
+import { exitFullscreen, getFullscreenElement, requestFullscreen } from '../fullscreen';
 import { BaseControl } from './base';
-
-type VendorDocument = Document & {
-  webkitFullscreenElement?: Element;
-  mozFullScreenElement?: Element;
-  msFullscreenElement?: Element;
-  mozCancelFullScreen?: () => void;
-  webkitCancelFullScreen?: () => void;
-  msExitFullscreen?: () => void;
-};
-
-type VendorElement = HTMLElement & {
-  mozRequestFullScreen?: () => void | Promise<void>;
-  webkitRequestFullScreen?: () => void | Promise<void>;
-  msRequestFullscreen?: () => void | Promise<void>;
-  webkitEnterFullscreen?: () => void;
-};
 
 // `lock()` is an experimental API not yet in TypeScript's ScreenOrientation lib.
 type LockableOrientation = ScreenOrientation & { lock?(orientation: string): Promise<void> };
 
-function getFullscreenElement(): Element | null {
-  const d = document as VendorDocument;
-  return (
-    document.fullscreenElement || d.webkitFullscreenElement || d.mozFullScreenElement || d.msFullscreenElement || null
-  );
-}
+type InlineSize = Record<'width' | 'height', { value: string; priority: string }>;
 
-function requestFullscreen(el: HTMLElement | null) {
-  if (!el) return;
-  const ve = el as VendorElement;
-  if (ve.requestFullscreen) return ve.requestFullscreen();
-  if (ve.mozRequestFullScreen) return ve.mozRequestFullScreen();
-  if (ve.webkitRequestFullScreen) return ve.webkitRequestFullScreen();
-  if (ve.msRequestFullscreen) return ve.msRequestFullscreen();
-  if (ve.webkitEnterFullscreen) return ve.webkitEnterFullscreen();
-}
-
-function exitFullscreen() {
-  const d = document as VendorDocument;
-  if (document.exitFullscreen) return document.exitFullscreen();
-  if (d.mozCancelFullScreen) return d.mozCancelFullScreen();
-  if (d.webkitCancelFullScreen) return d.webkitCancelFullScreen();
-  if (d.msExitFullscreen) return d.msExitFullscreen();
-}
+const SIZE_PROPS = ['width', 'height'] as const;
 
 export class FullscreenControl extends BaseControl {
   id = 'fullscreen';
   placement: Control['placement'] = { v: 'bottom', h: 'right' };
   private isFullscreen = false;
-  private screenW = 0;
-  private screenH = 0;
+  /** Inline sizes replaced while in fullscreen, to put back on exit. */
+  private readonly sizes = new Map<HTMLElement, InlineSize>();
 
   protected build(): HTMLElement {
     const core = this.core;
@@ -77,44 +41,43 @@ export class FullscreenControl extends BaseControl {
       btn.title = on ? labels.exitFullscreen : labels.fullscreen;
     };
 
-    const resize = (width?: number, height?: number) => {
-      const container = this.resolveFullscreenContainer();
+    const fill = () => {
       const video = this.resolveFullscreenVideoEl();
       // For iframe engines the video element is hidden; also resize its parent (.op-media)
       // so the iframe (position:absolute inside it) fills the fullscreen viewport.
-      const mediaContainer = (video as HTMLElement | null)?.parentElement ?? null;
-
-      if (width) {
-        container.style.width = '100%';
-        if (video) video.style.width = '100%';
-        if (mediaContainer && mediaContainer !== container) mediaContainer.style.width = '100%';
-      } else {
-        container.style.removeProperty('width');
-        if (video) video.style.removeProperty('width');
-        if (mediaContainer && mediaContainer !== container) mediaContainer.style.removeProperty('width');
-      }
-
-      if (height) {
-        container.style.height = '100%';
-        if (video) video.style.height = '100%';
-        if (mediaContainer && mediaContainer !== container) mediaContainer.style.height = '100%';
-      } else {
-        container.style.removeProperty('height');
-        if (video) video.style.removeProperty('height');
-        if (mediaContainer && mediaContainer !== container) mediaContainer.style.removeProperty('height');
+      for (const el of [this.resolveFullscreenContainer(), video, video?.parentElement]) {
+        if (!el || this.sizes.has(el)) continue;
+        const read = (prop: string) => ({
+          value: el.style.getPropertyValue(prop),
+          priority: el.style.getPropertyPriority(prop),
+        });
+        this.sizes.set(el, { width: read('width'), height: read('height') });
+        for (const prop of SIZE_PROPS) el.style.setProperty(prop, '100%');
       }
     };
+
+    const restore = () => {
+      for (const [el, size] of this.sizes) {
+        for (const prop of SIZE_PROPS) el.style.setProperty(prop, size[prop].value, size[prop].priority);
+      }
+      this.sizes.clear();
+    };
+    this.dispose.add(restore);
 
     const sync = () => {
       const fsEl = getFullscreenElement();
       const container = this.resolveFullscreenContainer();
-      const now = !!fsEl && (fsEl === container || fsEl.contains?.(container));
+      const now = !!fsEl && (fsEl === container || fsEl.contains(container));
 
       setFullscreenData(now);
-      if (now) document.body.classList.add('op-fullscreen__on');
-      else document.body.classList.remove('op-fullscreen__on');
+      // Every player on the page runs this, so it must not depend on whether it's this one in fullscreen.
+      const anyPlayer = now || !!(fsEl?.closest('.op-player') || fsEl?.querySelector('.op-player'));
+      document.body.classList.toggle('op-fullscreen__on', anyPlayer);
 
-      resize(now ? this.screenW : undefined, now ? this.screenH : undefined);
+      if (now) fill();
+      else restore();
+
+      if (now !== this.isFullscreen) announce(now ? labels.enterFullscreen : labels.exitFullscreen);
       this.isFullscreen = now;
     };
 
@@ -137,16 +100,12 @@ export class FullscreenControl extends BaseControl {
       'click',
       async (e: Event) => {
         const me = e as MouseEvent;
-        this.screenW = window.screen.width;
-        this.screenH = window.screen.height;
-
         if (getFullscreenElement()) {
           exitFullscreen();
           return;
         }
 
-        const container = this.resolveFullscreenContainer();
-        requestFullscreen(container);
+        requestFullscreen(this.resolveFullscreenContainer(), this.resolveFullscreenVideoEl());
 
         try {
           await (window.screen.orientation as LockableOrientation)?.lock('landscape');
@@ -160,11 +119,7 @@ export class FullscreenControl extends BaseControl {
       EVENT_OPTIONS
     );
 
-    this.onPlayer('player:fullscreenchange', () => {
-      const key = getFullscreenElement() ? 'enterFullscreen' : 'exitFullscreen';
-      announce(labels[key] ?? key);
-    });
-
+    this.isFullscreen = false;
     sync();
     return btn;
   }
