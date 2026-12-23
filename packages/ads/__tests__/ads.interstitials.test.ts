@@ -411,6 +411,7 @@ describe('AdsPlugin — HLS Interstitials', () => {
     expect(startBreak).not.toHaveBeenCalled();
 
     engine.fire({ type: 'end', id: 'ad-1' });
+    video.dispatchEvent(new Event('seeked')); // hls.js moves the content back to its position
     video.dispatchEvent(new Event('timeupdate'));
     expect(startBreak).toHaveBeenCalledWith(expect.objectContaining({ id: 'mid' }), 'midroll', undefined);
     plugin.destroy();

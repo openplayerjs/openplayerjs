@@ -121,6 +121,7 @@ export class AdsPlugin implements PlayerPlugin {
     // AdsPlugin's own methods — enabling jest.spyOn(plugin, 'startBreak') etc.
     if (this.csai) {
       this.csai.contentSuspended = () => !!this.interstitialBridge?.isPlaying();
+      this.csai.contentClockSuspended = () => !!this.interstitialBridge?.hasOwnClock();
       this.csai._dispatchStartBreak = (b, kind, opts) => this.startBreak(b, kind, opts);
       this.csai._dispatchStartBreakGroup = (breaks, kind) => this.startBreakGroup(breaks, kind);
       this.csai._dispatchPlayBreakFromVast = (...args) => this.playBreakFromVast(...args);

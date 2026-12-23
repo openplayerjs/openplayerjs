@@ -218,6 +218,21 @@ test.describe('Ads — HLS Interstitials', () => {
     expect((await clock(page)).rewind).toBeLessThan(1);
   });
 
+  test('a once: false mid-roll does not play again when an interstitial gives the <video> back', async ({ page }) => {
+    const source = { type: 'VAST', src: 'https://ads.test/tag.xml' };
+    const breaks = [
+      { id: 'pre', at: 'preroll', source },
+      { id: 'mid', at: 2, once: false, source },
+    ];
+    const order = names(await playToEnd(page, `ads=${encodeURIComponent(JSON.stringify({ breaks }))}`));
+    expect(order.filter((n) => n.startsWith('ads:break:start'))).toEqual([
+      'ads:break:start pre',
+      'ads:break:start mid',
+      'ads:break:start break-uri',
+      'ads:break:start break-list',
+    ]);
+  });
+
   test('interstitials play with preload="none"', async ({ page }) => {
     const order = names(await playToEnd(page, 'preload=none'));
     expect(await page.locator('#player').evaluate((v: HTMLVideoElement) => v.preload)).toBe('none');

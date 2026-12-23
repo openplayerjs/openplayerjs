@@ -171,6 +171,28 @@ test('content is not held any longer when the last ad of a group is refused the 
   expect(t.contentPlays()).toBe(true);
 });
 
+test('content stays held for the next ad of a group when one before it is refused the playback lease', async () => {
+  const tags = pendingTags();
+  const breaks = ['a', 'b', 'c'].map((id) => ({ id, at: 5, source: vast(id) }));
+  const t = setup({ interceptPlayForPreroll: true, breaks });
+  await t.contentAt(5);
+  tags[0].resolve(linearVast());
+  await flush();
+  await t.endAd();
+  t.ctx.leases.acquire('playback', 'cast');
+  tags[1].resolve(linearVast());
+  await flush();
+  t.ctx.leases.release('playback', 'cast');
+  expect(tags).toHaveLength(3);
+  t.bus.emit('cmd:play');
+  await flush();
+  expect(t.contentPlays()).toBe(false);
+
+  tags[2].reject(new Error('no ad'));
+  await flush();
+  expect(t.contentPlays()).toBe(true);
+});
+
 test('content stays held between waterfall sources when one is refused the playback lease', async () => {
   const tags = pendingTags();
   const t = setup({ breaks: [{ at: 'preroll', sources: [vast('a'), vast('b')] }] });

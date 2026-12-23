@@ -136,11 +136,46 @@ test('an interstitial in the content <video> does not re-arm a once: false mid-r
   t.bus.emit('cmd:play');
   await flush();
 
+  // hls.js ends the interstitial, then attaches the content at 0, plays it and seeks to where it was.
   engine.onInterstitial?.({ type: 'end', id: 'i' });
+  t.media.dispatchEvent(new Event('play'));
+  await t.contentAt(0);
+  t.media.currentTime = 60;
+  t.media.dispatchEvent(new Event('seeked'));
   await t.contentAt(61);
   expect(adVideo()).toBeNull();
   expect(t.payloads('ads:requested')).toHaveLength(1);
+
+  // A seek back by the viewer counts again.
+  await t.contentAt(10);
+  await t.contentAt(30);
+  expect(await t.endAd()).toBe(true);
 });
+
+test.each(['playing', 'ended', 'source:set'])(
+  'the content has its clock back after an interstitial on %s',
+  async (by) => {
+    const engine: InterstitialSource & { canPlay(): boolean } = { canPlay: () => false };
+    const t = setupAds({ breaks: [{ at: 5, once: false, source: vast('m') }] }, { getPlugin: () => engine });
+    await t.contentAt(60);
+    await t.endAd();
+    engine.onInterstitial?.({
+      type: 'start',
+      id: 'i',
+      startTime: 60,
+      duration: 10,
+      assetCount: 1,
+      restrictions: { skip: false, jump: false },
+    });
+    t.media.currentTime = 0;
+    engine.onInterstitial?.({ type: 'end', id: 'i' });
+    if (by === 'source:set') t.bus.emit('source:set', 'next.m3u8');
+    else t.media.dispatchEvent(new Event(by));
+    await t.contentAt(1);
+    await t.contentAt(5);
+    expect(await t.endAd()).toBe(true);
+  }
+);
 
 test('a break without once: false does not come back when the content is played again', async () => {
   const t = setupAds({ breaks: [{ at: 5, source: vast('m') }] });
