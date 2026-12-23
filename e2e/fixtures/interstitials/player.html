@@ -61,7 +61,8 @@
       window.clock.rewind = Math.max(window.clock.rewind, window.clock.last - core.currentTime);
       window.clock.last = core.currentTime;
       const d = Math.round(core.duration);
-      if (!window.clock.durations.includes(d)) window.clock.durations.push(d);
+      // NaN until the metadata has loaded.
+      if (!Number.isNaN(d) && !window.clock.durations.includes(d)) window.clock.durations.push(d);
     });
     createUI(core, media, buildControls({
       top: ['progress'],

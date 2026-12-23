@@ -31,8 +31,9 @@ class SimidProtocol {
     this.target_ = window.parent;
 
     // Modified for this repo (see README.md): post to the embedding page's origin only.
-    // The player's iframe sends no referrer. `ancestorOrigins` is Chromium and WebKit only.
-    this.targetOrigin_ = window.location.ancestorOrigins?.[0] ?? window.location.origin;
+    // The player's iframe sends no referrer, so `ancestorOrigins` is "null" in Firefox;
+    // e2e/helpers/ads.ts sets `embedderOrigin` instead.
+    this.targetOrigin_ = window.embedderOrigin;
 
     // Modified for this repo: a Map, so a message id cannot name an inherited property.
     this.resolutionListeners_ = new Map();

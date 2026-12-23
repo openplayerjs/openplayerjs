@@ -10,7 +10,7 @@ images it references (`../media/*.jpg`) are not, and answer 404.
 
 The creatives are unedited. `simid_protocol.js` has two changes, marked in the file, that clear CodeQL alerts:
 
-- it posts to the embedding page's origin (from `location.ancestorOrigins`, so these creatives do not work in Firefox) instead of `'*'`;
+- it posts to the embedding page's origin (the `embedderOrigin` that `e2e/helpers/ads.ts` sets) instead of `'*'`;
 - it keeps pending resolve/reject callbacks in a `Map`, so a message id cannot name an inherited property.
 
 `e2e/helpers/ads.ts` serves this folder at `https://creative.test/simid/`.
