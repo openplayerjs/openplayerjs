@@ -144,3 +144,44 @@ describe('a non-linear ad over the content', () => {
     expect(t.contentPlays()).toBe(true);
   });
 });
+
+test('content is not held any longer when the last ad of a group is refused the playback lease', async () => {
+  const tags = pendingTags();
+  const t = setup({
+    interceptPlayForPreroll: true, // as with a pre-roll in the schedule
+    breaks: [
+      { id: 'a', at: 5, source: vast('a') },
+      { id: 'b', at: 5, source: vast('b') },
+    ],
+  });
+  await t.contentAt(5);
+  tags[0].resolve(linearVast());
+  await flush();
+  await t.endAd();
+  expect(tags).toHaveLength(2);
+
+  t.ctx.leases.acquire('playback', 'cast');
+  tags[1].resolve(linearVast());
+  await flush();
+  expect(t.payloads('ads:error')).toEqual([{ reason: 'playback lease already owned', owner: 'cast' }]);
+
+  t.ctx.leases.release('playback', 'cast');
+  t.bus.emit('cmd:play');
+  await flush();
+  expect(t.contentPlays()).toBe(true);
+});
+
+test('content stays held between waterfall sources when one is refused the playback lease', async () => {
+  const tags = pendingTags();
+  const t = setup({ breaks: [{ at: 'preroll', sources: [vast('a'), vast('b')] }] });
+  t.bus.emit('cmd:play');
+  await flush();
+  t.ctx.leases.acquire('playback', 'cast');
+  tags[0].resolve(linearVast());
+  await flush();
+  t.ctx.leases.release('playback', 'cast');
+  expect(tags).toHaveLength(2);
+  t.bus.emit('cmd:play');
+  await flush();
+  expect(t.contentPlays()).toBe(false);
+});

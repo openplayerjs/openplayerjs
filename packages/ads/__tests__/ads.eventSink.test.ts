@@ -2,7 +2,7 @@
 
 /** `eventSink` and event payloads for client-side ads, and where CSAI options are read from. */
 
-import type { AdLifecycleEvent } from '../src/types';
+import type { AdLifecycleEvent, ScteSource } from '../src/types';
 import { adVideo, flush, linearVast, nonLinearVast, setupAds } from './mocks/harness';
 import { trackerInstances, vastGetMock } from './mocks/vast-client';
 
@@ -140,4 +140,30 @@ describe('CSAI options inside `hybrid`', () => {
     const { plugin } = setupAds({ adDelivery: 'csai', hybrid: { ...required, labels: { skip: 'hybrid' } } });
     expect(resolved(plugin).labels.skip).toBeUndefined();
   });
+});
+
+test('a resolveScteUrl that fails is an error of its own cue, not of the break before it', async () => {
+  const sink = jest.fn<void, [AdLifecycleEvent]>();
+  const scteSource: ScteSource = {};
+  const resolveScteUrl = jest
+    .fn<Promise<string>, []>()
+    .mockResolvedValueOnce('https://ads.test/ok')
+    .mockRejectedValueOnce(new Error('decision service down'));
+  vastGetMock.mockResolvedValue(linearVast());
+  const t = setupAds({ adDelivery: 'hybrid', hybrid: { scteSource, resolveScteUrl, eventSink: sink } });
+  scteSource.onCue?.({ id: 'a', scte35Out: '' });
+  await flush();
+  await t.endAd();
+  sink.mockClear();
+
+  scteSource.onCue?.({ id: 'b', scte35Out: '' });
+  await flush();
+  expect(t.payloads('ads:error')).toEqual([expect.objectContaining({ message: 'decision service down' })]);
+  expect(sink.mock.calls.map(([e]) => e)).toEqual([
+    expect.objectContaining({
+      type: 'error',
+      breakId: 'b',
+      metadata: expect.objectContaining({ message: 'decision service down' }),
+    }),
+  ]);
 });

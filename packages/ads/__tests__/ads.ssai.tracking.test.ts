@@ -352,3 +352,20 @@ test('a pre-roll at 0 is reported although the first timeupdate comes later', as
   expect(urls).toContain('https://t.test/pre/a/impression');
   expect(urls).toContain('https://t.test/pre/breakStart');
 });
+
+test.each([[[30.2]], [[29, 30.2]]])(
+  'metadata arriving after seeks to %j made before playback waits for it',
+  async (seeks) => {
+    let resolve!: (l: SsaiAvailList) => void;
+    const s = setup({ fetch: jest.fn(() => new Promise<SsaiAvailList>((r) => (resolve = r))) });
+    seeks.forEach((to) => s.seek(to));
+    resolve({ avails: [avail('x', 30)] });
+    await flush();
+    expect(s.beacons()).toEqual([]);
+
+    s.media.dispatchEvent(new Event('playing'));
+    s.media.currentTime = 30.4;
+    s.media.dispatchEvent(new Event('timeupdate'));
+    expect(s.beacons()).toEqual(['x/breakStart', 'x/a/impression', 'x/a/start']);
+  }
+);

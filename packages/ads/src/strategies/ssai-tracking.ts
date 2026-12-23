@@ -97,6 +97,8 @@ export class SsaiBeaconTracker {
   private playedFrom: number | undefined;
   private lastTime: number | undefined;
   private seeking = false;
+  /** Playback has been seen: before that, seeks only choose where it begins, and no point is crossed. */
+  private started = false;
   private generation = 0;
   private timer: ReturnType<typeof setInterval> | undefined;
 
@@ -115,7 +117,9 @@ export class SsaiBeaconTracker {
   }
 
   onPlaying(t: number): void {
-    if (!this.seeking) this.playedFrom ??= t - START_SLACK_S;
+    if (this.seeking) return;
+    this.started = true;
+    this.playedFrom ??= t - START_SLACK_S;
   }
 
   onTimeUpdate(t: number): void {
@@ -142,9 +146,9 @@ export class SsaiBeaconTracker {
     this.seeking = false;
     const from = this.lastTime;
     // Before anything played, this is an engine or `startTime` choosing where playback begins.
-    this.playedFrom = from === undefined ? target - START_SLACK_S : target;
+    this.playedFrom = this.started ? target : target - START_SLACK_S;
     this.lastTime = target;
-    if (from === undefined) return;
+    if (!this.started || from === undefined) return;
     const left = (s: Span | undefined) =>
       s !== undefined && from >= s.start && from < s.end && (target < s.start - SEEK_SLACK_S || target >= s.end);
     for (const p of this.points) {
@@ -167,6 +171,7 @@ export class SsaiBeaconTracker {
     this.playedFrom = undefined;
     this.lastTime = undefined;
     this.seeking = false;
+    this.started = false;
   }
 
   private async refresh(src: string, gen: number): Promise<void> {
@@ -178,7 +183,7 @@ export class SsaiBeaconTracker {
     }
     if (gen !== this.generation || !list) return;
     this.points = toPoints(list);
-    if (this.lastTime !== undefined) this.onTimeUpdate(this.lastTime);
+    if (this.started && this.lastTime !== undefined) this.onTimeUpdate(this.lastTime);
   }
 
   private async fetchList(src: string): Promise<SsaiAvailList | null> {

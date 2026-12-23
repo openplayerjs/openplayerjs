@@ -2,6 +2,7 @@
 
 /** Which breaks play, how often, and whether the content plays after them. */
 
+import type { InterstitialSource } from '../src/types';
 import { adVideo, flush, linearVast, nonLinearVast, setupAds } from './mocks/harness';
 import { vastGetMock } from './mocks/vast-client';
 
@@ -109,6 +110,36 @@ describe('once: false', () => {
     expect(await t.endAd()).toBe(true);
     expect(adVideo()).toBeNull();
   });
+});
+
+test('an interstitial in the content <video> does not re-arm a once: false mid-roll', async () => {
+  const engine: InterstitialSource & { canPlay(): boolean } = { canPlay: () => false };
+  const t = setupAds(
+    { interceptPlayForPreroll: true, breaks: [{ at: 30, once: false, source: vast('m') }] },
+    { getPlugin: () => engine }
+  );
+  await t.contentAt(30);
+  expect(await t.endAd()).toBe(true);
+  await t.contentAt(60);
+
+  // The <video> now has the clock of the interstitial's asset.
+  engine.onInterstitial?.({
+    type: 'start',
+    id: 'i',
+    startTime: 60,
+    duration: 10,
+    assetCount: 1,
+    restrictions: { skip: false, jump: false },
+  });
+  t.media.currentTime = 0;
+  t.media.dispatchEvent(new Event('play'));
+  t.bus.emit('cmd:play');
+  await flush();
+
+  engine.onInterstitial?.({ type: 'end', id: 'i' });
+  await t.contentAt(61);
+  expect(adVideo()).toBeNull();
+  expect(t.payloads('ads:requested')).toHaveLength(1);
 });
 
 test('a break without once: false does not come back when the content is played again', async () => {

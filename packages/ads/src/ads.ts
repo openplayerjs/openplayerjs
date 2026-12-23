@@ -198,6 +198,7 @@ export class AdsPlugin implements PlayerPlugin {
           { kind: 'url', value: url },
           { kind: 'midroll', id: cue.id, sourceType: this.csai?.scheduler?.inferSourceTypeForUrl(url) }
         ),
+      onError: (error, cue) => this.csai?.reportCueError(cue.id, error),
     });
   }
 

@@ -482,6 +482,15 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     }
   }
 
+  /** @internal An SCTE-35 cue that never got as far as a break: `eventSink` gets the error under the cue's id. */
+  reportCueError(id: string, error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error);
+    const current = this.sinkBreak;
+    this.sinkBreak = { id, clean: false };
+    this.bus.emit('ads:error', { message, error });
+    this.sinkBreak = current;
+  }
+
   // ─── Public API ───────────────────────────────────────────────────────────
 
   async playAds(vastUrl: string): Promise<boolean> {
@@ -575,7 +584,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     };
 
     const onPlayIntent = () => {
-      if (!this.isBusy()) this.scheduler.contentPlays(media.currentTime || 0, media.ended);
+      if (!this.isBusy() && !this.contentSuspended()) this.scheduler.contentPlays(media.currentTime || 0, media.ended);
       maybeStartDeferredVmap();
       const generation = this.sourceGeneration;
       const vmapWasPending = this.scheduler.vmapPending;
@@ -910,7 +919,11 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       }
 
       this.emitLoaded(meta, pod.length);
-      if (!this.pauseContentAndAcquireLease(media)) return false;
+      if (!this.pauseContentAndAcquireLease(media)) {
+        // Nothing will finish this break. With another waterfall source to try, the content is still held for it.
+        if (!opts?.suppressResumeOnError) this.contentHeld = false;
+        return false;
+      }
       this.active = true;
 
       for (let i = 0; i < pod.length; i++) {

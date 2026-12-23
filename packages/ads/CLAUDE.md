@@ -48,7 +48,7 @@ Opt-out: unset means `true`. The default is set during config normalization in `
 
 `cmd:play` is emitted synchronously by `Core.play()` before any `await`. The preroll interceptor must not `await` anything before acquiring the playback lease or pausing content, or it will miss the user-gesture window.
 
-The engine's own `cmd:play` handler can run after the interceptor and start the content anyway, and a viewer can press play again while the pre-roll loads. `contentHeld` keeps the content paused on every `cmd:play` and native `play` until the break resumes it, and must be cleared before that `cmd:play` is emitted: `startingBreak` is still true then. It stays set between waterfall sources, and from a linear ad to the next break of its group. A mid-roll does not hold the content while it loads.
+The engine's own `cmd:play` handler can run after the interceptor and start the content anyway, and a viewer can press play again while the pre-roll loads. `contentHeld` keeps the content paused on every `cmd:play` and native `play` until the break resumes it, and must be cleared before that `cmd:play` is emitted: `startingBreak` is still true then. It stays set between waterfall sources, and from a linear ad to the next break of its group. A mid-roll does not hold the content while it loads. A break that is refused the playback lease never reaches `finish()`, so it clears `contentHeld` itself.
 
 An ad's `play()` can be pending for a while (WebKit), and a pause then rejects it with `AbortError`. `startAdPlayback()` must not take that for refused autoplay, or it restarts the ad muted.
 
@@ -72,13 +72,13 @@ Whether content resumes is decided by `resumeAfter` alone (`resumeContent`, neve
 
 ### eventSink
 
-CSAI reports through `reportToSink()`, called by `PluginBus` for every event the strategy emits, so interstitial events on the shared bus are not reported twice. `complete` needs a break with no skipped or failed ad.
+CSAI reports through `reportToSink()`, called by `PluginBus` for every event the strategy emits, so interstitial events on the shared bus are not reported twice. `complete` needs a break with no skipped or failed ad. `ScteBridge` errors go through `reportCueError()`, never straight to `ctx.events`, or the sink misses them.
 
 ### playedBreaks deduplication
 
 `playedBreaks.add(id)` is called after `startBreak()` regardless of success. This prevents infinite retry on VAST error.
 
-Go through `scheduler.markPlayed()`/`isSpent()`, never `playedBreaks` directly: a `once: false` break is held in `playedThisPass` until the playhead is before its cue point again, or the ended content is replayed (`contentPlays()`: the play button rewinds before it plays, so `media.ended` is already false; locked by `e2e/ads-break-repeat.spec.ts`). Otherwise it is due again as soon as it ends. `startBreakGroup` drops spent and duplicate breaks first, because only its last break resumes the content.
+Go through `scheduler.markPlayed()`/`isSpent()`, never `playedBreaks` directly: a `once: false` break is held in `playedThisPass` until the playhead is before its cue point again, or the ended content is replayed (`contentPlays()`: the play button rewinds before it plays, so `media.ended` is already false; locked by `e2e/ads-break-repeat.spec.ts`). Otherwise it is due again as soon as it ends. Never give the scheduler the `<video>` clock while `contentSuspended()`: it is an interstitial's. `startBreakGroup` drops spent and duplicate breaks first, because only its last break resumes the content.
 
 ### `playBreakFromVast` microtask timing
 
@@ -147,7 +147,7 @@ All ad events (`ads:X`) are emitted on the **shared EventBus** (`ctx.events`) re
 
 `SsaiBeaconTracker` is created only when `ssai.tracking` is set, so default SSAI makes no requests. It runs on the tracking metadata's own timeline, independent of the cues, and emits no events. Rules (locked by `ads.ssai.tracking.test.ts`):
 
-- Playback is first seen after the playhead moved (Chromium: up to 0.25 s), so `START_SLACK_S` before that point counts as played. Test with a first `timeupdate` above 0.
+- Playback is first seen after the playhead moved (Chromium: up to 0.25 s), so `START_SLACK_S` before that point counts as played. Test with a first `timeupdate` above 0. Seeks made before playback only move that point: metadata arriving then fires nothing (`started`).
 - A point fires when continuous playback crosses it: from where playback began (load or last `seeked`) up to `currentTime`, so metadata that lands after the crossing (live) still fires.
 - `timeupdate` between `seeking` and `seeked` is ignored: browsers fire one at the target before `seeked`, which would fire everything jumped over.
 - On `seeked`, points jumped over forward, and the rest of an ad or avail the playhead left (outside `[start - 0.5 s, end)`), are marked done for good.
