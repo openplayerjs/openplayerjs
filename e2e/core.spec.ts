@@ -1,29 +1,8 @@
 // eslint-disable-next-line import/no-extraneous-dependencies
-import { expect, test, type Page } from '@playwright/test';
-import { readFileSync } from 'node:fs';
+import { expect, test } from '@playwright/test';
+import { serveStream } from './helpers/player';
 
 const PAGE = '/examples/core.html';
-const FIXTURES = '/e2e/fixtures/interstitials';
-
-/**
- * Answers the page's stream with a small local one that has two levels. The page pins the highest level: with
- * several tests playing the real stream's 1080p at once, they took 9 to 20 s or timed out on CI's macOS runners.
- */
-async function serveStream(page: Page): Promise<void> {
-  const levels = ['#EXTM3U', '#EXT-X-STREAM-INF:BANDWIDTH=80000,RESOLUTION=160x90', 'level.m3u8?low'];
-  levels.push('#EXT-X-STREAM-INF:BANDWIDTH=160000,RESOLUTION=320x180', 'level.m3u8?high');
-  await page.route('https://test-streams.mux.dev/**', (route) => {
-    const url = new URL(route.request().url());
-    const level = readFileSync(`.${FIXTURES}/primary.m3u8`, 'utf8')
-      .replace(/^#EXT-X-DATERANGE.*\n/gm, '')
-      .replace(/^content-/gm, `${new URL(page.url()).origin}${FIXTURES}/content-`);
-    return route.fulfill({
-      contentType: 'application/vnd.apple.mpegurl',
-      headers: { 'access-control-allow-origin': '*' },
-      body: url.pathname.endsWith('/level.m3u8') ? level : levels.join('\n'),
-    });
-  });
-}
 
 // ─── suite ───────────────────────────────────────────────────────────────────
 

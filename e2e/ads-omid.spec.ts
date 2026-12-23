@@ -119,7 +119,9 @@ test.describe("Ads — OMID with IAB's Session Client", () => {
     await expect.poll(async () => methods(await omidCalls(page))).toContain('volumeChange');
 
     const calls = await omidCalls(page);
-    expect(after(calls, 'start').slice(0, 4)).toEqual(['start', 'pause', 'resume', 'volumeChange']);
+    // On a slow machine, the ad gets further before each click.
+    const reported = after(calls, 'start').filter((name) => !/Quartile|midpoint/.test(name));
+    expect(reported.slice(0, 4)).toEqual(['start', 'pause', 'resume', 'volumeChange']);
     expect(calls.find((c) => c.method === 'volumeChange')?.args).toEqual([0]);
   });
 

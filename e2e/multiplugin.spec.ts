@@ -1,9 +1,19 @@
 // eslint-disable-next-line import/no-extraneous-dependencies
 import { expect, test } from '@playwright/test';
-import { clickPause, clickPlay, loadExample, openSettings, openSubmenu, sel, waitForPlayback } from './helpers/player';
+import {
+  clickPause,
+  clickPlay,
+  loadExample,
+  openSettings,
+  openSubmenu,
+  sel,
+  serveStream,
+  waitForPlayback,
+} from './helpers/player';
 
 test.describe('Multi-plugin — chapters + HLS', () => {
   test.beforeEach(async ({ page }) => {
+    await serveStream(page);
     await loadExample(page, '/examples/multiplugin.html');
   });
 
