@@ -132,7 +132,7 @@ jobs:
             --jq "[.[] | select(.body | startswith(\"$MARKER\"))][0].id")
 
           if [ -n "$EXISTING_ID" ] && [ "$EXISTING_ID" != "null" ]; then
-            gh api -X PATCH "repos/$REPO/issues/comments/$EXISTING_ID" -f body=@"$RUNNER_TEMP/comment-body.md"
+            gh api -X PATCH "repos/$REPO/issues/comments/$EXISTING_ID" -F body=@"$RUNNER_TEMP/comment-body.md"
           else
             gh pr comment "$PR_NUMBER" --repo "$REPO" --body-file "$RUNNER_TEMP/comment-body.md"
           fi

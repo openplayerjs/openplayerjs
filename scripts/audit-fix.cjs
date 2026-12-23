@@ -34,7 +34,8 @@
  *      widened in place. A package that already has a bare entry is left for a human,
  *      since converting it could drop a pin another advisory relies on. The edit is
  *      line-based, so comments and alphabetical order are preserved.
- *   5. Runs `pnpm install`, then re-runs `pnpm audit` to confirm the advisory is gone.
+ *   5. Runs `pnpm install --no-frozen-lockfile` (in CI a plain install refuses to write the
+ *      new overrides to the lockfile), then re-runs `pnpm audit` to confirm the advisory is gone.
  *      If pnpm's `minimumReleaseAge` supply-chain cooldown blocks the resolved version,
  *      that surfaces as an install failure here — this script does NOT add cooldown
  *      exclusions itself; that policy is a deliberate human decision (see
@@ -97,6 +98,12 @@ function runAudit() {
 
 function highOrCriticalAdvisories(auditResult) {
   return Object.values(auditResult.advisories || {}).filter(a => SEVERITY_GATE.has(a.severity));
+}
+
+/** True when the finding is only about the pnpm version pinned in package.json, which `overrides` can't change. */
+function isPinnedPackageManager(advisory) {
+  const paths = (advisory.findings || []).flatMap(f => f.paths || []);
+  return paths.length > 0 && paths.every(p => p.startsWith('packageManagerDependencies>'));
 }
 
 // ─── Minimal semver (no prerelease/build metadata support — not needed here) ──
@@ -412,6 +419,14 @@ function main() {
       continue;
     }
 
+    if (isPinnedPackageManager(advisory)) {
+      skipped.push({
+        ...meta,
+        reason: `the package manager itself (patched: ${patchedRange}) — bump \`packageManager\` and \`engines.${pkgName}\` in package.json, an override can't change it`,
+      });
+      continue;
+    }
+
     const dependents = directPublishedDependents(pkgName);
     if (dependents.length > 0) {
       skipped.push({
@@ -469,15 +484,18 @@ function main() {
 
   info('Reinstalling...');
   try {
-    sh('pnpm', ['install']);
+    sh('pnpm', ['install', '--no-frozen-lockfile']);
   } catch (err) {
+    const output = String(err.stdout || err.message);
+    const code = /ERR_PNPM_\w+/.exec(output)?.[0] ?? 'see job log';
     fail(
-      'pnpm install failed after applying overrides. A resolved version may be blocked by ' +
+      `pnpm install failed after applying overrides (${code}). ` +
+        'A resolved version may be blocked by ' +
         'the minimumReleaseAge supply-chain cooldown in pnpm-workspace.yaml — that is ' +
         'intentional and must be resolved by a human (do not add a cooldown exclusion to ' +
         'bypass it), not auto-overridden.',
     );
-    process.stderr.write(String(err.stdout || err.message) + '\n');
+    process.stderr.write(output + '\n');
     // updateOverrides() already wrote pnpm-workspace.yaml above; pnpm may also have
     // partially rewritten pnpm-lock.yaml before failing. Neither edit was verified, so
     // revert both to their committed state — otherwise a summary reporting `fixed: []`
@@ -489,7 +507,7 @@ function main() {
     } catch (revertErr) {
       fail(`Also failed to revert pnpm-workspace.yaml/pnpm-lock.yaml: ${revertErr.message}`);
     }
-    writeSummary({ clean: false, fixed: [], skipped: [...skipped, ...fixed.map(f => ({ ...f, reason: 'pnpm install failed post-override (see job log)' }))] });
+    writeSummary({ clean: false, fixed: [], skipped: [...skipped, ...fixed.map(f => ({ ...f, reason: `pnpm install failed post-override (${code})` }))] });
     process.exit(1);
   }
 
