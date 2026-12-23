@@ -11,7 +11,7 @@ export const flush = async (times = 80) => {
 export const adVideo = () => document.querySelector<HTMLVideoElement>('video.op-ads__media');
 
 /** An AdsPlugin on a real event bus and lease, with every emitted event recorded. */
-export function setupAds(config: AdsPluginConfig, core: { userInteracted?: boolean } = {}) {
+export function setupAds(config: AdsPluginConfig, core: { userInteracted?: boolean; getPlugin?: () => unknown } = {}) {
   document.body.innerHTML = '';
   const media = document.createElement('video');
   document.body.appendChild(media);

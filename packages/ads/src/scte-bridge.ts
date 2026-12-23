@@ -9,6 +9,8 @@ export type ScteBridgeDeps = {
   isBusy(): boolean;
   /** Plays the VAST tag as the break `cue.id`; resolves true when an ad played. */
   play(url: string, cue: ScteOutCue): Promise<boolean>;
+  /** The cue's URL could not be resolved, or playing it threw. */
+  onError(error: unknown, cue: ScteOutCue): void;
   /** Seconds of slack around a cue's start time. */
   tolerance: number;
 };
@@ -113,8 +115,7 @@ export class ScteBridge {
       if (played && generation === this.generation) this.skipBreak(cue);
     } catch (error) {
       if (generation !== this.generation) return;
-      const message = error instanceof Error ? error.message : String(error);
-      this.ctx.events.emit('ads:error', { message, error });
+      this.deps.onError(error, cue);
     } finally {
       if (generation === this.generation) {
         this.playing = false;

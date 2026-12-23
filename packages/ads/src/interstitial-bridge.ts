@@ -7,6 +7,8 @@ const OVERLAY_ID = 'ads-interstitial';
 const KIND = 'interstitial';
 /** An asset that ends this close to its duration played to the end. */
 const COMPLETE_SLACK_S = 0.5;
+/** The content may resume this far before the interstitial's start. */
+const RESUME_SLACK_S = 0.5;
 
 type OpenAd = {
   index: number;
@@ -35,6 +37,8 @@ export type InterstitialBridgeDeps = {
 export class InterstitialBridge {
   private open?: OpenBreak;
   private overlayShown = false;
+  /** Start of the interstitial that just ended, until the content is seen to have the `<video>` back. */
+  private returningTo?: number;
   private readonly unsubs: (() => void)[] = [];
 
   constructor(
@@ -56,12 +60,20 @@ export class InterstitialBridge {
       const tick = () => this.tick();
       media.addEventListener('timeupdate', tick);
       media.addEventListener('playing', tick);
+      const returned = () => (this.returningTo = undefined);
+      for (const type of ['seeked', 'playing', 'ended']) media.addEventListener(type, returned);
       this.unsubs.push(() => {
         media.removeEventListener('timeupdate', tick);
         media.removeEventListener('playing', tick);
+        for (const type of ['seeked', 'playing', 'ended']) media.removeEventListener(type, returned);
       });
     }
-    this.unsubs.push(ctx.events.on('source:set', () => this.endBreak('source')));
+    this.unsubs.push(
+      ctx.events.on('source:set', () => {
+        this.endBreak('source');
+        this.returningTo = undefined;
+      })
+    );
   }
 
   destroy(): void {
@@ -73,6 +85,16 @@ export class InterstitialBridge {
   /** True while an interstitial plays: the `<video>`'s clock may be the ad's, not the content's. */
   isPlaying(): boolean {
     return !!this.open;
+  }
+
+  /**
+   * True while the `<video>`'s clock is not the content's. hls.js ends an interstitial before it attaches the
+   * content again, which then plays from 0 until it is moved to where it was.
+   */
+  hasOwnClock(): boolean {
+    if (this.open) return true;
+    if (this.returningTo === undefined) return false;
+    return (this.ctx.core.media?.currentTime ?? 0) < this.returningTo - RESUME_SLACK_S;
   }
 
   private handle(signal: InterstitialSignal): void {
@@ -168,6 +190,7 @@ export class InterstitialBridge {
     if (!brk) return;
     this.endAd(false);
     this.open = undefined;
+    this.returningTo = brk.startTime;
     const ref = { id: brk.id, kind: KIND };
     this.ctx.events.emit('ads:break:end', { id: brk.id, kind: KIND, at: brk.startTime });
     if (reason === 'complete') {

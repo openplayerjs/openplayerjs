@@ -425,8 +425,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
   /** Maps the `ads:*` events of client-side breaks to `eventSink` entries. */
   private reportToSink(event: AdsEvent, payload: unknown): void {
-    const sink = this.cfg.eventSink;
-    if (!sink) return;
+    if (!this.cfg.eventSink) return;
     const p = (payload ?? {}) as {
       break?: { id: string } | null;
       breakId?: string;
@@ -474,12 +473,29 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         if (brk?.clean) entry = { type: 'complete', ...base };
         break;
     }
-    if (!entry) return;
+    if (entry) this.sendToSink(entry);
+  }
+
+  private sendToSink(entry: AdLifecycleEvent): void {
     try {
-      sink(entry);
+      this.cfg.eventSink?.(entry);
     } catch (err) {
       this.warn('eventSink threw', err);
     }
+  }
+
+  /** @internal An SCTE-35 cue that never got as far as a break: `eventSink` gets the error under the cue's id. */
+  reportCueError(id: string, error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error);
+    const { events, core } = this.ctx;
+    // Not through `bus`: a listener may start an ad, and the error would be reported as that ad's.
+    this.sendToSink({
+      type: 'error',
+      breakId: id,
+      contentSrc: core.media?.currentSrc || core.media?.src,
+      metadata: { message },
+    });
+    events.emit('ads:error', { message, error });
   }
 
   // ─── Public API ───────────────────────────────────────────────────────────
@@ -512,6 +528,9 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
   /** @internal Set by AdsPlugin: the `<video>` is showing an engine-played ad, so its clock and `ended` are not the content's. */
   contentSuspended: () => boolean = () => false;
+
+  /** @internal Set by AdsPlugin: like `contentSuspended`, and also until the content is back at its own position. */
+  contentClockSuspended: () => boolean = () => false;
 
   /** @internal An ad break is playing or about to. */
   isBusy(): boolean {
@@ -575,7 +594,8 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     };
 
     const onPlayIntent = () => {
-      if (!this.isBusy()) this.scheduler.contentPlays(media.currentTime || 0, media.ended);
+      if (!this.isBusy() && !this.contentClockSuspended())
+        this.scheduler.contentPlays(media.currentTime || 0, media.ended);
       maybeStartDeferredVmap();
       const generation = this.sourceGeneration;
       const vmapWasPending = this.scheduler.vmapPending;
@@ -616,7 +636,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   /** @internal */ shouldInterceptPreroll(): boolean {
     const pre = this.scheduler.getPrerollBreak();
     if (!pre) return false;
-    if (this.active || this.startingBreak || this.contentSuspended()) return false;
+    if (this.active || this.startingBreak || this.contentClockSuspended()) return false;
     const media = this.ctx.core.media;
     const t = media?.currentTime ?? 0;
     // A `once: false` preroll plays again when ended content is replayed; `getPrerollBreak` holds it until then.
@@ -633,7 +653,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     if (!content) return;
 
     const onTime = () => {
-      if (this.active || this.startingBreak || this.contentSuspended()) return;
+      if (this.active || this.startingBreak || this.contentClockSuspended()) return;
       const t = content.currentTime || 0;
       this.scheduler.contentAt(t);
       let due = this.scheduler.getDueMidrollBreaks(t);
@@ -910,7 +930,11 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       }
 
       this.emitLoaded(meta, pod.length);
-      if (!this.pauseContentAndAcquireLease(media)) return false;
+      if (!this.pauseContentAndAcquireLease(media)) {
+        // Nothing will finish this break. The content is still held for the next waterfall source or ad of the group.
+        if (!opts?.suppressResumeOnError && !opts?.suppressResumeOnSuccess) this.contentHeld = false;
+        return false;
+      }
       this.active = true;
 
       for (let i = 0; i < pod.length; i++) {
