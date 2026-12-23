@@ -21,9 +21,10 @@ jobs:
       matrix:
         browser: [chromium, firefox]
         shard: [1/2, 2/2]
-        # WebKit needs macOS for Safari's own media support, and those runners can take minutes to start: not on PRs.
+        # WebKit needs macOS for Safari's own media support, and takes too long there for PRs.
         include: ${{ fromJSON(github.event_name == 'pull_request' && '[]' || '[{"browser":"webkit","shard":"1/1"}]') }}
-    runs-on: ${{ matrix.browser == 'webkit' && 'macos-latest' || 'ubuntu-latest' }}
+    # Intel: GitHub is short of arm64 Macs, and cancels a job that gets none in 15 minutes.
+    runs-on: ${{ matrix.browser == 'webkit' && 'macos-26-intel' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - name: Checkout
