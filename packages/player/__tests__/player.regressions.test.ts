@@ -173,6 +173,9 @@ describe('keyboard', () => {
     );
     press('f');
     expect(document.fullscreenElement).toBe(wrapper);
+    // Held down, the key repeats.
+    expect(press('f', { repeat: true })).toBe(true);
+    expect(document.fullscreenElement).toBe(wrapper);
     press('f');
     expect(document.fullscreenElement).toBeNull();
   });

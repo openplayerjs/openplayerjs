@@ -140,13 +140,15 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
       // Fullscreen toggle
       case 'f':
       case 'F':
+        cancel();
+        // A held key repeats, which would go in and out of fullscreen.
+        if (e.repeat) return;
         // Use the player wrapper (keyTarget), not e.target which may be a focusable child element.
         if (getFullscreenElement()) exitFullscreen();
         else {
           const adVideo = getOverlayManager(core).active?.fullscreenVideoEl;
           requestFullscreen(keyTarget, adVideo ?? core.media);
         }
-        cancel();
         break;
 
       case 'm':
