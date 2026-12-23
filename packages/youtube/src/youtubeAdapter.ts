@@ -146,6 +146,7 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
   private container: HTMLElement | null = null;
   private autoCaptions: YTCaptionTrack | null = null;
   private readyTimer: number | undefined;
+  private ended = false;
 
   /** YT adds most methods to its player object only once it is ready; calling them earlier throws. */
   private get readyPlayer(): YTPlayer | null {
@@ -231,6 +232,8 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
           },
           onStateChange: (e) => {
             const state: IframePlaybackState = YT_STATE_MAP[e.data] ?? 'idle';
+            if (state === 'ended') this.ended = true;
+            else if (state === 'playing') this.ended = false;
             this.emit('state', state);
           },
           onError: (e) => {
@@ -285,6 +288,7 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
     this.player = null;
     this.iframeEl = null;
     this._ready = false;
+    this.ended = false;
   }
 
   destroy(): void {
@@ -314,6 +318,8 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
       }
       return;
     }
+    // YouTube only pauses when told to play at the end. Native media starts over.
+    if (this.ended) this.seekTo(0);
     this.player?.playVideo();
   }
 
@@ -323,6 +329,7 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
   }
 
   seekTo(seconds: number): void {
+    this.ended = false;
     this.readyPlayer?.seekTo(seconds, true);
   }
 

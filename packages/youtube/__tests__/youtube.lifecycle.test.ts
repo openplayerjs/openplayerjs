@@ -411,6 +411,32 @@ describe('YouTubeMediaEngine lifecycle', () => {
     expect((player as unknown as { playVideo: jest.Mock }).playVideo).toHaveBeenCalledTimes(2);
   });
 
+  test('play() starts over after the end, unless the position was changed', async () => {
+    win.YT = { Player: FakePlayer };
+    const c = await load(A);
+    const player = FakePlayer.all[0] as FakePlayer & {
+      seekTo: jest.Mock;
+      playVideo: jest.Mock;
+      getCurrentTime: unknown;
+    };
+    player.ready();
+    player.playing();
+    player.getCurrentTime = () => 300;
+    player.opts.events.onStateChange({ data: 0 });
+    expect(c.state.current).toBe('ended');
+
+    void c.play();
+    expect(player.seekTo.mock.calls).toEqual([[0, true]]);
+    expect(player.playVideo).toHaveBeenCalledTimes(1);
+
+    player.playing();
+    player.opts.events.onStateChange({ data: 0 });
+    c.currentTime = 100;
+    void c.play();
+    expect(player.seekTo).toHaveBeenCalledTimes(2);
+    expect(player.seekTo).toHaveBeenLastCalledWith(100, true);
+  });
+
   describe('container size', () => {
     /** Height of the container with the video in it, and once it is hidden. */
     const sized = (withVideo: number, hidden: number) => {
@@ -466,6 +492,17 @@ describe('YouTubeMediaEngine lifecycle', () => {
       expect(notify).toHaveBeenCalledTimes(1);
       expect(getCaptionTrackProvider(c)!.getActiveTrack()).toBe(active);
       expect(player.setOption).toHaveBeenCalledWith('captions', 'track', sent);
+    });
+
+    test("lists YouTube's default track first, even when captions start off", async () => {
+      localStorage.setItem(PREFERENCE_KEY, '');
+      const { c, player } = await ready();
+      player.track = { kind: '', languageCode: 'de', displayName: 'German' };
+      playLate(player);
+
+      const provider = getCaptionTrackProvider(c)!;
+      expect(provider.getActiveTrack()).toBeNull();
+      expect(provider.getTracks().map((t) => t.id)).toEqual(['de', 'en']);
     });
 
     test('offers auto-generated captions, which YouTube shows without listing them', async () => {

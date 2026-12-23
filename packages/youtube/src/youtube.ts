@@ -114,6 +114,8 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
     // at that point cc_load_policy:1 means captions are on, so we prime with the first track.
     // Possible values: undefined: not initialized, null: captions off, string: active track id
     let activeTrackId: string | null | undefined = undefined;
+    // The track YouTube chose for this viewer.
+    let defaultTrackId: string | null = null;
     // undefined until the UI reports a change; the controls are already on screen when it is created.
     let controlsVisible: boolean | undefined = undefined;
     const areControlsVisible = (): boolean => {
@@ -140,7 +142,12 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
     };
 
     const captionProvider: CaptionTrackProvider = {
-      getTracks: () => adapter.getAvailableCaptionTracks(),
+      // The default comes first, since that is the one the UI turns on when the viewer has chosen none.
+      getTracks: () => {
+        const tracks = adapter.getAvailableCaptionTracks();
+        const index = tracks.findIndex((t) => t.id === defaultTrackId);
+        return index > 0 ? [tracks[index], ...tracks.filter((_, i) => i !== index)] : tracks;
+      },
       getActiveTrack: () => activeTrackId ?? null,
       setTrack: (id) => {
         activeTrackId = id;
@@ -160,6 +167,7 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
           if (tracks.length > 0) {
             found = true;
             if (activeTrackId === undefined) {
+              defaultTrackId = adapter.getActiveCaptionTrack();
               // Apply persisted preference. Stored '' means user explicitly turned
               // captions off — override cc_load_policy:1 by calling setCaptionTrack(null).
               // Stored non-empty string = preferred track id. No key = honour YouTube default.
@@ -173,7 +181,7 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
                 adapter.setCaptionTrack(storedPref);
               } else {
                 // No stored preference — honour whatever YouTube is showing.
-                activeTrackId = adapter.getActiveCaptionTrack() ?? tracks[0]?.id ?? null;
+                activeTrackId = defaultTrackId ?? tracks[0]?.id ?? null;
               }
             }
             updateIframeHeight();

@@ -45,6 +45,8 @@ YouTube URLs without a video ID (channels, playlists) are refused, so that the n
 - **State mapping**: `YT.PlayerState.PLAYING → 'playing'`, `PAUSED → 'paused'`, `ENDED → 'ended'`, `BUFFERING → 'buffering'`, `CUED → 'idle'`
 - Captions: calls `setOption('captions', 'track', { languageCode })` when the `CaptionTrackProvider` registered by the engine gets `setTrack()`
 - YouTube lists the caption tracks only once playback starts, so the provider looks for them again on `playing`
+- YouTube's default caption track is listed first: the captions button turns on the first one when the viewer has chosen none
+- `play()` after the end seeks to 0 first, unless the position was changed. YouTube only pauses otherwise
 - Auto-generated captions (`kind: 'asr'`) are on by default but missing from `tracklist`; they are taken from the active `track`
 - `onAutoplayBlocked` is reported as `paused`. Otherwise the player stays in `waiting`, e.g. on iOS when loading outlasts the tap
 
