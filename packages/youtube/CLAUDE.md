@@ -34,6 +34,8 @@ YouTube playback engine. Embeds the YouTube IFrame Player API, maps its state to
 - `YT.Player` creation is deferred until `onYouTubeIframeAPIReady` fires
 - **Volume**: YT API uses 0–100; adapter normalises to/from 0–1 at all boundaries
 - **State mapping**: `YT.PlayerState.PLAYING → 'playing'`, `PAUSED → 'paused'`, `ENDED → 'ended'`, `BUFFERING → 'waiting'`, `CUED → 'idle'`
+- **The API may never load** (blocked, offline): `mount()` rejects, core reports `error`, and the next `mount()` tries again. `mount()` also stops if `destroy()` ran while the API was loading.
+- **Caption tracks are listed only once the video plays**, so the provider's `subscribe()` looks for them again on `playing`.
 - Captions: calls `setOption('captions', 'track', { languageCode })` when `cmd:setTrack` fires
 
 ## Testing patterns

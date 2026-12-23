@@ -69,16 +69,23 @@ function loadYouTubeAPI(): Promise<void> {
   if (window.YT?.Player) return Promise.resolve();
   if (apiLoadPromise) return apiLoadPromise;
 
-  apiLoadPromise = new Promise<void>((resolve) => {
+  apiLoadPromise = new Promise<void>((resolve, reject) => {
     const prev = window.onYouTubeIframeAPIReady;
     window.onYouTubeIframeAPIReady = () => {
       prev?.();
       resolve();
     };
 
-    if (!document.querySelector('script[src*="youtube.com/iframe_api"]')) {
-      const script = document.createElement('script');
-      script.src = 'https://www.youtube.com/iframe_api';
+    const existing = document.querySelector('script[src*="youtube.com/iframe_api"]');
+    const script = existing ?? document.createElement('script');
+    script.addEventListener('error', () => {
+      // A failed script never loads again: without it, the next attempt adds a new one.
+      script.remove();
+      apiLoadPromise = null;
+      reject(new Error('YouTube IFrame API could not be loaded'));
+    });
+    if (!existing) {
+      (script as HTMLScriptElement).src = 'https://www.youtube.com/iframe_api';
       document.head.appendChild(script);
     }
   });
@@ -102,6 +109,7 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
   private iframeEl: HTMLIFrameElement | null = null;
   private _ready = false;
   private _pendingPlay = false;
+  private destroyed = false;
 
   constructor(options: { videoId: string; noCookie?: boolean }) {
     this.videoId = options.videoId;
@@ -132,6 +140,8 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
 
   async mount(container: HTMLElement): Promise<void> {
     await loadYouTubeAPI();
+    // The source may have changed while the API was loading.
+    if (this.destroyed) return;
 
     // Ensure the container can act as a positioning context for the iframe.
     if (getComputedStyle(container).position === 'static') {
@@ -196,6 +206,7 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
   }
 
   destroy(): void {
+    this.destroyed = true;
     try {
       this.player?.destroy();
     } catch {

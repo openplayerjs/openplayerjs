@@ -220,16 +220,20 @@ export class Core {
     this.detectedSources = sources;
     const { engine, source: activeSource } = this.resolveMediaEngine(sources);
 
-    this.playerContext = this.createPlayerContext(activeSource);
+    const ctx = this.createPlayerContext(activeSource);
+    this.playerContext = ctx;
 
-    this.activeEngine?.detach?.(this.playerContext);
+    this.activeEngine?.detach?.(ctx);
     this.activeEngine = engine;
 
     this.emit('loadstart');
 
     this.emit('cmd:load');
 
-    this.activeEngine.attach(this.playerContext);
+    // Engines may attach asynchronously. One that fails after the source has changed has nothing left to report.
+    Promise.resolve(this.activeEngine.attach(ctx)).catch((e) => {
+      if (this.playerContext === ctx) this.events.emit('error', e as MediaError | null);
+    });
 
     // Read first: an iframe surface reports each change at once, which overwrites the cached values not yet sent.
     const { _volume: volume, _muted: muted, _playbackRate: rate, _currentTime: time } = this;
