@@ -6,6 +6,8 @@ declare global {
     YT?: {
       Player: new (el: HTMLElement, opts: YTPlayerOptions) => YTPlayer;
       PlayerState: { ENDED: 0; PLAYING: 1; PAUSED: 2; BUFFERING: 3; CUED: 5 };
+      /** While set, `iframe_api` does not request its second script. */
+      loading?: number;
     };
     onYouTubeIframeAPIReady?: () => void;
   }
@@ -44,6 +46,7 @@ type YTPlayer = {
   getDuration(): number;
   getPlayerState(): number;
   destroy(): void;
+  getIframe(): HTMLIFrameElement;
   getOption?(module: string, option: string): unknown;
   setOption?(module: string, option: string, value: unknown): void;
 };
@@ -63,20 +66,49 @@ const YT_STATE_MAP: Record<number, IframePlaybackState> = {
 
 // ─── API loader (shared singleton) ───────────────────────────────────────────
 
+const API_SCRIPT = 'script[src*="youtube.com/iframe_api"]';
+/** The API comes in two parts: `iframe_api` only inserts the script that defines `YT.Player`. */
+const API_SCRIPTS = `${API_SCRIPT}, script#www-widgetapi-script`;
+
+/** For what fires no `error`: a stalled request, or a script of the page that failed before the player existed. */
+const API_TIMEOUT_MS = 15_000;
+
 let apiLoadPromise: Promise<void> | null = null;
 
 function loadYouTubeAPI(): Promise<void> {
   if (window.YT?.Player) return Promise.resolve();
   if (apiLoadPromise) return apiLoadPromise;
 
-  apiLoadPromise = new Promise<void>((resolve) => {
+  apiLoadPromise = new Promise<void>((resolve, reject) => {
     const prev = window.onYouTubeIframeAPIReady;
-    window.onYouTubeIframeAPIReady = () => {
+    const stopWaiting = () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('error', onScriptError, true);
+    };
+    const onApiReady = () => {
+      stopWaiting();
       prev?.();
       resolve();
     };
+    const fail = () => {
+      stopWaiting();
+      // Leave nothing behind, so that the next mount() requests both scripts again. A script that is only
+      // late still runs without its tag, and the next mount() then finds the API loaded.
+      document.querySelectorAll(API_SCRIPTS).forEach((script) => script.remove());
+      if (window.YT) window.YT.loading = 0;
+      apiLoadPromise = null;
+      if (window.onYouTubeIframeAPIReady === onApiReady) window.onYouTubeIframeAPIReady = prev;
+      reject(new Error('YouTubeIframeAdapter: the YouTube IFrame API could not be loaded'));
+    };
+    // `error` does not bubble. Captured here, it also covers the second script, which the first one inserts.
+    const onScriptError = (e: Event) => {
+      if (e.target instanceof HTMLScriptElement && e.target.matches(API_SCRIPTS)) fail();
+    };
+    const timer = window.setTimeout(fail, API_TIMEOUT_MS);
+    window.onYouTubeIframeAPIReady = onApiReady;
+    document.addEventListener('error', onScriptError, true);
 
-    if (!document.querySelector('script[src*="youtube.com/iframe_api"]')) {
+    if (!document.querySelector(API_SCRIPT)) {
       const script = document.createElement('script');
       script.src = 'https://www.youtube.com/iframe_api';
       document.head.appendChild(script);
@@ -100,8 +132,15 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
   private readonly noCookie: boolean;
   private readonly handlers: HandlerSets = {};
   private iframeEl: HTMLIFrameElement | null = null;
+  private mountEl: HTMLElement | null = null;
   private _ready = false;
   private _pendingPlay = false;
+  private destroyed = false;
+
+  /** YT adds most methods to its player object only once it is ready; calling them earlier throws. */
+  private get readyPlayer(): YTPlayer | null {
+    return this._ready ? this.player : null;
+  }
 
   constructor(options: { videoId: string; noCookie?: boolean }) {
     this.videoId = options.videoId;
@@ -131,7 +170,14 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
   // ─── Lifecycle ──────────────────────────────────────────────────────────
 
   async mount(container: HTMLElement): Promise<void> {
-    await loadYouTubeAPI();
+    try {
+      await loadYouTubeAPI();
+    } catch (err) {
+      this.emit('error', err);
+      return;
+    }
+    // The source may have changed while the API was loading.
+    if (this.destroyed) return;
 
     // Ensure the container can act as a positioning context for the iframe.
     if (getComputedStyle(container).position === 'static') {
@@ -141,6 +187,7 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
     // YT.Player replaces the given element with the iframe.
     const div = document.createElement('div');
     container.appendChild(div);
+    this.mountEl = div;
 
     return new Promise<void>((resolve) => {
       const opts: YTPlayerOptions = {
@@ -159,9 +206,9 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
           onReady: () => {
             // Stretch the iframe YT created to fill the container absolutely so it
             // overlays the hidden native media element regardless of its size.
-            const iframe = container.querySelector('iframe');
+            const iframe = this.player?.getIframe();
             if (iframe) {
-              this.iframeEl = iframe as HTMLIFrameElement;
+              this.iframeEl = iframe;
               iframe.style.cssText =
                 'position:absolute;top:0;left:0;width:100%;height:100%;border:0;pointer-events:none;';
               iframe.classList.add('op-youtube-iframe');
@@ -196,11 +243,15 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
   }
 
   destroy(): void {
+    this.destroyed = true;
     try {
       this.player?.destroy();
     } catch {
       // ignore
     }
+    // YT puts the element it replaced back in the container.
+    this.mountEl?.remove();
+    this.mountEl = null;
     this.player = null;
     this.iframeEl = null;
     this._ready = false;
@@ -227,55 +278,55 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
 
   pause(): void {
     this._pendingPlay = false;
-    this.player?.pauseVideo();
+    this.readyPlayer?.pauseVideo();
   }
 
   seekTo(seconds: number): void {
-    this.player?.seekTo(seconds, true);
+    this.readyPlayer?.seekTo(seconds, true);
   }
 
   // ─── Volume ─────────────────────────────────────────────────────────────
 
   /** Accepts 0..1; YT API uses 0..100. */
   setVolume(volume01: number): void {
-    this.player?.setVolume(volume01 * 100);
+    this.readyPlayer?.setVolume(volume01 * 100);
   }
 
   /** Returns 0..1. */
   getVolume(): number {
-    return (this.player?.getVolume() ?? 100) / 100;
+    return (this.readyPlayer?.getVolume() ?? 100) / 100;
   }
 
   mute(): void {
-    this.player?.mute();
+    this.readyPlayer?.mute();
   }
 
   unmute(): void {
-    this.player?.unMute();
+    this.readyPlayer?.unMute();
   }
 
   isMuted(): boolean {
-    return this.player?.isMuted() ?? false;
+    return this.readyPlayer?.isMuted() ?? false;
   }
 
   // ─── Rate ────────────────────────────────────────────────────────────────
 
   setPlaybackRate(rate: number): void {
-    this.player?.setPlaybackRate(rate);
+    this.readyPlayer?.setPlaybackRate(rate);
   }
 
   getPlaybackRate(): number {
-    return this.player?.getPlaybackRate() ?? 1;
+    return this.readyPlayer?.getPlaybackRate() ?? 1;
   }
 
   // ─── Time ────────────────────────────────────────────────────────────────
 
   getCurrentTime(): number {
-    return this.player?.getCurrentTime() ?? 0;
+    return this.readyPlayer?.getCurrentTime() ?? 0;
   }
 
   getDuration(): number {
-    return this.player?.getDuration() ?? NaN;
+    return this.readyPlayer?.getDuration() ?? NaN;
   }
 
   // ─── Captions ────────────────────────────────────────────────────────────

@@ -14,3 +14,4 @@
 
 export { YouTubeMediaEngine } from './youtube';
 export type { YouTubeEngineConfig } from './youtube';
+export { YouTubeIframeAdapter } from './youtubeAdapter';

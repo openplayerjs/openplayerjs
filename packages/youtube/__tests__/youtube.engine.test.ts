@@ -181,6 +181,11 @@ describe('YouTubeMediaEngine', () => {
       // Non-YouTube, no type → false
       ['https://vimeo.com/123', undefined, false],
       ['https://example.com/video.mp4', undefined, false],
+      // YouTube pages without a video are left to the next engine or source
+      ['https://www.youtube.com/playlist?list=PL123', undefined, false],
+      ['https://www.youtube.com/@channel/live', undefined, false],
+      ['https://www.youtube.com/live/dQw4w9WgXcQ', undefined, true],
+      ['https://www.youtube.com/v/dQw4w9WgXcQ', undefined, true],
       ['', undefined, false],
     ])('canPlay(%s, type=%s) → %s', (src, type, expected) => {
       const source: MediaSource = { src, ...(type ? { type } : {}) };
@@ -189,20 +194,34 @@ describe('YouTubeMediaEngine', () => {
   });
 
   describe('attach()', () => {
-    test('throws when source is empty', async () => {
+    test('reports an error when source is empty', async () => {
       const engine = new YouTubeMediaEngine();
       const ctx = makeCtx(media);
       ctx.activeSource = { src: '' };
 
-      await expect(engine.attach(ctx)).rejects.toThrow('missing source URL');
+      const onError = jest.fn();
+      ctx.events.on('error', onError);
+
+      await engine.attach(ctx);
+
+      expect(onError).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringContaining('missing source URL') })
+      );
     });
 
-    test('throws when videoId cannot be parsed', async () => {
+    test('reports an error when videoId cannot be parsed', async () => {
       const engine = new YouTubeMediaEngine();
       const ctx = makeCtx(media);
       ctx.activeSource = { src: 'https://example.com/not-youtube' };
 
-      await expect(engine.attach(ctx)).rejects.toThrow('cannot parse videoId');
+      const onError = jest.fn();
+      ctx.events.on('error', onError);
+
+      await engine.attach(ctx);
+
+      expect(onError).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringContaining('cannot parse videoId') })
+      );
     });
 
     test('sets surface on ctx, hides media element, calls mount on container', async () => {
@@ -786,13 +805,20 @@ describe('YouTubeMediaEngine – extractVideoId (via attach)', () => {
     expect(opts.videoId).toBe('dQw4w9WgXcQ');
   });
 
-  test('returns null on malformed URL with no video id – attach throws', async () => {
+  test('returns null on malformed URL with no video id – attach reports an error', async () => {
     const engine = new YouTubeMediaEngine();
     const ctx = makeCtx(media);
     // A YouTube-like URL that has no recognizable video id segment
     ctx.activeSource = { src: 'https://www.youtube.com/channel/UCsomechannel' };
 
-    await expect(engine.attach(ctx)).rejects.toThrow('cannot parse videoId');
+    const onError = jest.fn();
+    ctx.events.on('error', onError);
+
+    await engine.attach(ctx);
+
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringContaining('cannot parse videoId') })
+    );
   });
 });
 
@@ -1028,6 +1054,7 @@ describe('YouTubeIframeAdapter – pending play', () => {
           getCurrentTime: jest.fn().mockReturnValue(0),
           getDuration: jest.fn().mockReturnValue(300),
           destroy: jest.fn(),
+          getIframe: jest.fn(() => document.createElement('iframe')),
         };
       }),
     };
@@ -1083,6 +1110,7 @@ describe('YouTubeIframeAdapter – pending play', () => {
           getCurrentTime: jest.fn().mockReturnValue(0),
           getDuration: jest.fn().mockReturnValue(300),
           destroy: jest.fn(),
+          getIframe: jest.fn(() => document.createElement('iframe')),
         };
       }),
     };
@@ -1130,6 +1158,7 @@ describe('YouTubeIframeAdapter – pending play', () => {
           getCurrentTime: jest.fn().mockReturnValue(0),
           getDuration: jest.fn().mockReturnValue(300),
           destroy: jest.fn(),
+          getIframe: jest.fn(() => document.createElement('iframe')),
         };
       }),
     };
@@ -1151,7 +1180,7 @@ describe('YouTubeIframeAdapter – pending play', () => {
     await mountPromise;
 
     expect(mockPlayVideo).not.toHaveBeenCalled();
-    expect(mockPauseVideo).toHaveBeenCalled(); // pauseVideo was called by pause()
+    expect(mockPauseVideo).not.toHaveBeenCalled(); // the real player has no pauseVideo() before onReady
 
     adapter.destroy();
     document.body.removeChild(container);
