@@ -722,6 +722,26 @@ describe('CaptionsControl – provider-based captions', () => {
     control.destroy();
   });
 
+  test.each([true, false])('the button stays off while there is no track to turn on (provider: %s)', (withProvider) => {
+    const player = makeCore();
+    const tracks: CaptionTrack[] = [];
+    const provider = makeProvider({ tracks, active: null });
+    if (withProvider) setCaptionTrackProvider(player, provider);
+    const control = new CaptionsControl();
+    const button = control.create(player) as HTMLButtonElement;
+
+    button.click();
+    expect(button.getAttribute('aria-pressed')).toBe('false');
+
+    if (withProvider) {
+      tracks.push(...languages);
+      button.click();
+      expect(provider._active).toBe('ar');
+    }
+
+    control.destroy();
+  });
+
   test('a language the next source does not have is not turned on', () => {
     const player = makeCore();
     setCaptionTrackProvider(player, makeProvider({ tracks: languages, active: 'en' }));
