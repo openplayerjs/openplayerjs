@@ -23,12 +23,12 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
   public readonly name = 'youtube';
   public readonly version = '1.0.0';
   public readonly capabilities: string[] = ['media-engine'];
-  public readonly priority = 50;
+  public readonly priority = 100;
 
   private readonly noCookie: boolean;
   private ytSurface: IframeMediaSurface | null = null;
   private ytAdapter: YouTubeIframeAdapter | null = null;
-  private ytCleanupControls: (() => void) | null = null;
+  private ytCleanups: (() => void)[] = [];
 
   constructor(config: YouTubeEngineConfig = {}) {
     super();
@@ -40,30 +40,48 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
     if (!url) return false;
     // Explicit MIME type declared on a <source> element takes precedence.
     if (source.type === 'video/youtube') return true;
-    return this.isYouTubeUrl(url) || this.looksLikeYouTubeId(url);
+    if (this.looksLikeYouTubeId(url)) return true;
+    // Channels, playlists, etc. are left to the next engine or source.
+    return this.isYouTubeUrl(url) && this.extractVideoId(url) !== null;
   }
 
   async attach(ctx: MediaEngineContext): Promise<void> {
     const urlOrId = ctx.activeSource?.src ?? '';
-    if (!urlOrId) throw new Error('YouTubeMediaEngine: missing source URL');
+    if (!urlOrId) return this.fail(ctx, 'YouTubeMediaEngine: missing source URL');
 
     const videoId = this.extractVideoId(urlOrId, ctx.activeSource?.type);
-    if (!videoId) throw new Error('YouTubeMediaEngine: cannot parse videoId from source');
+    if (!videoId) return this.fail(ctx, 'YouTubeMediaEngine: cannot parse videoId from source');
 
     const adapter = new YouTubeIframeAdapter({ videoId, noCookie: this.noCookie });
+    // Before the surface subscribes, so that `core.isLive` is right when `playing` is emitted.
+    adapter.on('state', (state) => {
+      if (state === 'playing') ctx.core.isLive = adapter.isLive();
+    });
     const surface = new IframeMediaSurface(adapter, { pollIntervalMs: 250 });
 
     ctx.setSurface(surface);
     this.bindSurfaceEvents(surface, ctx.events);
     this.bindCommands(ctx);
 
+    const { display } = ctx.media.style;
+    const { aspectRatio, position } = ctx.container.style;
+    this.ytCleanups.push(() => {
+      ctx.media.style.display = display;
+      Object.assign(ctx.container.style, { aspectRatio, position });
+    });
+
     // Use display:none to remove the native element from layout; give the container an
     // explicit aspect ratio so its height is determined by CSS inheritance, not the video.
+    // Its current ratio is kept only if hiding the video leaves its height as it was; a container
+    // sized by its content would otherwise shrink to whatever else it holds.
+    const heightWithVideo = ctx.container.offsetHeight;
     ctx.media.style.display = 'none';
     const containerWidth = ctx.container.offsetWidth;
     const containerHeight = ctx.container.offsetHeight;
     ctx.container.style.aspectRatio =
-      containerWidth > 0 && containerHeight > 0 ? `${containerWidth} / ${containerHeight}` : '16 / 9';
+      containerWidth > 0 && containerHeight > 0 && containerHeight === heightWithVideo
+        ? `${containerWidth} / ${containerHeight}`
+        : '16 / 9';
 
     // Caption preference helpers — persisted under a YouTube-specific key so the
     // player package stays agnostic about storage.
@@ -96,7 +114,15 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
     // at that point cc_load_policy:1 means captions are on, so we prime with the first track.
     // Possible values: undefined: not initialized, null: captions off, string: active track id
     let activeTrackId: string | null | undefined = undefined;
-    let controlsVisible = false;
+    // The track YouTube chose for this viewer.
+    let defaultTrackId: string | null = null;
+    // undefined until the UI reports a change; the controls are already on screen when it is created.
+    let controlsVisible: boolean | undefined = undefined;
+    const areControlsVisible = (): boolean => {
+      if (controlsVisible !== undefined) return controlsVisible;
+      const playerEl = ctx.container.closest('.op-player__video');
+      return !!playerEl && !playerEl.classList.contains('op-controls--hidden');
+    };
 
     const DEFAULT_CONTROLS_HEIGHT = '48px';
 
@@ -106,7 +132,7 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
     const updateIframeHeight = (): void => {
       const iframe = this.ytAdapter?.getElement() as HTMLIFrameElement | null;
       if (!iframe) return;
-      if (controlsVisible && activeTrackId != null) {
+      if (areControlsVisible() && activeTrackId != null) {
         const playerEl = ctx.container.closest('.op-player') as HTMLElement | null;
         const raw = playerEl ? getComputedStyle(playerEl).getPropertyValue('--op-controls-height').trim() : '';
         iframe.style.height = `calc(100% - ${raw || DEFAULT_CONTROLS_HEIGHT})`;
@@ -116,7 +142,12 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
     };
 
     const captionProvider: CaptionTrackProvider = {
-      getTracks: () => adapter.getAvailableCaptionTracks(),
+      // The default comes first, since that is the one the UI turns on when the viewer has chosen none.
+      getTracks: () => {
+        const tracks = adapter.getAvailableCaptionTracks();
+        const index = tracks.findIndex((t) => t.id === defaultTrackId);
+        return index > 0 ? [tracks[index], ...tracks.filter((_, i) => i !== index)] : tracks;
+      },
       getActiveTrack: () => activeTrackId ?? null,
       setTrack: (id) => {
         activeTrackId = id;
@@ -127,14 +158,16 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
       },
       subscribe: (notify) => {
         let attempts = 0;
+        let found = false;
         let timer: number | undefined;
         const MAX_POLL_ATTEMPTS = 10;
         const POLL_INTERVAL_MS = 500;
         const poll = () => {
-          timer = undefined;
           const tracks = adapter.getAvailableCaptionTracks();
           if (tracks.length > 0) {
+            found = true;
             if (activeTrackId === undefined) {
+              defaultTrackId = adapter.getActiveCaptionTrack();
               // Apply persisted preference. Stored '' means user explicitly turned
               // captions off — override cc_load_policy:1 by calling setCaptionTrack(null).
               // Stored non-empty string = preferred track id. No key = honour YouTube default.
@@ -148,35 +181,37 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
                 adapter.setCaptionTrack(storedPref);
               } else {
                 // No stored preference — honour whatever YouTube is showing.
-                activeTrackId = adapter.getActiveCaptionTrack() ?? tracks[0]?.id ?? null;
+                activeTrackId = defaultTrackId ?? tracks[0]?.id ?? null;
               }
             }
-            offPlaying();
+            updateIframeHeight();
             notify();
             return;
           }
           if (++attempts < MAX_POLL_ATTEMPTS) timer = window.setTimeout(poll, POLL_INTERVAL_MS);
         };
         const start = () => {
+          if (found) return;
+          window.clearTimeout(timer);
           attempts = 0;
-          if (timer === undefined) timer = window.setTimeout(poll, POLL_INTERVAL_MS);
+          timer = window.setTimeout(poll, POLL_INTERVAL_MS);
         };
-        // YouTube lists the tracks only once the video plays, which may be long after it loaded.
-        const offPlaying = surface.on('playing', start);
         start();
-        return () => {
+        // YouTube loads its captions module when playback starts, which may be long after onReady.
+        const offPlaying = ctx.events.on('playing', start);
+        const stop = () => {
           offPlaying();
           window.clearTimeout(timer);
         };
+        // Subscribers may outlive this source.
+        this.ytCleanups.push(stop);
+        return stop;
       },
     };
     setCaptionTrackProvider(ctx.core, captionProvider);
 
     this.ytSurface = surface;
     this.ytAdapter = adapter;
-    await surface.mount(ctx.container);
-    // Detached while mounting.
-    if (this.ytSurface !== surface) return;
 
     const offShow = ctx.events.on('ui:controls:show', () => {
       controlsVisible = true;
@@ -186,15 +221,15 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
       controlsVisible = false;
       updateIframeHeight();
     });
-    this.ytCleanupControls = () => {
-      offShow();
-      offHide();
-    };
+    this.ytCleanups.push(offShow, offHide);
+
+    // Last: this engine may have been detached by the time it resolves.
+    await surface.mount(ctx.container);
   }
 
   detach(ctx?: MediaEngineContext): void {
-    this.ytCleanupControls?.();
-    this.ytCleanupControls = null;
+    this.ytCleanups.forEach((off) => off());
+    this.ytCleanups = [];
     this.ytAdapter = null;
 
     this.unbindCommands();
@@ -207,14 +242,17 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
     }
 
     if (ctx) {
-      ctx.media.style.display = '';
-      ctx.container.style.aspectRatio = '';
       setCaptionTrackProvider(ctx.core, null);
       ctx.resetSurface();
     }
   }
 
   // ─── Private helpers ──────────────────────────────────────────────────────
+
+  /** Core does not await attach(), so a rejection would neither reach `error` nor the next source. */
+  private fail(ctx: MediaEngineContext, message: string): void {
+    ctx.events.emit('error', new Error(message) as unknown as MediaError);
+  }
 
   private isYouTubeUrl(url: string): boolean {
     try {
@@ -252,9 +290,9 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
       const v = u.searchParams.get('v');
       if (v) return v;
 
-      // /embed/<id>, /shorts/<id>  or  /live/<id>
+      // /embed/<id>, /shorts/<id>, /live/<id> or /v/<id>
       const parts = u.pathname.split('/').filter(Boolean);
-      const pivotIdx = parts.findIndex((p) => ['embed', 'shorts', 'live'].includes(p));
+      const pivotIdx = parts.findIndex((p) => ['embed', 'shorts', 'live', 'v'].includes(p));
       if (pivotIdx >= 0 && parts[pivotIdx + 1]) return parts[pivotIdx + 1];
 
       // Last-resort: only when the source was explicitly declared as YouTube via

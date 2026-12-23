@@ -34,7 +34,6 @@ export class PlayControl extends BaseControl {
     btn.className = 'op-controls__playpause';
     btn.title = playLabel;
     setA11yLabel(btn, playLabel);
-    btn.setAttribute('aria-pressed', 'false');
 
     this.listen(
       btn,
@@ -55,7 +54,6 @@ export class PlayControl extends BaseControl {
     const setPlaying = (playing: boolean) => {
       btn.classList.toggle('op-controls__playpause--pause', playing);
       btn.classList.toggle('op-controls__playpause--replay', isEnded && !playing);
-      btn.setAttribute('aria-pressed', playing ? 'true' : 'false');
       const newLabel = isEnded && !playing ? restartLabel : playing ? pauseLabel : playLabel;
       btn.title = newLabel;
       setA11yLabel(btn, newLabel);

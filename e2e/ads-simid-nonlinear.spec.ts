@@ -51,8 +51,13 @@ async function showInteractiveOverlay(page: Page, seconds?: number, config: Reco
   };
   const replyTo = async (id: number) =>
     (await received()).find((m) => ['resolve', 'reject'].includes(m.type) && m.args.messageId === id);
-  const iframeBox = async () => (await page.locator('.op-ads__simid-nonlinear iframe').boundingBox())!;
-  const videoBox = async () => (await page.locator('#player').boundingBox())!;
+  // Rounded: Firefox lays out in 1/60 px, and reports 60 px as 59.99998.
+  const box = async (selector: string): Promise<Dimensions> => {
+    const { x, y, width, height } = (await page.locator(selector).boundingBox())!;
+    return { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) };
+  };
+  const iframeBox = () => box('.op-ads__simid-nonlinear iframe');
+  const videoBox = () => box('#player');
   const paused = () => page.evaluate(() => document.querySelector<HTMLVideoElement>('#player')!.paused);
   return { server, received, types, ask, reply, replyTo, iframeBox, videoBox, paused };
 }
@@ -79,12 +84,7 @@ test.describe('Ads — SIMID non-linear', () => {
     // The spec puts the expanded creative over the video, at its size.
     const video = await videoBox();
     const reported = (await replyTo(expand))!.args.value as { creativeDimensions: Dimensions };
-    expect(reported.creativeDimensions).toMatchObject({
-      x: Math.round(video.x),
-      y: Math.round(video.y),
-      width: Math.round(video.width),
-      height: Math.round(video.height),
-    });
+    expect(reported.creativeDimensions).toMatchObject(video);
     expect(await iframeBox()).toMatchObject({ width: video.width, height: video.height });
     expect(await paused()).toBe(true);
     await expect.poll(() => server.tracked).toContain('interactive/expand');

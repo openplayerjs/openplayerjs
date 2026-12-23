@@ -25,7 +25,10 @@ const names = (entries: LogEntry[]) =>
 const clock = (page: Page) =>
   page.evaluate(() => (window as unknown as { clock: { rewind: number; durations: number[] } }).clock);
 
-/** Serves the content with this interstitial in place of its own two. */
+/**
+ * Serves the content with this interstitial in place of its own two. Call it before the page first loads:
+ * WebKit takes a playlist it already has from its cache, without asking the route.
+ */
 const onlyInterstitial = (page: Page, attributes: string) =>
   page.route('**/primary.m3u8*', async (r) => {
     const response = await r.fetch();
@@ -53,11 +56,8 @@ async function playToEnd(page: Page, query = ''): Promise<LogEntry[]> {
 const log = (page: Page) => page.evaluate(() => (window as unknown as { adLog: LogEntry[] }).adLog);
 
 test.describe('Ads — HLS Interstitials', () => {
-  test.beforeEach(async ({ page }) => {
-    await loadExample(page, '/e2e/fixtures/interstitials/player.html');
-  });
-
   test('both interstitials play as ad breaks with impressions and quartiles', async ({ page }) => {
+    await loadExample(page, PLAYER);
     await clickPlay(page);
 
     await expect
@@ -94,6 +94,7 @@ test.describe('Ads — HLS Interstitials', () => {
   });
 
   test('the overlay blocks seeking during an interstitial and clears afterwards', async ({ page }) => {
+    await loadExample(page, PLAYER);
     await clickPlay(page);
     const overlay = () => page.evaluate(() => (window as unknown as { overlay(): unknown }).overlay());
 

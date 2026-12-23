@@ -194,7 +194,9 @@ export async function serveAds(page: Page, tags: Record<string, string>): Promis
     const file = `${FIXTURES}${pathname}`;
     if (pathname.includes('..') || !existsSync(file)) return route.fulfill({ status: 404, body: '' });
     const contentType = pathname.endsWith('.js') ? 'text/javascript' : 'text/html';
-    return route.fulfill({ contentType, body: readFileSync(file, 'utf8') });
+    const origin = `window.embedderOrigin = ${JSON.stringify(new URL(page.url()).origin)};\n`;
+    const body = readFileSync(file, 'utf8');
+    return route.fulfill({ contentType, body: pathname.endsWith('/simid_protocol.js') ? origin + body : body });
   });
   return server;
 }

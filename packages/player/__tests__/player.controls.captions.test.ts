@@ -696,6 +696,68 @@ describe('CaptionsControl – provider-based captions', () => {
     control.destroy();
   });
 
+  const languages = [
+    { id: 'ar', label: 'Arabic', language: 'ar' },
+    { id: 'en', label: 'English', language: 'en' },
+  ];
+
+  test.each(['button', 'menu', 'menu, twice'])('turning captions off with the %s keeps the language for the next time', (how) => {
+    const player = makeCore();
+    const provider = makeProvider({ tracks: languages, active: 'en' });
+    setCaptionTrackProvider(player, provider);
+    const control = new CaptionsControl();
+    const button = control.create(player) as HTMLButtonElement;
+
+    if (how === 'button') button.click();
+    else {
+      const entry = getSettingsRegistry(player)
+        .list()
+        .find((p) => p.id === 'captions');
+      entry!.getSubmenu(player)!.items[0].onSelect();
+      if (how === 'menu, twice') entry!.getSubmenu(player)!.items[0].onSelect();
+    }
+    expect(provider._active).toBeNull();
+    button.click();
+    expect(provider._active).toBe('en');
+
+    control.destroy();
+  });
+
+  test.each([true, false])('the button stays off while there is no track to turn on (provider: %s)', (withProvider) => {
+    const player = makeCore();
+    const tracks: CaptionTrack[] = [];
+    const provider = makeProvider({ tracks, active: null });
+    if (withProvider) setCaptionTrackProvider(player, provider);
+    const control = new CaptionsControl();
+    const button = control.create(player) as HTMLButtonElement;
+
+    button.click();
+    expect(button.getAttribute('aria-pressed')).toBe('false');
+
+    if (withProvider) {
+      tracks.push(...languages);
+      button.click();
+      expect(provider._active).toBe('ar');
+    }
+
+    control.destroy();
+  });
+
+  test('a language the next source does not have is not turned on', () => {
+    const player = makeCore();
+    setCaptionTrackProvider(player, makeProvider({ tracks: languages, active: 'en' }));
+    const control = new CaptionsControl();
+    const button = control.create(player) as HTMLButtonElement;
+    button.click();
+
+    const next = makeProvider({ tracks: [{ id: 'de', label: 'German', language: 'de' }], active: null });
+    setCaptionTrackProvider(player, next);
+    button.click();
+    expect(next._active).toBe('de');
+
+    control.destroy();
+  });
+
   test('getSubmenu returns provider track items with off option', () => {
     const player = makeCore();
     const provider = makeProvider({ tracks: [{ id: 'en', label: 'English', language: 'en' }], active: null });

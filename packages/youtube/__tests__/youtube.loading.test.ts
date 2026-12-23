@@ -31,6 +31,7 @@ const fakePlayer = () =>
       getCurrentTime: () => 0,
       getDuration: () => 300,
       getOption: (_module: string, option: string) => (option === 'tracklist' ? player.tracks : undefined),
+      getIframe: () => iframe,
       destroy: () => iframe.remove(),
     };
   });
@@ -67,10 +68,26 @@ describe('YouTube – loading', () => {
     expect(players[0].options.videoId).toBe(ID);
   });
 
-  test('a URL without a video is reported as an error', async () => {
+  test('a URL without a video is left to the browser, whose failure is reported as an error', async () => {
     const onError = jest.fn();
     core.on('error', onError);
     core.src = 'https://www.youtube.com/feed/library';
+    await flush();
+    expect(script()).toBeNull();
+    core.media.dispatchEvent(new Event('error'));
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(core.state.current).toBe('error');
+  });
+
+  test('a URL without a video that is declared as YouTube is reported as an error', async () => {
+    core.destroy();
+    document.body.innerHTML =
+      '<div><video><source src="https://www.youtube.com/feed/library" type="video/youtube"></video></div>';
+    const { YouTubeMediaEngine } = await import('../src/youtube');
+    core = new lib.Core(document.querySelector('video')!, { plugins: [new YouTubeMediaEngine()] });
+    const onError = jest.fn();
+    core.on('error', onError);
+    core.load();
     await flush();
     expect(onError).toHaveBeenCalledTimes(1);
     expect(core.state.current).toBe('error');
@@ -100,9 +117,9 @@ describe('YouTube – loading', () => {
   });
 
   test('leaving YouTube before its API has loaded leaves nothing behind', async () => {
+    const listeners = core.events.listenerCount('ui:controls:show');
     core.src = ID;
     await flush();
-    const listeners = core.events.listenerCount('ui:controls:show');
     core.src = 'https://example.com/video.mp4';
     await flush();
 

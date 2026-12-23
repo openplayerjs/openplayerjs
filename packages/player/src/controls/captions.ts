@@ -1,4 +1,4 @@
-import type { CaptionTrack } from '@openplayerjs/core';
+import type { CaptionTrack, CaptionTrackProvider } from '@openplayerjs/core';
 import { EVENT_OPTIONS, getCaptionTrackProvider } from '@openplayerjs/core';
 import { getSharedAnnouncer, setA11yLabel } from '../a11y';
 import { resolveUIConfig } from '../configuration';
@@ -68,6 +68,12 @@ export class CaptionsControl extends BaseControl {
   // content-video pref can't bleed into ad-video track selection.
   private lastAdTrackIndex: number | null = null;
   private lastSelectedProviderId: string | null = null;
+
+  /** Remembers the track, which the provider may have chosen itself, so that the button brings the same one back. */
+  private turnProviderOff(provider: CaptionTrackProvider): void {
+    this.lastSelectedProviderId = provider.getActiveTrack() ?? this.lastSelectedProviderId;
+    provider.setTrack(null);
+  }
 
   protected build(): HTMLElement {
     const core = this.core;
@@ -151,12 +157,12 @@ export class CaptionsControl extends BaseControl {
           if (provider) {
             const active = provider.getActiveTrack();
             if (active !== null) {
-              this.lastSelectedProviderId = active;
-              provider.setTrack(null);
+              this.turnProviderOff(provider);
             } else {
               const tracks = provider.getTracks();
-              const last = tracks.find((t) => t.id === this.lastSelectedProviderId);
-              const id = (last ?? tracks[0])?.id ?? null;
+              // The remembered track may be from another source.
+              const track = tracks.find((t) => t.id === this.lastSelectedProviderId) ?? tracks[0];
+              const id = track?.id ?? null;
               provider.setTrack(id);
               if (id) {
                 this.lastSelectedProviderId = id;
@@ -242,7 +248,7 @@ export class CaptionsControl extends BaseControl {
                 label: labels.off,
                 checked: active === null,
                 onSelect: () => {
-                  captionProvider.setTrack(null);
+                  this.turnProviderOff(captionProvider);
                   refresh();
                 },
               },

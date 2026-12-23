@@ -4,14 +4,17 @@
 YouTube playback engine. Embeds the YouTube IFrame Player API, maps its state to `IframeMediaSurface`, and registers as a `media-engine` plugin with `priority = 100` (overrides HLS and DefaultMediaEngine for YouTube URLs).
 
 ## Key files
-- `src/engines/youtube.ts` — `YouTubeMediaEngine` extends `BaseMediaEngine`
-- `src/adapters/youtube.ts` — `YouTubeIframeAdapter` implements `IframeMediaAdapter`
+- `src/youtube.ts` — `YouTubeMediaEngine` extends `BaseMediaEngine`
+- `src/youtubeAdapter.ts` — `YouTubeIframeAdapter` implements `IframeMediaAdapter`
 
 ## URL matching
 `canPlay()` matches:
-- `https://www.youtube.com/watch?v=…`
+- `https://www.youtube.com/watch?v=…`, `/embed/…`, `/shorts/…`, `/live/…`, `/v/…` (also `youtube-nocookie.com`)
 - `https://youtu.be/…`
 - Bare 11-character video IDs (letters, digits, `-`, `_`)
+- Any `src` with `type="video/youtube"`
+
+YouTube URLs without a video ID (channels, playlists) are refused, so that the next source is tried.
 
 ## Attach lifecycle
 1. Create `YouTubeIframeAdapter(videoId, options)` — defers YT API script load to first attach
@@ -20,29 +23,38 @@ YouTube playback engine. Embeds the YouTube IFrame Player API, maps its state to
 4. `bindSurfaceEvents(surface, ctx.events)` — bridge state events to EventBus
 5. `bindCommands(ctx)` — subscribe to `cmd:play`, `cmd:pause`, `cmd:seek`, etc.
 6. Hide native `<video>` element (`ctx.media.style.display = 'none'`)
-7. `surface.mount(ctx.container)` — inject `<iframe>` into DOM
+7. `surface.mount(ctx.container)` — inject `<iframe>` into DOM. Keep it last: the engine may be detached while it is awaited.
+
+`attach()` emits its failures as `error`, which also triggers `sourceFallback`, and does not reject: core reports a rejection as `error` too.
 
 ## Detach lifecycle
 1. `unbindCommands()`
 2. `unbindSurfaceEvents()`
 3. `surface.destroy()` — removes iframe from DOM
-4. Restore native `<video>` element visibility
+4. Restore the inline styles the page had on the `<video>` element and the container
 5. `ctx.resetSurface()` — restore `HtmlMediaSurface`
 
 ## YouTubeIframeAdapter internals
-- YT IFrame API script is loaded once per page (singleton guard via `window.__op_yt_api_loaded`)
+- YT IFrame API script is loaded once per page (module-level `apiLoadPromise`). It has two parts: `iframe_api` inserts `www-widgetapi.js`, which defines `YT.Player`. If either fails, or `YT.Player` is not there after 15 s (stalled request, or a script of the page that failed earlier), both tags, the promise and `YT.loading` are reset so that the next mount retries.
+- The iframe has the same 15 s to become ready before `error` is emitted. The YT player is kept, so a late one still works. After either failure the next `play()` loads everything again.
+- `core.isLive` is set on `playing` from `getVideoData()` (undocumented). YouTube reports it as `false` before that, and gives live streams a finite duration.
+- `destroy()` may run while the API loads: `mount()` checks `destroyed` after awaiting it.
+- The YT player has no playback methods before `onReady`; go through `readyPlayer`. `IframeMediaSurface` re-sends what was set earlier
 - `YT.Player` creation is deferred until `onYouTubeIframeAPIReady` fires
 - **Volume**: YT API uses 0–100; adapter normalises to/from 0–1 at all boundaries
-- **State mapping**: `YT.PlayerState.PLAYING → 'playing'`, `PAUSED → 'paused'`, `ENDED → 'ended'`, `BUFFERING → 'waiting'`, `CUED → 'idle'`
-- **The API may never load** (blocked, offline): `mount()` rejects, core reports `error`, and the next `mount()` tries again. `mount()` also stops if `destroy()` ran while the API was loading.
-- **Caption tracks are listed only once the video plays**, so the provider's `subscribe()` looks for them again on `playing`.
-- Captions: calls `setOption('captions', 'track', { languageCode })` when `cmd:setTrack` fires
+- **State mapping**: `YT.PlayerState.PLAYING → 'playing'`, `PAUSED → 'paused'`, `ENDED → 'ended'`, `BUFFERING → 'buffering'`, `CUED → 'idle'`
+- Captions: calls `setOption('captions', 'track', { languageCode })` when the `CaptionTrackProvider` registered by the engine gets `setTrack()`
+- YouTube lists the caption tracks only once playback starts, so the provider looks for them again on `playing`
+- YouTube's default caption track is listed first: the captions button turns on the first one when the viewer has chosen none
+- `play()` after the end seeks to 0 first, unless the position was changed. YouTube only pauses otherwise
+- Auto-generated captions (`kind: 'asr'`) are on by default but missing from `tracklist`; they are taken from the active `track`
+- `onAutoplayBlocked` is reported as `paused`. Otherwise the player stays in `waiting`, e.g. on iOS when loading outlasts the tap
 
 ## Testing patterns
 - Tests use `window.YT = { Player: jest.fn(…) }` to fake the YT API global
 - The `YoutubeIframeAdapter` must be constructable without a real DOM iframe
 - Use `new StubAdapter()` pattern (implements `IframeMediaAdapter`) to test engine lifecycle in isolation
-- Tests live in `packages/youtube/__tests__/youtube.engine.test.ts`
+- Tests live in `packages/youtube/__tests__/`; `youtube.lifecycle.test.ts` has a `FakePlayer` that behaves like the real one before `onReady`
 - Package is excluded from global coverage thresholds (collect coverage is disabled for this package)
 
 ## Known limitations

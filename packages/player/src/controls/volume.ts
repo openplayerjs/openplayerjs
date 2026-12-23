@@ -86,7 +86,6 @@ export class VolumeControl extends BaseControl {
       btn.classList.toggle('op-controls__mute--half', !muted && v <= 0.5);
       btn.title = label;
       setA11yLabel(btn, label);
-      btn.setAttribute('aria-pressed', muted ? 'true' : 'false');
     };
 
     /** Shows core's volume; returns it. */

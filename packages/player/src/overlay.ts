@@ -25,7 +25,6 @@ export function createCenterOverlayDom(core: Core): CenterOverlayBindings {
   button.className = 'op-player__play';
   button.tabIndex = 0;
   button.type = 'button';
-  button.setAttribute('aria-pressed', 'false');
   button.setAttribute('aria-hidden', 'false');
   setA11yLabel(button, playLabel);
   button.setAttribute('aria-keyshortcuts', 'K Enter');

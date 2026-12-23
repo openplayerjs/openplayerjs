@@ -1,0 +1,575 @@
+/** @jest-environment jsdom */
+
+import { Core, getCaptionTrackProvider } from '@openplayerjs/core';
+import type { YouTubeMediaEngine as Engine } from '../src/youtube';
+
+type Opts = {
+  videoId: string;
+  events: { onReady: () => void; onStateChange: (e: { data: number }) => void; onAutoplayBlocked: () => void };
+};
+type Track = { languageCode: string; displayName: string };
+
+const win = window as unknown as { YT?: { Player?: unknown; loading?: number }; onYouTubeIframeAPIReady?: () => void };
+const PREFERENCE_KEY = 'op:yt:caption:track';
+const A = 'https://www.youtube.com/watch?v=aaaaaaaaaaa';
+const B = 'https://www.youtube.com/watch?v=bbbbbbbbbbb';
+
+/** Like the real player: the playback methods exist only once ready, and destroy() puts the replaced element back. */
+class FakePlayer {
+  static all: FakePlayer[] = [];
+  tracks: Track[] = [];
+  live = false;
+  track: { kind: string; languageCode: string; displayName: string } | undefined;
+  readonly iframe = document.createElement('iframe');
+  readonly setOption = jest.fn();
+  readonly pauseVideo?: jest.Mock;
+
+  constructor(
+    private readonly el: HTMLElement,
+    readonly opts: Opts
+  ) {
+    this.iframe.dataset.video = opts.videoId;
+    el.replaceWith(this.iframe);
+    FakePlayer.all.push(this);
+  }
+
+  getIframe() {
+    return this.iframe;
+  }
+
+  destroy() {
+    this.iframe.replaceWith(this.el);
+  }
+
+  ready() {
+    Object.assign(this, {
+      playVideo: jest.fn(),
+      pauseVideo: jest.fn(),
+      seekTo: jest.fn(),
+      setVolume: jest.fn(),
+      getVolume: () => 100,
+      mute: jest.fn(),
+      unMute: jest.fn(),
+      isMuted: () => false,
+      setPlaybackRate: jest.fn(),
+      getPlaybackRate: () => 1,
+      getCurrentTime: () => 0,
+      getDuration: () => 300,
+      getVideoData: () => ({ isLive: this.live }),
+      getOption: (_module: string, option: string) => (option === 'tracklist' ? this.tracks : this.track),
+    });
+    this.opts.events.onReady();
+  }
+
+  playing() {
+    this.opts.events.onStateChange({ data: 1 });
+  }
+}
+
+const flush = async () => {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+};
+const apiScripts = () => document.querySelectorAll<HTMLScriptElement>('script[src*="youtube.com/iframe_api"]');
+const apiLoaded = async () => {
+  win.YT = { Player: FakePlayer };
+  win.onYouTubeIframeAPIReady?.();
+  await flush();
+};
+const iframes = () => [...document.querySelectorAll<HTMLIFrameElement>('iframe')].map((f) => f.dataset.video);
+
+describe('YouTubeMediaEngine lifecycle', () => {
+  let YouTubeMediaEngine: typeof Engine;
+  let container: HTMLElement;
+  let core: Core | undefined;
+
+  const makeCore = (config: ConstructorParameters<typeof Core>[1] = {}) => {
+    core = new Core(container.querySelector('video')!, { plugins: [new YouTubeMediaEngine()], ...config });
+    return core;
+  };
+  const load = async (src: string) => {
+    const c = makeCore();
+    c.src = src;
+    await flush();
+    return c;
+  };
+
+  beforeEach(async () => {
+    jest.useFakeTimers({ doNotFake: ['queueMicrotask'] });
+    document.head.innerHTML = '';
+    document.body.innerHTML = '<div class="op-player op-player__video"><div id="box"><video></video></div></div>';
+    container = document.getElementById('box')!;
+    localStorage.clear();
+    FakePlayer.all = [];
+    delete win.YT;
+    delete win.onYouTubeIframeAPIReady;
+    // The API promise is module state.
+    await jest.isolateModulesAsync(async () => {
+      ({ YouTubeMediaEngine } = await import('../src/youtube'));
+    });
+  });
+
+  afterEach(() => {
+    core?.destroy();
+    core = undefined;
+    jest.useRealTimers();
+  });
+
+  test('mounts only the last source when it changes while the API loads', async () => {
+    const c = await load(A);
+    c.src = B;
+    await flush();
+    await apiLoaded();
+
+    expect(iframes()).toEqual(['bbbbbbbbbbb']);
+    expect(c.events.listenerCount('ui:controls:show')).toBe(1);
+  });
+
+  test('mounts nothing when destroyed while the API loads', async () => {
+    const c = await load(A);
+    c.destroy();
+    await apiLoaded();
+
+    expect(FakePlayer.all).toHaveLength(0);
+  });
+
+  test('leaves nothing in the container after the source changes', async () => {
+    win.YT = { Player: FakePlayer };
+    const c = await load(A);
+    FakePlayer.all[0].ready();
+    const before = container.childElementCount;
+
+    c.src = B;
+    await flush();
+
+    expect(container.childElementCount).toBe(before);
+  });
+
+  test.each([
+    ['the first', () => apiScripts()[0]],
+    [
+      'the second',
+      () => {
+        // What iframe_api does when it runs.
+        win.YT = { loading: 1 };
+        const script = document.createElement('script');
+        script.id = 'www-widgetapi-script';
+        document.head.prepend(script);
+        return script;
+      },
+    ],
+  ])('reports %s API script failing to load, and requests it again for the next source', async (_name, failing) => {
+    const c = await load(A);
+    const onError = jest.fn();
+    c.on('error', onError);
+
+    failing().dispatchEvent(new Event('error'));
+    await flush();
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(c.state.current).toBe('error');
+    expect(document.querySelectorAll('script')).toHaveLength(0);
+    expect(win.YT?.loading).toBeFalsy();
+
+    c.src = B;
+    await flush();
+    expect(apiScripts()).toHaveLength(1);
+    await apiLoaded();
+    expect(iframes()).toEqual(['bbbbbbbbbbb']);
+  });
+
+  test.each([
+    ['the API cannot be loaded', `<source src="${A}">`, true],
+    ['the source has no video id', '<source src="https://example.com/nope" type="video/youtube">', false],
+  ])('falls back to the next source when %s', async (_name, first, failScript) => {
+    container.querySelector('video')!.innerHTML = `${first}<source src="https://example.com/x.mp4" type="video/mp4">`;
+    const c = makeCore({ sourceFallback: true });
+    const onFallback = jest.fn();
+    c.on('source:fallback', onFallback);
+    await flush();
+    if (failScript) apiScripts()[0].dispatchEvent(new Event('error'));
+    await flush();
+
+    expect(onFallback).toHaveBeenCalledWith(expect.objectContaining({ next: 'https://example.com/x.mp4' }));
+  });
+
+  test('gives up on an API that never answers, and requests it again for the next source', async () => {
+    // Also what is left when a script of the page failed before the player existed.
+    const stale = document.createElement('script');
+    stale.src = 'https://www.youtube.com/iframe_api';
+    document.head.append(stale);
+    win.YT = { loading: 1 };
+    const c = await load(A);
+
+    jest.advanceTimersByTime(14_999);
+    await flush();
+    expect(c.state.current).toBe('loading');
+    jest.advanceTimersByTime(1);
+    await flush();
+    expect(c.state.current).toBe('error');
+
+    c.src = B;
+    await flush();
+    expect(apiScripts()).toHaveLength(1);
+    expect(apiScripts()[0]).not.toBe(stale);
+    expect(win.YT?.loading).toBeFalsy();
+    await apiLoaded();
+    expect(iframes()).toEqual(['bbbbbbbbbbb']);
+  });
+
+  test('uses an API that arrives after it was given up on', async () => {
+    const c = await load(A);
+    jest.advanceTimersByTime(15_000);
+    await flush();
+    await apiLoaded();
+    expect(iframes()).toEqual([]);
+
+    c.src = B;
+    await flush();
+    expect(iframes()).toEqual(['bbbbbbbbbbb']);
+  });
+
+  test('does not time out once the API has loaded', async () => {
+    const c = await load(A);
+    await apiLoaded();
+    FakePlayer.all[0].ready();
+    jest.advanceTimersByTime(60_000);
+    await flush();
+
+    expect(c.state.current).toBe('ready');
+  });
+
+  test('reports a video whose iframe never becomes ready, and recovers if it is only late', async () => {
+    win.YT = { Player: FakePlayer };
+    const c = await load(A);
+    const onError = jest.fn();
+    c.on('error', onError);
+
+    jest.advanceTimersByTime(14_999);
+    expect(onError).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(c.state.current).toBe('error');
+
+    FakePlayer.all[0].ready();
+    expect(c.state.current).toBe('ready');
+  });
+
+  test.each([
+    ['the API', false],
+    ['the iframe', true],
+  ])('play() loads the video again after %s failed to load', async (_name, apiReady) => {
+    if (apiReady) win.YT = { Player: FakePlayer };
+    const c = await load(A);
+    const children = container.childElementCount;
+    jest.advanceTimersByTime(15_000);
+    await flush();
+    expect(c.state.current).toBe('error');
+
+    await expect(c.play()).resolves.toBeUndefined();
+    expect(c.state.current).toBe('waiting');
+    if (!apiReady) await apiLoaded();
+    await flush();
+    const player = FakePlayer.all.at(-1)!;
+    player.ready();
+
+    expect(iframes()).toEqual(['aaaaaaaaaaa']);
+    expect(container.childElementCount).toBe(apiReady ? children : children + 1);
+    expect((player as unknown as { playVideo: jest.Mock }).playVideo).toHaveBeenCalledTimes(1);
+  });
+
+  test('reports the error again when loading fails once more, and does not retry by itself', async () => {
+    win.YT = { Player: FakePlayer };
+    const c = await load(A);
+    const onError = jest.fn();
+    c.on('error', onError);
+    jest.advanceTimersByTime(60_000);
+    await flush();
+    expect(FakePlayer.all).toHaveLength(1);
+
+    void c.play();
+    await flush();
+    jest.advanceTimersByTime(15_000);
+
+    expect(onError).toHaveBeenCalledTimes(2);
+    expect(c.state.current).toBe('error');
+  });
+
+  test('gives the page its own inline styles back', async () => {
+    const video = container.querySelector('video')!;
+    video.style.display = 'block';
+    container.style.aspectRatio = '4 / 3';
+    win.YT = { Player: FakePlayer };
+    const c = await load(A);
+    c.src = 'https://example.com/x.mp4';
+
+    expect(video.style.display).toBe('block');
+    expect(container.style.aspectRatio).toBe('4 / 3');
+    expect(container.style.position).toBe('');
+  });
+
+  test('knows a live stream by the time it plays, and forgets it with the source', async () => {
+    win.YT = { Player: FakePlayer };
+    const c = await load(A);
+    const seen: boolean[] = [];
+    c.on('playing', () => seen.push(c.isLive));
+    FakePlayer.all[0].ready();
+    FakePlayer.all[0].live = true;
+    FakePlayer.all[0].playing();
+    c.src = B;
+    await flush();
+    FakePlayer.all[1].ready();
+    expect(c.isLive).toBe(false);
+    FakePlayer.all[1].playing();
+
+    expect(seen).toEqual([true, false]);
+  });
+
+  test('falls back to the next source when the iframe never becomes ready', async () => {
+    win.YT = { Player: FakePlayer };
+    container.querySelector('video')!.innerHTML = `<source src="${A}"><source src="${B}">`;
+    const c = makeCore({ sourceFallback: true });
+    await flush();
+    jest.advanceTimersByTime(15_000);
+    await flush();
+
+    expect(iframes()).toEqual(['bbbbbbbbbbb']);
+    FakePlayer.all[1].ready();
+    expect(c.state.current).toBe('ready');
+  });
+
+  test('does not report an iframe that was removed before it became ready', async () => {
+    win.YT = { Player: FakePlayer };
+    const c = await load(A);
+    const onError = jest.fn();
+    c.on('error', onError);
+    c.src = B;
+    await flush();
+    FakePlayer.all[1].ready();
+    jest.advanceTimersByTime(60_000);
+
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  test('ignores other scripts failing while the API loads', async () => {
+    const c = await load(A);
+    const other = document.createElement('script');
+    document.head.append(other);
+    other.dispatchEvent(new Event('error'));
+    await flush();
+
+    expect(c.state.current).toBe('loading');
+    await apiLoaded();
+    expect(iframes()).toEqual(['aaaaaaaaaaa']);
+  });
+
+  test.each(['live', 'v'])('parses /%s/ URLs', async (path) => {
+    win.YT = { Player: FakePlayer };
+    await load(`https://www.youtube.com/${path}/aaaaaaaaaaa`);
+
+    expect(FakePlayer.all[0].opts.videoId).toBe('aaaaaaaaaaa');
+  });
+
+  test('styles its own iframe when the container holds another one', async () => {
+    const foreign = document.createElement('iframe');
+    container.prepend(foreign);
+    win.YT = { Player: FakePlayer };
+    const c = await load(A);
+
+    expect(foreign.style.cssText).toBe('');
+    // Already before it is ready: one that fails to load must not take the clicks meant for the player.
+    expect(FakePlayer.all[0].iframe.style.position).toBe('absolute');
+    expect(FakePlayer.all[0].iframe.style.pointerEvents).toBe('none');
+
+    FakePlayer.all[0].ready();
+    expect(c.surface.element).toBe(FakePlayer.all[0].iframe);
+  });
+
+  test('pause() before the player is ready calls off play() without throwing', async () => {
+    win.YT = { Player: FakePlayer };
+    const c = await load(A);
+    void c.play();
+
+    expect(() => c.pause()).not.toThrow();
+
+    FakePlayer.all[0].ready();
+    expect((FakePlayer.all[0] as unknown as { playVideo: jest.Mock }).playVideo).not.toHaveBeenCalled();
+  });
+
+  test('stops waiting when the browser blocks playback, and plays on the next play()', async () => {
+    win.YT = { Player: FakePlayer };
+    const c = await load(A);
+    void c.play();
+    const player = FakePlayer.all[0];
+    player.ready();
+    player.opts.events.onStateChange({ data: 3 });
+    expect(c.state.current).toBe('waiting');
+    player.opts.events.onStateChange({ data: -1 });
+    player.opts.events.onAutoplayBlocked();
+    expect(c.state.current).toBe('paused');
+
+    void c.play();
+    expect((player as unknown as { playVideo: jest.Mock }).playVideo).toHaveBeenCalledTimes(2);
+  });
+
+  test('play() starts over after the end, unless the position was changed', async () => {
+    win.YT = { Player: FakePlayer };
+    const c = await load(A);
+    const player = FakePlayer.all[0] as FakePlayer & {
+      seekTo: jest.Mock;
+      playVideo: jest.Mock;
+      getCurrentTime: unknown;
+    };
+    player.ready();
+    player.playing();
+    player.getCurrentTime = () => 300;
+    player.opts.events.onStateChange({ data: 0 });
+    expect(c.state.current).toBe('ended');
+
+    void c.play();
+    expect(player.seekTo.mock.calls).toEqual([[0, true]]);
+    expect(player.playVideo).toHaveBeenCalledTimes(1);
+
+    player.playing();
+    player.opts.events.onStateChange({ data: 0 });
+    c.currentTime = 100;
+    void c.play();
+    expect(player.seekTo).toHaveBeenCalledTimes(2);
+    expect(player.seekTo).toHaveBeenLastCalledWith(100, true);
+  });
+
+  describe('container size', () => {
+    /** Height of the container with the video in it, and once it is hidden. */
+    const sized = (withVideo: number, hidden: number) => {
+      const video = container.querySelector('video')!;
+      Object.defineProperty(container, 'offsetWidth', { value: 800, configurable: true });
+      Object.defineProperty(container, 'offsetHeight', {
+        get: () => (video.style.display === 'none' ? hidden : withVideo),
+        configurable: true,
+      });
+    };
+
+    test.each([
+      ['falls back to 16/9 when only other content is left', 490, 40, '16 / 9'],
+      ['keeps the ratio of a container with a height of its own', 300, 300, '800 / 300'],
+    ])('%s', async (_name, withVideo, hidden, expected) => {
+      sized(withVideo, hidden);
+      await load(A);
+
+      expect(container.style.aspectRatio).toBe(expected);
+    });
+  });
+
+  describe('captions', () => {
+    const tracks: Track[] = [
+      { languageCode: 'en', displayName: 'English' },
+      { languageCode: 'de', displayName: 'German' },
+    ];
+
+    const ready = async () => {
+      win.YT = { Player: FakePlayer };
+      const c = await load(A);
+      const player = FakePlayer.all[0];
+      player.ready();
+      const notify = jest.fn();
+      const unsubscribe = getCaptionTrackProvider(c)!.subscribe!(notify);
+      return { c, player, notify, unsubscribe };
+    };
+    const playLate = (player: FakePlayer) => {
+      jest.advanceTimersByTime(20_000);
+      player.tracks = tracks;
+      player.playing();
+      jest.advanceTimersByTime(500);
+    };
+
+    test.each([
+      ['', null, {}],
+      ['de', 'de', { languageCode: 'de' }],
+    ])('applies the stored preference "%s" when playback starts late', async (stored, active, sent) => {
+      localStorage.setItem(PREFERENCE_KEY, stored);
+      const { c, player, notify } = await ready();
+      playLate(player);
+
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(getCaptionTrackProvider(c)!.getActiveTrack()).toBe(active);
+      expect(player.setOption).toHaveBeenCalledWith('captions', 'track', sent);
+    });
+
+    test("lists YouTube's default track first, even when captions start off", async () => {
+      localStorage.setItem(PREFERENCE_KEY, '');
+      const { c, player } = await ready();
+      player.track = { kind: '', languageCode: 'de', displayName: 'German' };
+      playLate(player);
+
+      const provider = getCaptionTrackProvider(c)!;
+      expect(provider.getActiveTrack()).toBeNull();
+      expect(provider.getTracks().map((t) => t.id)).toEqual(['de', 'en']);
+    });
+
+    test('offers auto-generated captions, which YouTube shows without listing them', async () => {
+      const { c, player, notify } = await ready();
+      player.track = { kind: 'asr', languageCode: 'en', displayName: 'English (auto-generated)' };
+      player.playing();
+      jest.advanceTimersByTime(500);
+      const provider = getCaptionTrackProvider(c)!;
+      const listed = [{ id: 'en', label: 'English (auto-generated)', language: 'en' }];
+
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(provider.getTracks()).toEqual(listed);
+      expect(provider.getActiveTrack()).toBe('en');
+
+      provider.setTrack(null);
+      player.track = undefined;
+      expect(provider.getTracks()).toEqual(listed);
+      provider.setTrack('en');
+      expect(player.setOption).toHaveBeenLastCalledWith('captions', 'track', { languageCode: 'en' });
+    });
+
+    test('waits for the list when the active track is not auto-generated', async () => {
+      const { c, player } = await ready();
+      player.track = { kind: '', languageCode: 'en', displayName: 'English' };
+      player.playing();
+      jest.advanceTimersByTime(500);
+
+      expect(getCaptionTrackProvider(c)!.getTracks()).toEqual([]);
+    });
+
+    test('does not look for tracks again once they are found', async () => {
+      const { player, notify } = await ready();
+      playLate(player);
+      player.playing();
+      jest.advanceTimersByTime(5000);
+
+      expect(notify).toHaveBeenCalledTimes(1);
+    });
+
+    test('stops looking for tracks after unsubscribing or changing the source', async () => {
+      const { c, player, notify, unsubscribe } = await ready();
+      const listeners = c.events.listenerCount('playing');
+      unsubscribe();
+      expect(c.events.listenerCount('playing')).toBe(listeners - 1);
+
+      getCaptionTrackProvider(c)!.subscribe!(notify);
+      player.tracks = tracks;
+      c.src = 'https://example.com/x.mp4';
+      expect(c.events.listenerCount('playing')).toBe(listeners - 1);
+      jest.advanceTimersByTime(5000);
+      expect(notify).not.toHaveBeenCalled();
+    });
+
+    test('makes room for controls that were on screen before the tracks were found', async () => {
+      const { c, player } = await ready();
+      playLate(player);
+      expect(player.iframe.style.height).toBe('calc(100% - 48px)');
+
+      c.events.emit('ui:controls:hide');
+      expect(player.iframe.style.height).toBe('100%');
+    });
+
+    test('uses the full height when the controls are hidden or there is no player UI', async () => {
+      container.parentElement!.classList.add('op-controls--hidden');
+      const { player } = await ready();
+      playLate(player);
+      expect(player.iframe.style.height).toBe('100%');
+    });
+  });
+});

@@ -151,16 +151,17 @@ new OpenPlayerJS('my-video', { youtube: { noCookie: true } });
 
 1. `YouTubeMediaEngine.canPlay()` accepts:
    - An explicit `type="video/youtube"` attribute (highest priority)
-   - YouTube domain URLs: `youtube.com`, `m.youtube.com`, `youtu.be`, `youtube-nocookie.com`
+   - URLs of a video on a YouTube domain: `youtube.com`, `m.youtube.com`, `youtu.be`, `youtube-nocookie.com`. Channel and playlist pages are not accepted.
    - Bare 11-character video IDs (`dQw4w9WgXcQ`)
 2. On `attach()` the engine:
    - Extracts the `videoId` from the source.
-   - Creates a `YouTubeIframeAdapter` that lazily loads the YouTube IFrame API script (`https://www.youtube.com/iframe_api`) the first time it is needed (singleton load — the script tag is only inserted once).
+   - Creates a `YouTubeIframeAdapter` that lazily loads the YouTube IFrame API script (`https://www.youtube.com/iframe_api`) the first time it is needed (singleton load — the script tag is only inserted once). If the API cannot be loaded, or the API or the video's iframe takes more than 15 seconds, the player emits `error`, or moves on to the next source with `sourceFallback`. After such an error, `play()` loads the video again.
    - Wraps the adapter in an `IframeMediaSurface`, which normalises adapter events into the standard `MediaSurface` contract (same events as `<video>`).
    - Hides the native `<video>` element and mounts the YouTube iframe inside the player container.
    - Subscribes to `ui:controls:show` / `ui:controls:hide` (emitted by `@openplayerjs/player`) to adjust the iframe height when the control bar appears or disappears. See [Caption-aware iframe height](#caption-aware-iframe-height) below.
 3. The `IframeMediaSurface` polls `getCurrentTime()` / `getDuration()` every 250 ms (configurable) so that `timeupdate` and `durationchange` events fire even though the IFrame API does not push them.
-4. On `detach()` the adapter is destroyed, the iframe is removed, the native element is restored, and all event subscriptions are cleaned up.
+4. For a live stream `core.isLive` is `true` once it plays. YouTube does not tell earlier.
+5. On `detach()` the adapter is destroyed, the iframe is removed, the native element is restored, and all event subscriptions are cleaned up.
 
 ---
 
@@ -175,6 +176,7 @@ new OpenPlayerJS('my-video', { youtube: { noCookie: true } });
 | Embed URL           | `https://www.youtube.com/embed/<id>`          |
 | Shorts URL          | `https://www.youtube.com/shorts/<id>`         |
 | Live URL            | `https://www.youtube.com/live/<id>`           |
+| Legacy embed URL    | `https://www.youtube.com/v/<id>`              |
 | No-cookie embed URL | `https://www.youtube-nocookie.com/embed/<id>` |
 | Bare video ID       | `dQw4w9WgXcQ` (11 characters)                 |
 
@@ -189,7 +191,7 @@ new OpenPlayerJS('my-video', { youtube: { noCookie: true } });
 The adapter class is exported for advanced use (e.g. building custom engines):
 
 ```ts
-import { YouTubeIframeAdapter } from '@openplayerjs/youtube/src/youtubeAdapter';
+import { YouTubeIframeAdapter } from '@openplayerjs/youtube';
 
 const adapter = new YouTubeIframeAdapter({ videoId: 'dQw4w9WgXcQ', noCookie: true });
 await adapter.mount(containerEl);
@@ -204,10 +206,10 @@ YouTube renders its own caption overlay inside the iframe. When the OpenPlayerJS
 
 To prevent this, the engine automatically shrinks the iframe height by the control bar's height (`--op-controls-height`, default `48px`) **only when both conditions are true simultaneously:**
 
-| Condition                 | When true                                                    |
-| ------------------------- | ------------------------------------------------------------ |
-| Controls are visible      | `ui:controls:show` fired by `@openplayerjs/player`           |
-| A caption track is active | `captionProvider.setTrack()` called with a non-null track ID |
+| Condition                 | When true                                                   |
+| ------------------------- | ----------------------------------------------------------- |
+| Controls are visible      | On screen from the start, until `ui:controls:hide` is fired |
+| A caption track is active | YouTube's default, the stored preference or the user's pick |
 
 When either condition is false (controls hidden, or captions off), the iframe is restored to `height: 100%`.
 
@@ -233,27 +235,29 @@ core.events.emit('ui:controls:hide');
 
 The YouTube IFrame API sets `cc_load_policy: 1`, which auto-enables captions every time the player loads. To respect the user's explicit choice across page refreshes, the player persists the on/off state in `localStorage`.
 
-This is handled entirely by `@openplayerjs/player`'s `CaptionsControl` — **no extra configuration is needed** in the YouTube engine or your application.
+The YouTube engine stores and applies it; the `captions` control of `@openplayerjs/player` only shows and changes it. **No extra configuration is needed.**
 
 ### How it works
 
-| User action                                    | What is stored                                          |
-| ---------------------------------------------- | ------------------------------------------------------- |
-| Clicks captions button to turn **off**         | `op:caption:track = ''` (empty string = explicitly off) |
-| Selects a caption track from the settings menu | `op:caption:track = '<track-id>'` (e.g. `en`)           |
-| Clicks captions button to turn **on**          | `op:caption:track = '<track-id>'`                       |
+| User action                                    | What is stored                                             |
+| ---------------------------------------------- | ---------------------------------------------------------- |
+| Clicks captions button to turn **off**         | `op:yt:caption:track = ''` (empty string = explicitly off) |
+| Selects a caption track from the settings menu | `op:yt:caption:track = '<track-id>'` (e.g. `en`)           |
+| Clicks captions button to turn **on**          | `op:yt:caption:track = '<track-id>'`                       |
 
-On the next page load, `CaptionsControl` reads the stored value and:
+YouTube lists the caption tracks only once playback starts. The engine then reads the stored value and:
 
-- **`''` (explicitly off)** — calls `setTrack(null)` immediately after the YouTube tracklist loads, overriding `cc_load_policy: 1`. Captions stay off.
-- **`'<track-id>'`** — re-applies the saved track before `refresh()` fires so the captions button appears lit without any flash.
+- **`''` (explicitly off)** — turns captions off, overriding `cc_load_policy: 1`.
+- **`'<track-id>'`** — selects the saved track, if the video has it.
 - **Key absent** — no preference stored (first visit); YouTube's own default applies (`cc_load_policy: 1` shows captions if available).
+
+The captions button appears at that point as well.
 
 ### Clearing the preference
 
 ```ts
 // Programmatically reset to "no preference" (next load will use YouTube's default)
-localStorage.removeItem('op:caption:track');
+localStorage.removeItem('op:yt:caption:track');
 ```
 
 ---
