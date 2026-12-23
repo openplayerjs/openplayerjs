@@ -19,6 +19,7 @@ Ad delivery plugin supporting CSAI (client-side), SSAI (server-side), and Hybrid
 - `src/events.ts` — declaration-merging augmentation that adds all `ads:*` event payloads to core's `PlayerEventPayloadMap`. Side-effect-imported from `index.ts`. Keep in sync with the `AdsEvent` union in `types.ts`.
 
 ## Build output
+
 `@dailymotion/vast-client` and `@dailymotion/vmap` are runtime `dependencies` (exact pins) and stay **external** in the ESM build (`dist/index.js`) so consumers dedupe and can patch them. The UMD build inlines them (plus `@xmldom/xmldom`, reached via vast-client) and ships `openplayer-ads.js.LICENSE.txt`. Example pages' import maps point at the packages' browser ESM files (`dist/vast-client.min.js`, `dist/vmap-js.js`), which import nothing further.
 
 ## Critical rules
@@ -47,6 +48,10 @@ Opt-out: unset means `true`. The default is set during config normalization in `
 
 `cmd:play` is emitted synchronously by `Core.play()` before any `await`. The preroll interceptor must not `await` anything before acquiring the playback lease or pausing content, or it will miss the user-gesture window.
 
+The engine's own `cmd:play` handler can run after the interceptor and start the content anyway, and a viewer can press play again while the pre-roll loads. `contentHeld` keeps the content paused on every `cmd:play` and native `play` until the break resumes it, and must be cleared before that `cmd:play` is emitted: `startingBreak` is still true then. It stays set between waterfall sources, and from a linear ad to the next break of its group. A mid-roll does not hold the content while it loads.
+
+An ad's `play()` can be pending for a while (WebKit), and a pause then rejects it with `AbortError`. `startAdPlayback()` must not take that for refused autoplay, or it restarts the ad muted.
+
 ### VMAP deferral (preload="none")
 
 When `preload="none"`, the VMAP fetch starts **synchronously** at the top of the `cmd:play` handler (not in `rebuildSchedule()`). This ensures `vmapPending = true` is set before the eager-pause check runs.
@@ -55,13 +60,29 @@ When `preload="none"`, the VMAP fetch starts **synchronously** at the top of the
 
 Must call `clearSession()` AND reset: `active=false`, `contentMedia=undefined`, overlay hidden, lease released, overlayManager deactivated, `vmapLoadPromise=null`, `vmapPending=false`, `pendingVmapSrc=undefined`. Missing any of these causes stuck `active=true` state after source switches.
 
+### Work that outlives its ad or source
+
+- `source:set` and `destroy()` call `abandonWork()`: it bumps `sourceGeneration` and settles the playing ad's promise. After every `await` on the break path, compare the generation (`assertCurrent()` in `playBreakFromVast`) and stop without calling `finish()`, which would act on the new source. `AdScheduler`, `ScteBridge` and `SsaiBeaconTracker` keep their own `generation` for the same reason.
+- `clearSession()` bumps `sessionGeneration`. A delayed cleanup (`dismissNonLinear`) must check it, or it tears down the ad that replaced its own.
+- After an ad's media ended or was skipped (`adVideo !== v`), its listeners report nothing: a skip seeks and pauses the media, and those events arrive while a SIMID creative is unloaded.
+
+### Resuming the content
+
+Whether content resumes is decided by `resumeAfter` alone (`resumeContent`, never after a post-roll). `userPlayIntent` only counts in `finishUnplayed()`, when no ad played. A non-linear ad emits `cmd:play` only if ads held the content (`contentHeld`), never after a post-roll: otherwise it would start content the viewer paused. An expanded SIMID one resumes the content on collapse only if it was playing before.
+
+### eventSink
+
+CSAI reports through `reportToSink()`, called by `PluginBus` for every event the strategy emits, so interstitial events on the shared bus are not reported twice. `complete` needs a break with no skipped or failed ad.
+
 ### playedBreaks deduplication
 
 `playedBreaks.add(id)` is called after `startBreak()` regardless of success. This prevents infinite retry on VAST error.
 
+Go through `scheduler.markPlayed()`/`isSpent()`, never `playedBreaks` directly: a `once: false` break is held in `playedThisPass` until the playhead is before its cue point again, or the ended content is replayed (`contentPlays()`: the play button rewinds before it plays, so `media.ended` is already false; locked by `e2e/ads-break-repeat.spec.ts`). Otherwise it is due again as soon as it ends. `startBreakGroup` drops spent and duplicate breaks first, because only its last break resumes the content.
+
 ### `playBreakFromVast` microtask timing
 
-Waterfall mode walks sources on microtask timing, and tests flush a fixed number of microtasks. The method is split into helpers, but every `await` sits where the original inline code had it: the non-linear fallbacks are **synchronous** helpers that return the playback promise (or `null`) for the caller to await, `startPodItem` likewise returns the ad-end promise for the loop to await, and `RawVastDoc.load()` awaits the fetch directly. Don't turn those helpers `async` or add awaits around them: each extra hop delays every later event by a microtask.
+Waterfall mode walks sources on microtask timing, and tests flush a fixed number of microtasks. The method is split into helpers, but every `await` sits where the original inline code had it: the non-linear fallbacks are **synchronous** helpers that return the playback promise (or `null`) for the caller to await, `startPodItem` likewise returns the ad-end promise for the loop to await, and `RawVastDoc.load()` awaits the fetch (raced against `adRequestTimeout`) directly. Don't turn those helpers `async` or add awaits around them: each extra hop delays every later event by a microtask.
 
 ### VMAP inline VAST
 
@@ -94,7 +115,7 @@ All ad events (`ads:X`) are emitted on the **shared EventBus** (`ctx.events`) re
 **Payload conventions:**
 
 - Events with a `break` property carry `{ id: string; kind: string }` as the break descriptor.
-- `ads:quartile` uses `{ breakId: string; quartile: 25|50|75|100 }` (no `break` property) — consistent across CSAI and SSAI.
+- `ads:quartile` uses `{ breakId: string; quartile: 0|25|50|75|100 }` (no `break` property) — consistent across CSAI and SSAI; `0` (first frame) is CSAI only.
 - SSAI break events use `kind: 'ssai'`; HLS Interstitials use `kind: 'interstitial'`; CSAI uses `'preroll'|'midroll'|'postroll'|'auto'|'manual'`.
 - No dot-notation `ads.*` events exist on the shared EventBus.
 
@@ -117,6 +138,7 @@ All ad events (`ads:X`) are emitted on the **shared EventBus** (`ctx.events`) re
 - A DATERANGE `SCTE35-OUT` opens a break whatever command it carries (time_signals are common there), unless it decodes to a splice_insert that isn't an OUT.
 - Breaks are matched by event id first (splice_event_id / segmentation_event_id), then cue id (`-in` suffix), then segmentation type (end = start + 1). Cancelled event ids are remembered so a later OUT for them is ignored.
 - Provider/distributor advertisement segments (0x30–0x33) inside an open break are its ads (`ads:ad:start`/`ads:impression`/`ads:ad:end`); a splice_insert break, or a 0x30 break on its own, is one ad.
+- `cuechange` lists every active cue again, so an ad segment is an ad once: `adSegments` (cue id + event id) and the break's `adEvents`.
 - Finished break ids are remembered: re-entering a cue (seek back, cue re-activation) is not a new impression. `seeked` outside a break ends it as `skip`; inside, the quartiles jumped over are marked fired without being reported. Progress is ignored between `seeking` and `seeked`: browsers fire `timeupdate` at the target first, which would report skipped quartiles or complete a break the viewer seeked past.
 - `source:set` ends open breaks (`skip`, reason `source`) and forgets finished/cancelled ids.
 - The overlay (`ads-ssai`, `canSeek: false`, countdown) is what disables the seek bar; it is removed when the last break ends and on `destroy()`.
@@ -125,6 +147,7 @@ All ad events (`ads:X`) are emitted on the **shared EventBus** (`ctx.events`) re
 
 `SsaiBeaconTracker` is created only when `ssai.tracking` is set, so default SSAI makes no requests. It runs on the tracking metadata's own timeline, independent of the cues, and emits no events. Rules (locked by `ads.ssai.tracking.test.ts`):
 
+- Playback is first seen after the playhead moved (Chromium: up to 0.25 s), so `START_SLACK_S` before that point counts as played. Test with a first `timeupdate` above 0.
 - A point fires when continuous playback crosses it: from where playback began (load or last `seeked`) up to `currentTime`, so metadata that lands after the crossing (live) still fires.
 - `timeupdate` between `seeking` and `seeked` is ignored: browsers fire one at the target before `seeked`, which would fire everything jumped over.
 - On `seeked`, points jumped over forward, and the rest of an ad or avail the playhead left (outside `[start - 0.5 s, end)`), are marked done for good.

@@ -352,3 +352,12 @@ describe('SIMID: ad duration changes', () => {
     expect(posted().map((m) => m.args)).toEqual([{ code: 4 }, { code: 0 }]);
   });
 });
+
+test('a creative removed before it answers a resize leaves no unhandled rejection', async () => {
+  const { session, receive } = setup();
+  const pending = jest.spyOn(session, 'resize');
+  const handled = jest.spyOn(Promise.prototype, 'catch');
+  receive(SIMID_CREATIVE.REQUEST_RESIZE);
+  expect(handled.mock.contexts).toContain(pending.mock.results[0].value);
+  session.destroy();
+});

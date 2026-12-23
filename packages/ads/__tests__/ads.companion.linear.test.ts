@@ -37,3 +37,9 @@ test('a linear ad shows the companion that ships with it', async () => {
 
   expect(companions.querySelector('img')?.getAttribute('src')).toBe('https://example.com/banner.png');
 });
+
+test('an iframe companion renders from the field vast-client uses', () => {
+  const plugin = new AdsPlugin();
+  const el = plugin.renderCompanion({ iframeResources: ['https://example.com/companion.html'] });
+  expect(el?.querySelector('iframe')?.src).toBe('https://example.com/companion.html');
+});

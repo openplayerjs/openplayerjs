@@ -422,7 +422,10 @@ export type AdVerification = {
 // ─── PluginBus ───────────────────────────────────────────────────────────────
 
 export class PluginBus<E extends string> {
-  constructor(private bus: EventBus) {}
+  constructor(
+    private bus: EventBus,
+    private onEmit?: (event: E, payload?: unknown) => void
+  ) {}
 
   // `never` payload accepts a callback with any concrete payload type (contravariance).
   on(event: E, cb: (payload: never) => void) {
@@ -431,6 +434,7 @@ export class PluginBus<E extends string> {
 
   emit(event: E, payload?: unknown) {
     this.bus.emit(event, payload);
+    this.onEmit?.(event, payload);
   }
 }
 

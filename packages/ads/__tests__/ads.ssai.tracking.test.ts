@@ -342,3 +342,13 @@ describe('SSAI client-side tracking', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
+
+test('a pre-roll at 0 is reported although the first timeupdate comes later', async () => {
+  const { media } = setup({ fetch: async () => ({ avails: [avail('pre', 0)] }) });
+  await flush();
+  media.currentTime = 0.21;
+  media.dispatchEvent(new Event('timeupdate'));
+  const urls = fetchMock.mock.calls.map(([url]) => url);
+  expect(urls).toContain('https://t.test/pre/a/impression');
+  expect(urls).toContain('https://t.test/pre/breakStart');
+});

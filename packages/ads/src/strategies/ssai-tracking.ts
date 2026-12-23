@@ -3,6 +3,12 @@ import type { SsaiAvail, SsaiAvailList, SsaiTrackingConfig, SsaiTrackingEvent, S
 /** A seek this close before an ad or avail's start still counts as inside it. */
 const SEEK_SLACK_S = 0.5;
 
+/**
+ * The playhead has already moved when playback is first seen (Chromium's first `timeupdate` comes up to
+ * 0.25 s in), so points this close before it, such as those of a pre-roll at 0, were still crossed.
+ */
+const START_SLACK_S = 0.5;
+
 /** Where each event sits in its ad (or avail), as a fraction of the duration. */
 const EVENT_OFFSET: Partial<Record<string, number>> & Record<SsaiTrackingEventName, number> = {
   impression: 0,
@@ -108,9 +114,13 @@ export class SsaiBeaconTracker {
     }
   }
 
+  onPlaying(t: number): void {
+    if (!this.seeking) this.playedFrom ??= t - START_SLACK_S;
+  }
+
   onTimeUpdate(t: number): void {
     if (this.seeking) return;
-    this.playedFrom ??= t;
+    this.onPlaying(t);
     if (this.lastTime !== undefined && t < this.lastTime) {
       // Went backwards without a seek (loop, live window reset): restart the crossing window.
       this.playedFrom = t;
@@ -118,7 +128,7 @@ export class SsaiBeaconTracker {
     this.lastTime = t;
     for (const p of this.points) {
       if (p.time > t) break;
-      if (p.time < this.playedFrom || this.done.has(p.key)) continue;
+      if (p.time < this.playedFrom! || this.done.has(p.key)) continue;
       this.done.add(p.key);
       for (const url of p.urls) sendBeacon(url);
     }
@@ -131,7 +141,8 @@ export class SsaiBeaconTracker {
   onSeeked(target: number): void {
     this.seeking = false;
     const from = this.lastTime;
-    this.playedFrom = target;
+    // Before anything played, this is an engine or `startTime` choosing where playback begins.
+    this.playedFrom = from === undefined ? target - START_SLACK_S : target;
     this.lastTime = target;
     if (from === undefined) return;
     const left = (s: Span | undefined) =>

@@ -231,20 +231,20 @@ function simidNonLinearParsed(duration = '00:00:03') {
   };
 }
 
-async function showOverlay(config: Record<string, unknown> = {}, duration?: string) {
+async function showOverlay(config: Record<string, unknown> = {}, duration?: string, contentPaused = false) {
   jest.useFakeTimers();
   vastGetMock.mockReset();
   vastGetMock.mockResolvedValueOnce(simidNonLinearParsed(duration));
   const { ctx, bus, commands } = makeCtx();
+  Object.defineProperty(ctx.core.media, 'paused', { value: contentPaused, configurable: true });
   const plugin = new AdsPlugin({ allowNativeControls: false, resumeContent: true, ...config });
   plugin.setup(ctx);
   const done = plugin.playAds('https://ads.example/nonlinear.xml');
   for (let i = 0; i < 6; i++) await Promise.resolve();
 
   const iframe = nn(document.querySelector<HTMLIFrameElement>('.op-ads__simid-nonlinear iframe'));
-  // The break itself starts the content; only what the creative causes is asserted.
-  expect(commands).toEqual(['play']);
-  commands.length = 0;
+  // The ad runs over the content and leaves its playback alone.
+  expect(commands).toEqual([]);
   const creativeWindow = nn(iframe.contentWindow);
   const post = jest.fn();
   jest.spyOn(creativeWindow, 'postMessage').mockImplementation(post);
@@ -291,6 +291,15 @@ describe('AdsPlugin: SIMID non-linear ads', () => {
     expect(wrap()?.style.bottom).toBe('12px');
     expect(iframe.style.height).toBe('60px');
     expect(tracker().setExpand).toHaveBeenLastCalledWith(false);
+  });
+
+  test('collapsing leaves content that was already paused alone', async () => {
+    const { send, commands } = await showOverlay({}, undefined, true);
+
+    send(SIMID_CREATIVE.EXPAND_NONLINEAR);
+    send(SIMID_CREATIVE.COLLAPSE_NONLINEAR);
+
+    expect(commands).toEqual(['pause']);
   });
 
   test('a second expansion answers without pausing again; a collapse when collapsed does nothing', async () => {

@@ -18,6 +18,8 @@ type SsaiBreak = {
   adCount: number;
   /** The ad on screen: its index and segmentation_event_id. */
   ad?: { index: number; eventId?: number };
+  /** segmentation_event_ids of the ads started so far. */
+  adEvents: Set<number>;
 };
 
 type EndReason = 'complete' | 'seek' | 'cancel' | 'source';
@@ -89,6 +91,8 @@ export class SsaiAdStrategy implements AdSessionStrategy {
   private finishedBreaks = new Set<string>();
   /** Event ids withdrawn by a cancel before (or while) their cue was active. */
   private cancelledEvents = new Set<number>();
+  /** Cue segments already reported as an ad of a break: every `cuechange` lists all the active cues again. */
+  private adSegments = new Set<string>();
   private cleanups: (() => void)[] = [];
   private overlayShown = false;
   private beacons?: SsaiBeaconTracker;
@@ -138,6 +142,10 @@ export class SsaiAdStrategy implements AdSessionStrategy {
     media.addEventListener('timeupdate', onTimeUpdate);
     this.cleanups.push(() => media.removeEventListener('timeupdate', onTimeUpdate));
 
+    const onPlaying = () => this.beacons?.onPlaying(media.currentTime);
+    media.addEventListener('playing', onPlaying);
+    this.cleanups.push(() => media.removeEventListener('playing', onPlaying));
+
     const onSeeked = () => {
       seeking = false;
       this.beacons?.onSeeked(media.currentTime);
@@ -152,6 +160,7 @@ export class SsaiAdStrategy implements AdSessionStrategy {
         for (const id of [...this.activeBreaks.keys()]) this.endBreak(id, 'source');
         this.finishedBreaks.clear();
         this.cancelledEvents.clear();
+        this.adSegments.clear();
       })
     );
   }
@@ -164,6 +173,7 @@ export class SsaiAdStrategy implements AdSessionStrategy {
     this.activeBreaks.clear();
     this.finishedBreaks.clear();
     this.cancelledEvents.clear();
+    this.adSegments.clear();
     this.hideOverlay();
   }
 
@@ -280,11 +290,15 @@ export class SsaiAdStrategy implements AdSessionStrategy {
         this.cancel(seg.eventId);
         continue;
       }
+      const segment = `${id}:${seg.eventId}`;
+      if (AD_SEGMENT_START.has(seg.typeId) && this.adSegments.has(segment)) continue;
       const open = this.latestBreak();
       if (AD_SEGMENT_START.has(seg.typeId) && open && open.eventId !== seg.eventId) {
-        this.startAd(open, seg.eventId);
+        this.adSegments.add(segment);
+        if (!open.adEvents.has(seg.eventId)) this.startAd(open, seg.eventId);
       } else if (AD_SEGMENT_END.has(seg.typeId) && open?.ad && open.eventId !== seg.eventId) {
-        this.endAd(open);
+        // The end of an earlier ad, seen again, is not the end of this one.
+        if (open.ad.eventId === seg.eventId || !open.adEvents.has(seg.eventId)) this.endAd(open);
       } else if (isAdSegmentationStart(seg.typeId)) {
         const breakId = cmd.segmentations!.length > 1 ? `${id}:${seg.eventId}` : id;
         this.startBreak({
@@ -312,7 +326,7 @@ export class SsaiAdStrategy implements AdSessionStrategy {
     if (b.eventId !== undefined && this.cancelledEvents.has(b.eventId)) return;
     for (const open of this.activeBreaks.values()) if (b.eventId !== undefined && open.eventId === b.eventId) return;
 
-    const brk: SsaiBreak = { ...b, firedQuartiles: new Set(), adCount: 0 };
+    const brk: SsaiBreak = { ...b, firedQuartiles: new Set(), adCount: 0, adEvents: new Set() };
     this.activeBreaks.set(id, brk);
 
     this.ctx.events.emit('ads:break:start', { id, kind: 'ssai', at: b.startTimeSec });
@@ -326,6 +340,7 @@ export class SsaiAdStrategy implements AdSessionStrategy {
   private startAd(brk: SsaiBreak, eventId?: number): void {
     if (brk.ad) this.endAd(brk);
     brk.ad = { index: brk.adCount++, eventId };
+    if (eventId !== undefined) brk.adEvents.add(eventId);
     const ref = { id: brk.id, kind: 'ssai' };
     this.ctx.events.emit('ads:ad:start', { break: ref, index: brk.ad.index });
     this.ctx.events.emit('ads:impression', { break: ref, index: brk.ad.index });
