@@ -1,12 +1,35 @@
 // eslint-disable-next-line import/no-extraneous-dependencies
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
 
 const PAGE = '/examples/core.html';
+const FIXTURES = '/e2e/fixtures/interstitials';
+
+/**
+ * Answers the page's stream with a small local one that has two levels. The page pins the highest level: with
+ * several tests playing the real stream's 1080p at once, they took 9 to 20 s or timed out on CI's macOS runners.
+ */
+async function serveStream(page: Page): Promise<void> {
+  const levels = ['#EXTM3U', '#EXT-X-STREAM-INF:BANDWIDTH=80000,RESOLUTION=160x90', 'level.m3u8?low'];
+  levels.push('#EXT-X-STREAM-INF:BANDWIDTH=160000,RESOLUTION=320x180', 'level.m3u8?high');
+  await page.route('https://test-streams.mux.dev/**', (route) => {
+    const url = new URL(route.request().url());
+    const level = readFileSync(`.${FIXTURES}/primary.m3u8`, 'utf8')
+      .replace(/^#EXT-X-DATERANGE.*\n/gm, '')
+      .replace(/^content-/gm, `${new URL(page.url()).origin}${FIXTURES}/content-`);
+    return route.fulfill({
+      contentType: 'application/vnd.apple.mpegurl',
+      headers: { 'access-control-allow-origin': '*' },
+      body: url.pathname.endsWith('/level.m3u8') ? level : levels.join('\n'),
+    });
+  });
+}
 
 // ─── suite ───────────────────────────────────────────────────────────────────
 
 test.describe('Core API — registerPlugin() + HLS adapter', () => {
   test.beforeEach(async ({ page }) => {
+    await serveStream(page);
     await page.goto(PAGE);
     // Wait for the video element to be present in the DOM.
     await page.waitForSelector('#player', { timeout: 10_000 });
@@ -125,7 +148,7 @@ test.describe('Core API — registerPlugin() + HLS adapter', () => {
       )
       .toBeGreaterThanOrEqual(1);
 
-    // The Mux test stream (Big Buck Bunny) has multiple quality levels.
+    // The stream has multiple quality levels.
     // hls.js stores them in Hls.levels; we read it through the video element's
     // internal structure isn't accessible cross-context, but we can infer it
     // by checking that the console logged quality level info without errors.
