@@ -425,8 +425,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
   /** Maps the `ads:*` events of client-side breaks to `eventSink` entries. */
   private reportToSink(event: AdsEvent, payload: unknown): void {
-    const sink = this.cfg.eventSink;
-    if (!sink) return;
+    if (!this.cfg.eventSink) return;
     const p = (payload ?? {}) as {
       break?: { id: string } | null;
       breakId?: string;
@@ -474,9 +473,12 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         if (brk?.clean) entry = { type: 'complete', ...base };
         break;
     }
-    if (!entry) return;
+    if (entry) this.sendToSink(entry);
+  }
+
+  private sendToSink(entry: AdLifecycleEvent): void {
     try {
-      sink(entry);
+      this.cfg.eventSink?.(entry);
     } catch (err) {
       this.warn('eventSink threw', err);
     }
@@ -485,10 +487,15 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   /** @internal An SCTE-35 cue that never got as far as a break: `eventSink` gets the error under the cue's id. */
   reportCueError(id: string, error: unknown): void {
     const message = error instanceof Error ? error.message : String(error);
-    const current = this.sinkBreak;
-    this.sinkBreak = { id, clean: false };
-    this.bus.emit('ads:error', { message, error });
-    this.sinkBreak = current;
+    const { events, core } = this.ctx;
+    // Not through `bus`: a listener may start an ad, and the error would be reported as that ad's.
+    this.sendToSink({
+      type: 'error',
+      breakId: id,
+      contentSrc: core.media?.currentSrc || core.media?.src,
+      metadata: { message },
+    });
+    events.emit('ads:error', { message, error });
   }
 
   // ─── Public API ───────────────────────────────────────────────────────────

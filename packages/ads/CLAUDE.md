@@ -72,7 +72,7 @@ Whether content resumes is decided by `resumeAfter` alone (`resumeContent`, neve
 
 ### eventSink
 
-CSAI reports through `reportToSink()`, called by `PluginBus` for every event the strategy emits, so interstitial events on the shared bus are not reported twice. `complete` needs a break with no skipped or failed ad. `ScteBridge` errors go through `reportCueError()`, never straight to `ctx.events`, or the sink misses them.
+CSAI reports through `reportToSink()`, called by `PluginBus` for every event the strategy emits, so interstitial events on the shared bus are not reported twice. `complete` needs a break with no skipped or failed ad. `ScteBridge` errors go through `reportCueError()`, never straight to `ctx.events`, or the sink misses them. It does not use `sinkBreak`: an `ads:error` listener may start an ad, which changes it.
 
 ### playedBreaks deduplication
 

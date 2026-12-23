@@ -167,3 +167,18 @@ test('a resolveScteUrl that fails is an error of its own cue, not of the break b
     }),
   ]);
 });
+
+test('an ad started from the ads:error of a failed cue is reported under its own break', async () => {
+  const sink = jest.fn<void, [AdLifecycleEvent]>();
+  const scteSource: ScteSource = {};
+  const resolveScteUrl = () => Promise.reject(new Error('decision service down'));
+  vastGetMock.mockResolvedValue(linearVast());
+  const t = setupAds({ adDelivery: 'hybrid', hybrid: { scteSource, resolveScteUrl, eventSink: sink } });
+  t.bus.on('ads:error', () => void t.plugin.playAds('https://ads.test/house'));
+  scteSource.onCue?.({ id: 'cue', scte35Out: '' });
+  await flush();
+  expect(await t.endAd()).toBe(true);
+
+  const entries = sink.mock.calls.map(([e]) => `${e.type}:${e.breakId}`);
+  expect(entries).toEqual(['error:cue', 'request:manual', 'complete:manual']);
+});
