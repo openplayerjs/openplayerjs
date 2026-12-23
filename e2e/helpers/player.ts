@@ -1,6 +1,9 @@
 import type { Page } from '@playwright/test';
 // eslint-disable-next-line import/no-extraneous-dependencies
 import { expect } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+
+const STREAM = '/e2e/fixtures/interstitials';
 
 /** CSS selectors for common player elements. */
 export const sel = {
@@ -21,6 +24,26 @@ export const sel = {
   centerOverlay: '.op-player__play',
   currentTime: 'time.op-controls__current',
 } as const;
+
+/**
+ * Answers the example pages' HLS streams with a small local one: 12 s, two levels. Call it before the page loads.
+ * With several tests playing the real streams at once, WebKit pages stalled on CI's macOS runners.
+ */
+export async function serveStream(page: Page): Promise<void> {
+  const levels = ['#EXTM3U', '#EXT-X-STREAM-INF:BANDWIDTH=80000,RESOLUTION=160x90', 'level.m3u8?low'];
+  levels.push('#EXT-X-STREAM-INF:BANDWIDTH=160000,RESOLUTION=320x180', 'level.m3u8?high');
+  await page.route(/^https:\/\/(test-streams\.mux\.dev|playertest\.longtailvideo\.com)\//, (route) => {
+    const url = new URL(route.request().url());
+    const level = readFileSync(`.${STREAM}/primary.m3u8`, 'utf8')
+      .replace(/^#EXT-X-DATERANGE.*\n/gm, '')
+      .replace(/^content-/gm, `${new URL(page.url()).origin}${STREAM}/content-`);
+    return route.fulfill({
+      contentType: 'application/vnd.apple.mpegurl',
+      headers: { 'access-control-allow-origin': '*' },
+      body: url.pathname.endsWith('/level.m3u8') ? level : levels.join('\n'),
+    });
+  });
+}
 
 /**
  * Navigate to an example page and wait until the player wrapper and controls

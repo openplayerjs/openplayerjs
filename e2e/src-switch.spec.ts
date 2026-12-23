@@ -1,7 +1,7 @@
 // eslint-disable-next-line import/no-extraneous-dependencies
 import { expect, test } from '@playwright/test';
 
-import { clickPlay, loadExample, sel, waitForPlayback } from './helpers/player';
+import { clickPlay, loadExample, sel, serveStream, waitForPlayback } from './helpers/player';
 
 const PAGE = '/examples/src-switch.html';
 
@@ -9,6 +9,7 @@ const PAGE = '/examples/src-switch.html';
 
 test.describe('Source switching', () => {
   test.beforeEach(async ({ page }) => {
+    await serveStream(page);
     await loadExample(page, PAGE);
   });
 
