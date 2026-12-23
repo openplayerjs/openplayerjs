@@ -1,6 +1,15 @@
 // eslint-disable-next-line import/no-extraneous-dependencies
 import { expect, test } from '@playwright/test';
+import type { Page } from '@playwright/test';
 import { loadExample, openSettings, openSubmenu, sel } from './helpers/player';
+
+/** WebKit follows the viewer's caption preference, not the track's `default` attribute, so captions may start off. */
+async function turnCaptionsOn(page: Page): Promise<void> {
+  const button = page.locator(sel.captions);
+  await expect(button).toBeVisible({ timeout: 10_000 });
+  if ((await button.getAttribute('aria-pressed')) !== 'true') await button.click();
+  await expect(button).toHaveAttribute('aria-pressed', 'true', { timeout: 3_000 });
+}
 
 test.describe('Captions', () => {
   test.beforeEach(async ({ page }) => {
@@ -23,7 +32,11 @@ test.describe('Captions', () => {
     await expect(page.locator(sel.captions)).toBeVisible({ timeout: 10_000 });
   });
 
-  test('captions are active by default (aria-pressed="true") when track has "default" attribute', async ({ page }) => {
+  test('captions are active by default (aria-pressed="true") when track has "default" attribute', async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(browserName === 'webkit', 'WebKit ignores `default` unless the viewer prefers captions');
     await expect(page.locator(sel.captions)).toHaveAttribute('aria-pressed', 'true', {
       timeout: 10_000,
     });
@@ -33,9 +46,7 @@ test.describe('Captions', () => {
   // ── Caption toggle (content video, no ad active) ───────────────────────────
 
   test('clicking captions button toggles them off (aria-pressed becomes false)', async ({ page }) => {
-    await expect(page.locator(sel.captions)).toHaveAttribute('aria-pressed', 'true', {
-      timeout: 10_000,
-    });
+    await turnCaptionsOn(page);
 
     await page.click(sel.captions);
 
@@ -46,9 +57,7 @@ test.describe('Captions', () => {
   });
 
   test('clicking captions button a second time re-enables them', async ({ page }) => {
-    await expect(page.locator(sel.captions)).toHaveAttribute('aria-pressed', 'true', {
-      timeout: 10_000,
-    });
+    await turnCaptionsOn(page);
 
     await page.click(sel.captions);
     await expect(page.locator(sel.captions)).toHaveAttribute('aria-pressed', 'false', {
@@ -62,9 +71,7 @@ test.describe('Captions', () => {
   });
 
   test('toggling off disables the native text track on the content video element', async ({ page }) => {
-    await expect(page.locator(sel.captions)).toHaveAttribute('aria-pressed', 'true', {
-      timeout: 10_000,
-    });
+    await turnCaptionsOn(page);
 
     await page.click(sel.captions);
 
@@ -108,6 +115,12 @@ test.describe('Captions', () => {
     await expect(page.locator(sel.settingsItems, { hasText: /english/i }).first()).toBeVisible();
   });
 
+  test('the settings menu is opaque, so Firefox does not take its clicks for picture-in-picture', async ({ page }) => {
+    await openSettings(page);
+    const background = await page.locator(sel.settingsPanel).evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(background).toMatch(/^rgb\(/);
+  });
+
   test('selecting Off in the captions submenu turns captions off', async ({ page }) => {
     await expect(page.locator(sel.settings)).toBeVisible({ timeout: 10_000 });
 
@@ -122,6 +135,7 @@ test.describe('Captions', () => {
 
   test('selecting a track in the submenu turns captions on', async ({ page }) => {
     // Start with captions off so the selection has a visible effect
+    await turnCaptionsOn(page);
     await page.click(sel.captions);
     await expect(page.locator(sel.captions)).toHaveAttribute('aria-pressed', 'false', {
       timeout: 3_000,

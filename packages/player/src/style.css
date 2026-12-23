@@ -675,7 +675,8 @@
 }
 /* == Menu ============= */
 .op-menu {
-    background: rgba(28, 28, 28, 0.7);
+    /* Opaque: Firefox's picture-in-picture toggle takes the clicks on anything see-through over the video. */
+    background: #1c1c1c;
     bottom: 48px;
     color: #fff;
     font-size: 0.85em;
