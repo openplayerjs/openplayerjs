@@ -28,7 +28,8 @@ export function applyVolume(core: Core, volume: number): void {
 /** Mutes, or unmutes at the last audible volume. Returns the resulting volume. */
 export function toggleMute(core: Core): number {
   let volume = 0;
-  if (core.muted) volume = lastVolumes.get(core) ?? 1;
+  // The volume may have been set while muted, or by the page; muting from here leaves it at 0.
+  if (core.muted) volume = core.volume || (lastVolumes.get(core) ?? 1);
   else rememberVolume(core, core.volume);
   applyVolume(core, volume);
   return volume;

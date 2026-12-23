@@ -191,6 +191,16 @@ describe('volume', () => {
     expect(core.muted).toBe(false);
   });
 
+  test('M unmutes at the volume the page set, without a volume control', () => {
+    const core = makeCore();
+    const { wrapper } = createUI(core, core.media, []);
+    core.volume = 0.3;
+    core.muted = true;
+    wrapper.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', bubbles: true }));
+    expect(core.volume).toBeCloseTo(0.3, 5);
+    expect(core.muted).toBe(false);
+  });
+
   test.each([false, true])('the mute button says what it will do (during an ad: %p)', (ad) => {
     const { core, q } = makePlayer();
     if (ad) getOverlayManager(core).activate(linearAd({ fullscreenVideoEl: document.createElement('video') }));
