@@ -25,7 +25,7 @@ YouTube URLs without a video ID (channels, playlists) are refused, so that the n
 6. Hide native `<video>` element (`ctx.media.style.display = 'none'`)
 7. `surface.mount(ctx.container)` — inject `<iframe>` into DOM. Keep it last: the engine may be detached while it is awaited.
 
-`attach()` must not reject. Core does not await it, so failures are emitted as `error`, which also triggers `sourceFallback`.
+`attach()` emits its failures as `error`, which also triggers `sourceFallback`, and does not reject: core reports a rejection as `error` too.
 
 ## Detach lifecycle
 1. `unbindCommands()`

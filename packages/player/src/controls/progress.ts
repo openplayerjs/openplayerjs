@@ -158,6 +158,15 @@ export class ProgressControl extends BaseControl {
       }
     };
 
+    const seekTo = (val: number) => {
+      const currTime = getValue();
+      if ((val < currTime && !allowRewind) || (val > currTime && !allowSkip)) return;
+      if (Number.isFinite(val)) {
+        slider.value = String(val);
+        core.currentTime = val;
+      }
+    };
+
     const seekFromClientX = (clientX: number) => {
       if (this.activeOverlay && !this.activeOverlay.canSeek) return;
 
@@ -168,14 +177,23 @@ export class ProgressControl extends BaseControl {
       const rect = progress.getBoundingClientRect();
       const x = clientX - rect.left;
       const pct = Math.max(0, Math.min(1, x / rect.width));
-      const val = pct * duration;
-      const currTime = getValue();
-      if ((val < currTime && !allowRewind) || (val > currTime && !allowSkip)) return;
-      if (Number.isFinite(val)) {
-        slider.value = String(val);
-        core.currentTime = val;
-      }
+      seekTo(pct * duration);
     };
+
+    this.listen(
+      slider,
+      'keydown',
+      (e: Event) => {
+        const { key, ctrlKey, metaKey, altKey } = e as KeyboardEvent;
+        if (!/^[0-9]$/.test(key) || ctrlKey || metaKey || altKey) return;
+        const duration = getDuration();
+        if (slider.disabled || !Number.isFinite(duration) || duration <= 0) return;
+        seekTo((duration * Number(key)) / 10);
+        e.preventDefault();
+        e.stopPropagation();
+      },
+      EVENT_OPTIONS
+    );
 
     // On iOS/Android, taps may land on the <progress> overlays instead of the range input.
     // Implement rail tap-to-seek at the container level so seeking is reliable.
@@ -215,10 +233,14 @@ export class ProgressControl extends BaseControl {
         const target = e.target as HTMLInputElement;
         const val = parseFloat(target.value);
         const currTime = getValue();
-        if ((val < currTime && !allowRewind) || (val > currTime && !allowSkip)) return;
-        if (Number.isFinite(val)) core.currentTime = val;
         // Release pressed state after a tap-to-seek interaction.
         setPressed(false);
+        if ((val < currTime && !allowRewind) || (val > currTime && !allowSkip)) {
+          // Put the thumb back: while paused, nothing else would.
+          updateUI();
+          return;
+        }
+        if (Number.isFinite(val)) core.currentTime = val;
       },
       EVENT_OPTIONS
     );
@@ -256,7 +278,7 @@ export class ProgressControl extends BaseControl {
     this.onPlayer('seeked', () => {
       const t = formatTime(core.currentTime);
       const d = isFinite(core.duration) ? formatTime(core.duration) : undefined;
-      announce(d ? `${fmt('seekTo', t)} of ${d}` : fmt('seekTo', t));
+      announce(d ? `${fmt('seekTo', t)} ${labels.of} ${d}` : fmt('seekTo', t));
     });
 
     this.onPlayer('waiting', () => {
@@ -309,7 +331,7 @@ export class ProgressControl extends BaseControl {
         const rootLeft = offset(root).left;
 
         if (pos <= 0 || x - rootLeft <= half) pos = 0;
-        else if (x - rootLeft >= limit) pos = limit - offset(slider).left - 10;
+        else if (x - rootLeft >= limit) pos = limit - (offset(slider).left - rootLeft) - 10;
         else pos -= half;
 
         if (percentage >= 0 && percentage <= 1) tooltip.classList.add('op-controls__tooltip--visible');

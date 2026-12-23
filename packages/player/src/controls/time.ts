@@ -16,12 +16,14 @@ export class TimeControl extends BaseControl {
     const container = document.createElement('span');
     container.className = 'op-controls-time';
 
-    const currentTime = new CurrentTimeControl().create(core);
-    const duration = new DurationControl().create(core);
+    const currentTime = new CurrentTimeControl();
+    const duration = new DurationControl();
+    this.dispose.add(() => currentTime.destroy());
+    this.dispose.add(() => duration.destroy());
 
-    container.appendChild(currentTime);
+    container.appendChild(currentTime.create(core));
     container.appendChild(delimiter);
-    container.appendChild(duration);
+    container.appendChild(duration.create(core));
 
     return container;
   }

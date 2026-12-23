@@ -1,8 +1,8 @@
-import { EVENT_OPTIONS } from '@openplayerjs/core';
+import { DisposableStore, EVENT_OPTIONS } from '@openplayerjs/core';
 import { setA11yLabel } from '../a11y';
 import { resolveUIConfig } from '../configuration';
 import type { Control } from '../control';
-import { getSettingsRegistry, type SettingsSubmenu, type SettingsSubmenuProvider } from '../settings';
+import { getSettingsRegistry, type SettingsSubmenu } from '../settings';
 import { BaseControl } from './base';
 
 export class SettingsControl extends BaseControl {
@@ -16,6 +16,8 @@ export class SettingsControl extends BaseControl {
 
   private isOpen = false;
   private activeSubmenuId: string | null = null;
+  /** Listeners of the rows on display, replaced on every render. */
+  private viewDispose = new DisposableStore();
 
   protected build(): HTMLElement {
     const labels = resolveUIConfig(this.core).labels;
@@ -106,14 +108,16 @@ export class SettingsControl extends BaseControl {
           // never sees a stale track list from the previous context. It is safe
           // to rebuild here because the ad / content transition has completed.
           if (this.isOpen) this.close();
-          else this.render();
+          else this.listAvailable();
         } else if (!this.isOpen) {
-          // Periodic timeupdate ticks: only re-render visibility when closed
-          // to avoid destroying buttons the user is actively clicking.
-          this.render();
+          // Periodic timeupdate ticks: only refresh visibility, and only when closed;
+          // open() builds the rows.
+          this.listAvailable();
         }
       })
     );
+
+    this.dispose.add(() => this.viewDispose.dispose());
 
     getSettingsRegistry(this.core).register({
       id: 'speed',
@@ -174,6 +178,16 @@ export class SettingsControl extends BaseControl {
     this.core.events.emit('ui:menu:close');
   }
 
+  /** Submenus with something to offer; hides the control when there are none. */
+  private listAvailable(): SettingsSubmenu[] {
+    const available = getSettingsRegistry(this.core)
+      .list()
+      .map((p) => p.getSubmenu(this.core))
+      .filter((submenu): submenu is SettingsSubmenu => !!submenu?.items.length);
+    this.root.style.display = available.length ? '' : 'none';
+    return available;
+  }
+
   private render() {
     // If focus is inside the menu container, move it to the panel before clearing
     // the DOM so the browser doesn't relocate focus to <body>, which would cause
@@ -182,28 +196,18 @@ export class SettingsControl extends BaseControl {
       this.panel.focus({ preventScroll: true });
     }
 
-    const reg = getSettingsRegistry(this.core);
-    const providers = reg.list();
-    const available = providers
-      .map((p) => ({ p, submenu: p.getSubmenu(this.core) }))
-      .filter((x) => x.submenu && x.submenu.items.length) as {
-      p: SettingsSubmenuProvider;
-      submenu: SettingsSubmenu;
-    }[];
-
-    // Hide settings if there's nothing to show
-    this.root.style.display = available.length ? '' : 'none';
+    const available = this.listAvailable();
 
     // Clear view
+    this.viewDispose.dispose();
+    this.viewDispose = new DisposableStore();
     while (this.view.firstChild) this.view.removeChild(this.view.firstChild);
 
-    const active = this.activeSubmenuId
-      ? (available.find((x) => x.submenu.id === this.activeSubmenuId)?.submenu ?? null)
-      : null;
+    const active = this.activeSubmenuId ? (available.find((x) => x.id === this.activeSubmenuId) ?? null) : null;
 
     if (!active) {
       // Root menu listing submenus
-      for (const { submenu } of available) {
+      for (const submenu of available) {
         this.view.appendChild(
           this.makeRow(
             submenu.label,
@@ -228,7 +232,7 @@ export class SettingsControl extends BaseControl {
     back.type = 'button';
     back.className = 'op-submenu__back';
     setA11yLabel(back, labels.back);
-    this.listen(
+    this.viewDispose.addEventListener(
       back,
       'click',
       (e: Event) => {
@@ -289,7 +293,7 @@ export class SettingsControl extends BaseControl {
       btn.append(mark, text);
     }
 
-    this.listen(
+    this.viewDispose.addEventListener(
       btn,
       'click',
       (e: Event) => {

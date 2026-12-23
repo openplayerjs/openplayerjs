@@ -36,6 +36,11 @@ function getShowingIndex(tracks: { index: number; track: TextTrack }[]): number 
   return 'off';
 }
 
+/** The track to turn on: the last one used if this media still has it, else the first. */
+function preferredIndex(tracks: { index: number }[], last: number | null): number | undefined {
+  return (tracks.find((x) => x.index === last) ?? tracks[0])?.index;
+}
+
 function setNativeAllOff(media: HTMLMediaElement) {
   for (const x of listNativeTracks(media)) x.track.mode = 'disabled';
 }
@@ -141,9 +146,10 @@ export class CaptionsControl extends BaseControl {
           if (showing === 'off') {
             // Use lastAdTrackIndex (ad-specific) — not lastSelectedIndex which
             // tracks content-media state and may point to a wrong index.
-            const idx = this.lastAdTrackIndex ?? adTracks[0]?.index;
+            const idx = preferredIndex(adTracks, this.lastAdTrackIndex);
             if (typeof idx === 'number') selectNativeIndex(adVideo, idx, 'hidden');
           } else {
+            this.lastAdTrackIndex = showing;
             setNativeAllHidden(adVideo);
           }
         } else {
@@ -166,9 +172,10 @@ export class CaptionsControl extends BaseControl {
             const nativeTracks = listNativeTracks(core.media);
             const showing = getShowingIndex(nativeTracks);
             if (showing === 'off') {
-              const idx = this.lastSelectedIndex ?? nativeTracks[0]?.index;
+              const idx = preferredIndex(nativeTracks, this.lastSelectedIndex);
               if (typeof idx === 'number') selectNativeIndex(core.media, idx);
             } else {
+              this.lastSelectedIndex = showing;
               setNativeAllOff(core.media);
             }
           }
@@ -304,16 +311,24 @@ export class CaptionsControl extends BaseControl {
         }
       })
     );
+    // Tracks can be added at any time, e.g. with `core.addCaptions()`.
+    this.onPlayer('texttrack:listchange', refresh);
+
+    let offProvider: (() => void) | undefined;
+    this.dispose.add(() => offProvider?.());
     this.onPlayer('loadedmetadata', () => {
       const captionProvider = getProvider();
       refresh();
 
       // If the engine exposes a subscribe hook, wire it up so it can push
       // track-list updates (e.g. YouTube captions module loads after onReady).
-      if (captionProvider?.subscribe) {
-        this.dispose.add(captionProvider.subscribe(() => refresh()));
-      }
+      offProvider?.();
+      offProvider = captionProvider?.subscribe?.(() => refresh());
     });
+
+    // The browser turns on a `default` track by itself, after it was added.
+    const list = core.media.textTracks as TextTrackList | null;
+    if (typeof list?.addEventListener === 'function') this.listen(list, 'change', refresh);
 
     refresh();
     return this.button;

@@ -605,10 +605,11 @@
 .op-fullscreen__on .op-controls {
     z-index: 2147483648;
 }
-.op-fullscreen__on.op-controls--hidden {
+.op-fullscreen__on .op-controls--hidden,
+.op-fullscreen__on .op-controls--hidden .op-media {
     cursor: none;
 }
-.op-fullscreen__on.op-controls--hidden .op-controls {
+.op-fullscreen__on .op-controls--hidden .op-controls {
     bottom: -40px;
 }
 .op-player video::-webkit-media-controls {

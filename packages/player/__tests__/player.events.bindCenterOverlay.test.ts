@@ -201,19 +201,18 @@ describe('ui/events - bindCenterOverlay', () => {
     keydown(wrapper, 'ArrowRight');
     expect(player.currentTime).toBe(50);
 
-    // j alias
+    // j seeks back by twice the step
     keydown(wrapper, 'j');
-    expect(player.currentTime).toBe(45);
+    expect(player.currentTime).toBe(40);
 
-    // l alias
+    // l seeks forward by twice the step
     keydown(wrapper, 'l');
     expect(player.currentTime).toBe(50);
 
-    // J alias
+    // Same with Shift or Caps Lock
     keydown(wrapper, 'J');
-    expect(player.currentTime).toBe(45);
+    expect(player.currentTime).toBe(40);
 
-    // L alias
     keydown(wrapper, 'L');
     expect(player.currentTime).toBe(50);
 
