@@ -232,6 +232,48 @@ describe('YouTubeMediaEngine lifecycle', () => {
     expect(c.state.current).toBe('ready');
   });
 
+  test('reports a video whose iframe never becomes ready, and recovers if it is only late', async () => {
+    win.YT = { Player: FakePlayer };
+    const c = await load(A);
+    const onError = jest.fn();
+    c.on('error', onError);
+
+    jest.advanceTimersByTime(14_999);
+    expect(onError).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(c.state.current).toBe('error');
+
+    FakePlayer.all[0].ready();
+    expect(c.state.current).toBe('ready');
+  });
+
+  test('falls back to the next source when the iframe never becomes ready', async () => {
+    win.YT = { Player: FakePlayer };
+    container.querySelector('video')!.innerHTML = `<source src="${A}"><source src="${B}">`;
+    const c = makeCore({ sourceFallback: true });
+    await flush();
+    jest.advanceTimersByTime(15_000);
+    await flush();
+
+    expect(iframes()).toEqual(['bbbbbbbbbbb']);
+    FakePlayer.all[1].ready();
+    expect(c.state.current).toBe('ready');
+  });
+
+  test('does not report an iframe that was removed before it became ready', async () => {
+    win.YT = { Player: FakePlayer };
+    const c = await load(A);
+    const onError = jest.fn();
+    c.on('error', onError);
+    c.src = B;
+    await flush();
+    FakePlayer.all[1].ready();
+    jest.advanceTimersByTime(60_000);
+
+    expect(onError).not.toHaveBeenCalled();
+  });
+
   test('ignores other scripts failing while the API loads', async () => {
     const c = await load(A);
     const other = document.createElement('script');

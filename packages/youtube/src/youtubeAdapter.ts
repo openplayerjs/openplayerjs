@@ -70,8 +70,11 @@ const API_SCRIPT = 'script[src*="youtube.com/iframe_api"]';
 /** The API comes in two parts: `iframe_api` only inserts the script that defines `YT.Player`. */
 const API_SCRIPTS = `${API_SCRIPT}, script#www-widgetapi-script`;
 
-/** For what fires no `error`: a stalled request, or a script of the page that failed before the player existed. */
-const API_TIMEOUT_MS = 15_000;
+/**
+ * Limit for the API, and then for the video's iframe. For what fires no `error`: a stalled request, a blocked
+ * iframe, or a script of the page that failed before the player existed.
+ */
+const LOAD_TIMEOUT_MS = 15_000;
 
 let apiLoadPromise: Promise<void> | null = null;
 
@@ -104,7 +107,7 @@ function loadYouTubeAPI(): Promise<void> {
     const onScriptError = (e: Event) => {
       if (e.target instanceof HTMLScriptElement && e.target.matches(API_SCRIPTS)) fail();
     };
-    const timer = window.setTimeout(fail, API_TIMEOUT_MS);
+    const timer = window.setTimeout(fail, LOAD_TIMEOUT_MS);
     window.onYouTubeIframeAPIReady = onApiReady;
     document.addEventListener('error', onScriptError, true);
 
@@ -136,6 +139,7 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
   private _ready = false;
   private _pendingPlay = false;
   private destroyed = false;
+  private readyTimer: number | undefined;
 
   /** YT adds most methods to its player object only once it is ready; calling them earlier throws. */
   private get readyPlayer(): YTPlayer | null {
@@ -204,6 +208,7 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
         },
         events: {
           onReady: () => {
+            window.clearTimeout(this.readyTimer);
             // Stretch the iframe YT created to fill the container absolutely so it
             // overlays the hidden native media element regardless of its size.
             const iframe = this.player?.getIframe();
@@ -238,12 +243,17 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
         opts.host = 'https://www.youtube-nocookie.com';
       }
 
+      // The player is kept: one that is only late still becomes ready, unless the error moved on to another source.
+      this.readyTimer = window.setTimeout(() => {
+        this.emit('error', new Error('YouTubeIframeAdapter: the YouTube player could not be loaded'));
+      }, LOAD_TIMEOUT_MS);
       this.player = new window.YT!.Player(div, opts);
     });
   }
 
   destroy(): void {
     this.destroyed = true;
+    window.clearTimeout(this.readyTimer);
     try {
       this.player?.destroy();
     } catch {

@@ -155,7 +155,7 @@ new OpenPlayerJS('my-video', { youtube: { noCookie: true } });
    - Bare 11-character video IDs (`dQw4w9WgXcQ`)
 2. On `attach()` the engine:
    - Extracts the `videoId` from the source.
-   - Creates a `YouTubeIframeAdapter` that lazily loads the YouTube IFrame API script (`https://www.youtube.com/iframe_api`) the first time it is needed (singleton load — the script tag is only inserted once). If the API cannot be loaded, or takes more than 15 seconds, the player emits `error`, or moves on to the next source with `sourceFallback`.
+   - Creates a `YouTubeIframeAdapter` that lazily loads the YouTube IFrame API script (`https://www.youtube.com/iframe_api`) the first time it is needed (singleton load — the script tag is only inserted once). If the API cannot be loaded, or the API or the video's iframe takes more than 15 seconds, the player emits `error`, or moves on to the next source with `sourceFallback`.
    - Wraps the adapter in an `IframeMediaSurface`, which normalises adapter events into the standard `MediaSurface` contract (same events as `<video>`).
    - Hides the native `<video>` element and mounts the YouTube iframe inside the player container.
    - Subscribes to `ui:controls:show` / `ui:controls:hide` (emitted by `@openplayerjs/player`) to adjust the iframe height when the control bar appears or disappears. See [Caption-aware iframe height](#caption-aware-iframe-height) below.
