@@ -53,6 +53,8 @@ these scripts with hand-rolled tsc/rollup/jest invocations that use different co
   (`scripts/audit-fix.cjs` — no AI, no new secret). See the `audit-fix` skill for the
   procedure and its E1 carve-out; it does not fix everything (published-package direct
   dependencies, cooldown-blocked versions) — those still need a human.
+- **`e2e.yml`** runs Chromium and Firefox on PRs. WebKit runs only after merging to `master`, as macOS runners
+  can take minutes to start. To run it on a branch first: `gh workflow run e2e.yml --ref <branch>`.
 - **`test-gap-check.yml`** posts a non-blocking PR comment checklist when a diff adds a
   new control/engine/plugin/export/event (per gates G2/G4/G5) without an apparent matching
   test. It is a diff heuristic, not a coverage tool — false positives happen; it never
