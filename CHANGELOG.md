@@ -1,5 +1,386 @@
 # Changelog
 
+## [3.7.0](https://github.com/openplayerjs/openplayerjs/releases/tag/v3.7.0) (2026-12-23)
+
+_December 23, 2026_
+
+### `@openplayerjs/core@3.7.0`
+
+#### Bug Fixes
+
+- **[core,youtube]** report failed loads and find captions after a late start ([#778](https://github.com/openplayerjs/openplayerjs/pull/778)) @rafa8626
+  - Core reports an engine whose attach() rejects as an error, unless the source has changed since.
+  - YouTube: support /live/ URLs, look for caption tracks when playback starts, report an API that cannot be loaded and retry it for the next source, and leave no iframe behind when the source changes before the API has loaded.
+- **[core]** fix playback, source loading and iframe state bugs ([#771](https://github.com/openplayerjs/openplayerjs/pull/771)) @rafa8626
+  - play() always reaches the engine, so a blocked first call with preload="none" no longer leaves the player unable to start
+  - pause() works while loading and calls off an earlier play()
+  - determineAutoplaySupport() no longer pauses running playback
+  - autoplay and play() carry over to the next source on fallback
+  - fallback skips the source that failed, and unplayable ones
+  - a src set right after construction wins over the markup
+  - sources no engine can play are reported as an error
+  - destroy() cancels a queued load
+  - a play() pending when src changes settles with the new source
+  - volume, mute, rate and position set before ready are applied
+  - seeking back after the end clears the ended state
+  - ended is accepted when the last poll is stale
+  - polling stops when a listener pauses or destroys the surface
+  - unsubscribing after destroy() no longer throws
+- **[core,hls,ads]** support live interstitials and seeking during an ad ([#764](https://github.com/openplayerjs/openplayerjs/pull/764)) @rafa8626
+  - Play ads on their own by default: hls.js 1.7 freezes live streams when it appends one in place.
+  - An interstitial at the live edge no longer ends a live stream.
+  - A seek during an ad moves the content and skips the break, or is refused under X-RESTRICT.
+  - A failed asset is reported once.
+- **[core,ads,player]** let the play button pause an ad held by a SIMID creative ([#765](https://github.com/openplayerjs/openplayerjs/pull/765)) @rafa8626
+- **[core,player,hls,ads,youtube]** resolve published types under node16 and nodenext ([#755](https://github.com/openplayerjs/openplayerjs/pull/755)) @rafa8626
+
+### `@openplayerjs/player@3.7.0`
+
+#### Features
+
+- **[ads,player]** tell OMID the content URL, Universal Ad ID, audio and autoplay; hide controls over ads ([#756](https://github.com/openplayerjs/openplayerjs/pull/756)) @rafa8626
+  - omid.contentUrl (new, optional) is sent as the context's content URL; nothing is sent unless set.
+  - The creative's first &lt;UniversalAdId> is passed to the context when it has a value and a registry.
+  - Ads whose media file is audio/* are reported with creative type 'audio'.
+  - VastProperties isAutoPlay is true when playback started without the viewer (core.userInteracted); mid-rolls inherit how the content started, a new source starts over. It was always false.
+  - omid.accessMode accepts 'full' as an explicit opt-in (README carries the security warning); 'limited' stays the default.
+  - The partner version is the ads package version, written in at build time by a small packageVersion() Rollup plugin, instead of a hard-coded '3.0.0'.
+  - OmidSession takes an optional 4th argument (OmidSessionOptions); OmidAccessMode, OmidConfig and OmidSessionOptions are exported.
+- **[player]** auto-hide the control bar even when a control has focus; Tab brings it back ([#756](https://github.com/openplayerjs/openplayerjs/pull/756)) @rafa8626
+
+#### Bug Fixes
+
+- **[player]** keep the caption language when captions are turned off and on ([#777](https://github.com/openplayerjs/openplayerjs/pull/777)) @rafa8626
+- **[player]** hide fullscreen where it cannot work and drop the pressed state on mute ([#777](https://github.com/openplayerjs/openplayerjs/pull/777)) @rafa8626
+  - On iPhone only a video can go fullscreen, so the button did nothing for YouTube
+  - "Unmute, pressed" told screen readers two opposite things
+- **[player]** drop the pressed state on the play buttons ([#777](https://github.com/openplayerjs/openplayerjs/pull/777)) @rafa8626
+- **[player]** fix keyboard, fullscreen, captions, volume and settings bugs ([#778](https://github.com/openplayerjs/openplayerjs/pull/778)) @rafa8626
+  - Keyboard: ignore seeks during ads that cannot be seeked, leave browser shortcuts, text fields and links alone, and add the documented 0-9, comma and period keys. J and L seek by twice the step, as documented.
+  - Fullscreen: F toggles, iPhone uses the video's own fullscreen, the width and height options survive, and changes are announced.
+  - Captions: turning them back on keeps the language, and the button appears for tracks added after load.
+  - Volume: the button, slider and keyboard share the volume to go back to, and the button's label follows its state.
+  - Progress: fix the tooltip position and put the thumb back on refused seeks.
+  - Settings and time: stop leaking listeners.
+  - UMD: controls registered by the page win over built-in ones, and the "center" placement uses the middle row.
+- **[player]** unmute with M at the volume the page set ([#778](https://github.com/openplayerjs/openplayerjs/pull/778)) @rafa8626
+- **[player]** keep fullscreen steady while F is held down ([#778](https://github.com/openplayerjs/openplayerjs/pull/778)) @rafa8626
+- **[player]** stop Firefox from swallowing clicks on the settings menu ([#775](https://github.com/openplayerjs/openplayerjs/pull/775)) @rafa8626
+- **[player]** let viewers go back into a video that has ended ([#771](https://github.com/openplayerjs/openplayerjs/pull/771)) @rafa8626
+  - the progress bar keeps its range after the end, so it can still seek
+  - after a seek back, the play button plays from there instead of restarting from 0
+- **[core,ads,player]** let the play button pause an ad held by a SIMID creative ([#765](https://github.com/openplayerjs/openplayerjs/pull/765)) @rafa8626
+- **[ads,player]** report VAST errors, fullscreen, creativeView and close ([#756](https://github.com/openplayerjs/openplayerjs/pull/756)) @rafa8626
+  - &lt;Error> 405 when the ad video fails to play (only OMID heard about it), and 403 for an ad whose linear media files are all unplayable. VPAID, JavaScript and Flash media files are no longer loaded into the &lt;video>; an ad with nothing else is passed over with a 403.
+  - fullscreen/exitFullscreen and VAST 4 playerExpand/playerCollapse when the player enters or leaves fullscreen during a linear ad.
+  - creativeView for companion banners once they are on the page.
+  - Non-linear overlays (static, HTML, iframe) get a close button, labelled by the new labels.closeAd (default "Close ad"). It removes the overlay, fires the ad's VAST close tracker, and the break ends once every overlay is closed. SIMID non-linear creatives keep drawing their own.
+- **[player]** hide the loader when playback fails ([#755](https://github.com/openplayerjs/openplayerjs/pull/755)) @rafa8626
+- **[player]** cancel play/pause keydown before awaiting playback ([#755](https://github.com/openplayerjs/openplayerjs/pull/755)) @rafa8626
+  - Space no longer scrolls the page and Enter/K no longer bubble while toggling playback
+- **[core,player,hls,ads,youtube]** resolve published types under node16 and nodenext ([#755](https://github.com/openplayerjs/openplayerjs/pull/755)) @rafa8626
+
+#### Chores
+
+- **[deps,player]** drop two redundant devDependencies ([#761](https://github.com/openplayerjs/openplayerjs/pull/761)) @rafa8626
+  - @typescript-eslint/eslint-plugin: nothing references it; the typescript-eslint package the ESLint config uses already provides it.
+  - @openplayerjs/core in player's devDependencies: it duplicates the peer dependency; pnpm links core into player without it, as it does for hls, ads and youtube.
+
+#### Tests
+
+- **[player]** cover the captions button when there is no track to turn on ([#777](https://github.com/openplayerjs/openplayerjs/pull/777)) @rafa8626
+
+### `@openplayerjs/hls@3.7.0`
+
+#### Features
+
+- **[hls,ads]** support HLS Interstitials played by hls.js ([#764](https://github.com/openplayerjs/openplayerjs/pull/764)) @rafa8626
+  - hls: `onInterstitial` callback (like `onCue`) maps hls.js INTERSTITIAL_* events to `HlsInterstitialSignal`; an asset error is reported only once hls.js gives up on the asset (it forces fatal:false on the event).
+  - ads: `InterstitialBridge` finds the `hls-engine` plugin in every delivery mode and reports each interstitial as a break (kind 'interstitial') and each asset as an ad: ad start/end, first-frame impression, quartiles, timeupdate, allAdsCompleted, ads:error, eventSink entries, and an overlay that blocks seeking. No new event names.
+  - e2e: ads-interstitials.spec.ts plays a generated local HLS fixture through the real hls.js; examples/hls-interstitials.html.
+
+#### Bug Fixes
+
+- **[hls]** fix media error recovery, autoplay, deferred loading and SCTE-35 cues ([#773](https://github.com/openplayerjs/openplayerjs/pull/773)) @rafa8626
+  - Resume playback after a media error recovery, which leaves the video paused
+  - Recover from decode errors of the video before reporting them
+  - Autoplay once per source, and mute only when the browser blocks sound
+  - Honor autoStartLoad from the engine config
+  - Keep the content's autoStartLoad and startPosition off HLS ad creatives
+  - Finish a seek out of the buffer while paused with preload="none"
+  - Send one cue for a splice marked with both EXT-X-DATERANGE and EXT-X-CUE-OUT
+  - Read DURATION wherever it is in EXT-X-CUE-OUT
+  - Accept audio/mpegurl, audio/x-mpegurl and HLS types with parameters
+- **[hls]** finish a seek out of the buffer when paused before it is done ([#773](https://github.com/openplayerjs/openplayerjs/pull/773)) @rafa8626
+- **[hls]** forward the first hls.js events and keep the position when recovering while paused ([#773](https://github.com/openplayerjs/openplayerjs/pull/773)) @rafa8626
+  - Subscribe the event forwarder before loading starts, so the first hlsManifestLoading and hlsMediaAttaching reach the player
+  - With preload="none", load the frame at the last position after a media error recovery while paused. The time showed 0 until play
+- **[hls,ads]** keep hls.js and @dailymotion/* external in the ESM builds ([#761](https://github.com/openplayerjs/openplayerjs/pull/761)) @rafa8626
+  - hls ESM: 1.51 MB -> 11.6 KB (355 KB -> 3.6 KB gzip), imports hls.js
+  - ads ESM: 527 KB -> 181 KB (123 KB -> 37 KB gzip), imports both libraries
+  - UMD (CDN) bundles, their LICENSE files and dist/types are byte-identical
+- **[hls]** start a clock that WebKit leaves frozen after an early play() ([#766](https://github.com/openplayerjs/openplayerjs/pull/766)) @rafa8626
+- **[hls,ads]** keep interstitial ads from ending the content and report the ones that fail ([#764](https://github.com/openplayerjs/openplayerjs/pull/764)) @rafa8626
+  - An ad's clock, duration and `ended` no longer reach the player as the content's. The content ends once, after any post-roll.
+  - Client-side breaks and SCTE-35 cues wait for an open interstitial.
+  - Failed assets and asset lists fire `ads:error`, and a break with no played ad is not completed.
+  - A failed asset list no longer makes hls.js replay the previous break.
+  - Interstitials play with preload="none".
+  - `attachMedia()` never enables interstitials for ad creatives.
+- **[hls]** replay the content after a post-roll interstitial ([#764](https://github.com/openplayerjs/openplayerjs/pull/764)) @rafa8626
+- **[core,hls,ads]** support live interstitials and seeking during an ad ([#764](https://github.com/openplayerjs/openplayerjs/pull/764)) @rafa8626
+  - Play ads on their own by default: hls.js 1.7 freezes live streams when it appends one in place.
+  - An interstitial at the live edge no longer ends a live stream.
+  - A seek during an ad moves the content and skips the break, or is refused under X-RESTRICT.
+  - A failed asset is reported once.
+- **[ads,hls]** decode real SCTE-35, play hybrid cues on time, and stop CSAI from hanging ([#756](https://github.com/openplayerjs/openplayerjs/pull/756)) @rafa8626
+- **[hls]** report unrecoverable errors to the player ([#755](https://github.com/openplayerjs/openplayerjs/pull/755)) @rafa8626
+  - A stream that fails to load now emits `error`, so source fallback can run
+  - AirPlay stays available under ManagedMediaSource; HLS interstitials are off by default
+  - The hls.js peer range is now ^1.7.0 (was >=1.0.0)
+- **[core,player,hls,ads,youtube]** resolve published types under node16 and nodenext ([#755](https://github.com/openplayerjs/openplayerjs/pull/755)) @rafa8626
+
+#### Documentation
+
+- **[ads,hls]** correct the READMEs against the code ([#756](https://github.com/openplayerjs/openplayerjs/pull/756)) @rafa8626
+
+#### Tests
+
+- **[hls,ads,ci]** check that ESM builds keep their dependencies external ([#761](https://github.com/openplayerjs/openplayerjs/pull/761)) @rafa8626
+
+### `@openplayerjs/ads@3.7.0`
+
+#### Features
+
+- **[hls,ads]** support HLS Interstitials played by hls.js ([#764](https://github.com/openplayerjs/openplayerjs/pull/764)) @rafa8626
+  - hls: `onInterstitial` callback (like `onCue`) maps hls.js INTERSTITIAL_* events to `HlsInterstitialSignal`; an asset error is reported only once hls.js gives up on the asset (it forces fatal:false on the event).
+  - ads: `InterstitialBridge` finds the `hls-engine` plugin in every delivery mode and reports each interstitial as a break (kind 'interstitial') and each asset as an ad: ad start/end, first-frame impression, quartiles, timeupdate, allAdsCompleted, ads:error, eventSink entries, and an overlay that blocks seeking. No new event names.
+  - e2e: ads-interstitials.spec.ts plays a generated local HLS fixture through the real hls.js; examples/hls-interstitials.html.
+- **[ads]** support SIMID requestChangeAdDuration ([#763](https://github.com/openplayerjs/openplayerjs/pull/763)) @rafa8626
+- **[ads]** limit how long a SIMID creative can hold an ad past its media ([#763](https://github.com/openplayerjs/openplayerjs/pull/763)) @rafa8626
+- **[ads]** opt-in client-side beacons for SSAI from the stitcher's tracking metadata ([#762](https://github.com/openplayerjs/openplayerjs/pull/762)) @rafa8626
+- **[ads]** add targeting, adTagResolver and adBlockerFallback ([#756](https://github.com/openplayerjs/openplayerjs/pull/756)) @rafa8626
+  - targeting and userId fill macros in VAST tag URLs
+  - adTagResolver returns the tag to fetch, e.g. after header bidding
+  - adBlockerFallback (skip, ssai, custom) handles tag requests that cannot reach the server, and ssai emits ads:adblocker:ssai_fallback
+  - requestInterceptor, which was documented and typed but never called, now runs before every VAST tag request
+- **[ads]** support SIMID non-linear ads with expand and collapse ([#756](https://github.com/openplayerjs/openplayerjs/pull/756)) @rafa8626
+  - init announces nonlinearDuration (30-second cap) and closeButtonSupport
+  - expandNonlinear pauses the content, enlarges the creative to the video and replies with its dimensions; collapseNonlinear restores it and resumes
+  - resuming the content while expanded collapses the ad and sends SIMID:Player:collapseNonlinear first
+  - an expanded ad is not taken down when its time runs out
+  - expansion is refused in a container outside the player
+  - requestStop sends adStopped before removing the iframe; skip is refused
+  - clicks fire the NonLinearClickTracking URLs, expand/collapse the VAST trackers
+  - non-linear IFrameResources parsed by vast-client (field iframeResource) were never rendered
+  - SIMID:Player:resize now carries the spec's videoDimensions, creativeDimensions and fullscreen, keeping width/height for older creatives
+- **[ads,player]** tell OMID the content URL, Universal Ad ID, audio and autoplay; hide controls over ads ([#756](https://github.com/openplayerjs/openplayerjs/pull/756)) @rafa8626
+  - omid.contentUrl (new, optional) is sent as the context's content URL; nothing is sent unless set.
+  - The creative's first &lt;UniversalAdId> is passed to the context when it has a value and a registry.
+  - Ads whose media file is audio/* are reported with creative type 'audio'.
+  - VastProperties isAutoPlay is true when playback started without the viewer (core.userInteracted); mid-rolls inherit how the content started, a new source starts over. It was always false.
+  - omid.accessMode accepts 'full' as an explicit opt-in (README carries the security warning); 'limited' stays the default.
+  - The partner version is the ads package version, written in at build time by a small packageVersion() Rollup plugin, instead of a hard-coded '3.0.0'.
+  - OmidSession takes an optional 4th argument (OmidSessionOptions); OmidAccessMode, OmidConfig and OmidSessionOptions are exported.
+
+#### Bug Fixes
+
+- **[ads]** fix repeated mid-rolls, stuck content, early SSAI beacons and missing cue errors ([#781](https://github.com/openplayerjs/openplayerjs/pull/781)) @rafa8626
+  - An interstitial playing in the content &lt;video> no longer re-arms `once: false` mid-rolls.
+  - Content is no longer held paused after the last ad of a group is refused the playback lease.
+  - SSAI beacons wait for playback when the viewer or engine seeks before it starts.
+  - `eventSink` receives an `error` entry when `resolveScteUrl` fails.
+- **[ads]** keep a failed cue's sink error apart from an ad started by its listener ([#781](https://github.com/openplayerjs/openplayerjs/pull/781)) @rafa8626
+- **[ads]** keep mid-rolls from repeating when an interstitial ends, and hold content between grouped ads ([#781](https://github.com/openplayerjs/openplayerjs/pull/781)) @rafa8626
+  - hls.js ends an interstitial before it gives the &lt;video> back: the content is attached at 0 and plays there before it is moved to its position. That clock no longer re-arms `once: false` mid-rolls.
+  - When an ad in the middle of a group is refused the playback lease, the content stays held for the next.
+- **[ads]** fix ad scheduling, source changes, resuming and event reporting ([#772](https://github.com/openplayerjs/openplayerjs/pull/772)) @rafa8626
+  - Drop ad requests, VMAP responses and cues that belong to a previous source, and end the break they interrupt
+  - Keep a finished non-linear ad from removing the ad that replaced it
+  - Resume the content after duplicate breaks at one cue point
+  - Play a `once: false` break once each time the content reaches it, not in a loop
+  - Honour `resumeContent: false` after an ad the viewer started, and never restart the content after a post-roll
+  - Read the CSAI options set inside `hybrid`, and call `eventSink` for client-side ads
+  - Emit `ads:error` when ad media fails, and the URL string in `ads:clickthrough`
+  - Send SSAI beacons at time 0, and report each SSAI ad once
+  - Render iframe companions, and apply `adRequestTimeout` to the raw XML request
+  - Leave the content's playback alone when the plugin is destroyed between ads
+- **[ads]** keep earlier mid-rolls played when viewers go back into ended content ([#772](https://github.com/openplayerjs/openplayerjs/pull/772)) @rafa8626
+- **[ads]** keep the content paused while a pre-roll loads ([#772](https://github.com/openplayerjs/openplayerjs/pull/772)) @rafa8626
+- **[ads]** stop non-linear ads from starting content the viewer paused ([#772](https://github.com/openplayerjs/openplayerjs/pull/772)) @rafa8626
+- **[ads]** keep an ad paused when the viewer pauses it before it starts ([#772](https://github.com/openplayerjs/openplayerjs/pull/772)) @rafa8626
+- **[hls,ads]** keep hls.js and @dailymotion/* external in the ESM builds ([#761](https://github.com/openplayerjs/openplayerjs/pull/761)) @rafa8626
+  - hls ESM: 1.51 MB -> 11.6 KB (355 KB -> 3.6 KB gzip), imports hls.js
+  - ads ESM: 527 KB -> 181 KB (123 KB -> 37 KB gzip), imports both libraries
+  - UMD (CDN) bundles, their LICENSE files and dist/types are byte-identical
+- **[hls,ads]** keep interstitial ads from ending the content and report the ones that fail ([#764](https://github.com/openplayerjs/openplayerjs/pull/764)) @rafa8626
+  - An ad's clock, duration and `ended` no longer reach the player as the content's. The content ends once, after any post-roll.
+  - Client-side breaks and SCTE-35 cues wait for an open interstitial.
+  - Failed assets and asset lists fire `ads:error`, and a break with no played ad is not completed.
+  - A failed asset list no longer makes hls.js replay the previous break.
+  - Interstitials play with preload="none".
+  - `attachMedia()` never enables interstitials for ad creatives.
+- **[core,hls,ads]** support live interstitials and seeking during an ad ([#764](https://github.com/openplayerjs/openplayerjs/pull/764)) @rafa8626
+  - Play ads on their own by default: hls.js 1.7 freezes live streams when it appends one in place.
+  - An interstitial at the live edge no longer ends a live stream.
+  - A seek during an ad moves the content and skips the break, or is refused under X-RESTRICT.
+  - A failed asset is reported once.
+- **[ads]** skip, pause and ads:timeupdate while a SIMID creative holds an ad ([#765](https://github.com/openplayerjs/openplayerjs/pull/765)) @rafa8626
+  - A skip offset past the media's end never unlocked. The skip countdown now runs on the ad's clock.
+  - Pausing did not stop the countdown. core.pause() and requestPause now freeze it, and core.play() or requestPlay resume it. Paused time does not count towards simidMaxExtension.
+  - ads:timeupdate stayed on the media's duration and stopped at its end. It now follows the SIMID duration and keeps firing. With an unknown duration it has no remainingTime.
+- **[ads]** load iframes from an ad tag only over http(s) ([#765](https://github.com/openplayerjs/openplayerjs/pull/765)) @rafa8626
+- **[ads]** strip svg and mathml from an ad's html resource ([#765](https://github.com/openplayerjs/openplayerjs/pull/765)) @rafa8626
+- **[core,ads,player]** let the play button pause an ad held by a SIMID creative ([#765](https://github.com/openplayerjs/openplayerjs/pull/765)) @rafa8626
+- **[ads]** do not replay the ad when play is pressed while a SIMID creative holds it ([#763](https://github.com/openplayerjs/openplayerjs/pull/763)) @rafa8626
+- **[ads]** make OMID work with the IAB SDK and follow the SIMID spec ([#756](https://github.com/openplayerjs/openplayerjs/pull/756)) @rafa8626
+- **[ads]** try every waterfall source before the ad-blocker fallback ([#756](https://github.com/openplayerjs/openplayerjs/pull/756)) @rafa8626
+- **[ads]** show the companion banners that ship with a linear ad ([#756](https://github.com/openplayerjs/openplayerjs/pull/756)) @rafa8626
+- **[ads]** handle more SIMID requests and report more OMID events ([#756](https://github.com/openplayerjs/openplayerjs/pull/756)) @rafa8626
+- **[ads]** take a non-linear ad down after 30 seconds at most ([#756](https://github.com/openplayerjs/openplayerjs/pull/756)) @rafa8626
+- **[ads]** skip OMID when the Session Client cannot reach the service ([#756](https://github.com/openplayerjs/openplayerjs/pull/756)) @rafa8626
+- **[ads,player]** report VAST errors, fullscreen, creativeView and close ([#756](https://github.com/openplayerjs/openplayerjs/pull/756)) @rafa8626
+  - &lt;Error> 405 when the ad video fails to play (only OMID heard about it), and 403 for an ad whose linear media files are all unplayable. VPAID, JavaScript and Flash media files are no longer loaded into the &lt;video>; an ad with nothing else is passed over with a 403.
+  - fullscreen/exitFullscreen and VAST 4 playerExpand/playerCollapse when the player enters or leaves fullscreen during a linear ad.
+  - creativeView for companion banners once they are on the page.
+  - Non-linear overlays (static, HTML, iframe) get a close button, labelled by the new labels.closeAd (default "Close ad"). It removes the overlay, fires the ad's VAST close tracker, and the break ends once every overlay is closed. SIMID non-linear creatives keep drawing their own.
+- **[ads,hls]** decode real SCTE-35, play hybrid cues on time, and stop CSAI from hanging ([#756](https://github.com/openplayerjs/openplayerjs/pull/756)) @rafa8626
+- **[ads]** ignore SSAI progress between seeking and seeked ([#756](https://github.com/openplayerjs/openplayerjs/pull/756)) @rafa8626
+- **[core,player,hls,ads,youtube]** resolve published types under node16 and nodenext ([#755](https://github.com/openplayerjs/openplayerjs/pull/755)) @rafa8626
+- **[ads]** keep inline VAST markup in the VMAP fallback parser ([#755](https://github.com/openplayerjs/openplayerjs/pull/755)) @rafa8626
+
+#### Refactoring
+
+- **[ads]** split playBreakFromVast into helpers and parse timecodes in one place ([#755](https://github.com/openplayerjs/openplayerjs/pull/755)) @rafa8626
+
+#### Documentation
+
+- **[ads]** put the CsaiAdConfig doc comment back on its type ([#756](https://github.com/openplayerjs/openplayerjs/pull/756)) @rafa8626
+- **[ads,hls]** correct the READMEs against the code ([#756](https://github.com/openplayerjs/openplayerjs/pull/756)) @rafa8626
+
+#### Build System
+
+- **[ads,deps]** update @dailymotion/vast-client to 6.5.0 and remove its unused types package ([#755](https://github.com/openplayerjs/openplayerjs/pull/755)) @rafa8626
+
+#### Tests
+
+- **[ads]** make the interstitials example play its ads ([#776](https://github.com/openplayerjs/openplayerjs/pull/776)) @rafa8626
+- **[ads]** cover the resumeContent default and correct its docs ([#770](https://github.com/openplayerjs/openplayerjs/pull/770)) @rafa8626
+- **[hls,ads,ci]** check that ESM builds keep their dependencies external ([#761](https://github.com/openplayerjs/openplayerjs/pull/761)) @rafa8626
+- **[ads]** wait for the SIMID creative before driving it ([#767](https://github.com/openplayerjs/openplayerjs/pull/767)) @rafa8626
+- **[ads]** cover a skip from ads:timeupdate while an ad is held ([#765](https://github.com/openplayerjs/openplayerjs/pull/765)) @rafa8626
+- **[ads]** run IAB's extender creative against SIMID ad duration changes ([#763](https://github.com/openplayerjs/openplayerjs/pull/763)) @rafa8626
+- **[ads]** clear CodeQL alerts in the vendored SIMID protocol script ([#763](https://github.com/openplayerjs/openplayerjs/pull/763)) @rafa8626
+- **[ads]** cover the SIMID ad duration guards ([#763](https://github.com/openplayerjs/openplayerjs/pull/763)) @rafa8626
+- **[ads]** cover SIMID and OMID playback wiring and pin known defects ([#756](https://github.com/openplayerjs/openplayerjs/pull/756)) @rafa8626
+- **[ads]** cover the false VAST pause request at the end of an ad ([#756](https://github.com/openplayerjs/openplayerjs/pull/756)) @rafa8626
+- **[ads]** add browser tests for ad formats, delivery modes and interaction ([#756](https://github.com/openplayerjs/openplayerjs/pull/756)) @rafa8626
+- **[ads,repo]** commit the ads browser test fixtures and cover the new SIMID requests ([#756](https://github.com/openplayerjs/openplayerjs/pull/756)) @rafa8626
+- **[ads]** run the player against IAB's real OMID Session Client ([#756](https://github.com/openplayerjs/openplayerjs/pull/756)) @rafa8626
+
+### `@openplayerjs/youtube@3.7.0`
+
+#### Bug Fixes
+
+- **[youtube]** fix loading failures, late captions, stale iframes and sizing ([#777](https://github.com/openplayerjs/openplayerjs/pull/777)) @rafa8626
+  - Report an API that is blocked, stalled or slower than 15 s as `error`, so that `sourceFallback` applies, and request it again for the next source.
+  - Emit `error` for sources without a video ID instead of rejecting attach(), which core does not await. Refuse channel and playlist URLs in canPlay().
+  - Accept /live/&lt;id> and /v/&lt;id> URLs.
+  - Look for caption tracks again when playback starts. YouTube does not list them earlier, so the button and the stored preference were lost when playback started more than 5 s after loading.
+  - Do not mount a video whose source was replaced or destroyed while the API was loading, and remove the element YouTube leaves behind.
+  - Style the player's own iframe when the container holds another one.
+  - Do not call player methods before onReady; pause() threw.
+  - Keep the container size when it holds other content than the video.
+  - Keep captions above controls that are visible from the start.
+  - Set the priority to 100, as documented, and export YouTubeIframeAdapter.
+  - Correct the caption preference key in the README.
+- **[youtube]** report a video whose iframe never becomes ready ([#777](https://github.com/openplayerjs/openplayerjs/pull/777)) @rafa8626
+- **[youtube]** report live streams, retry on play and restore page styles ([#777](https://github.com/openplayerjs/openplayerjs/pull/777)) @rafa8626
+  - Set `core.isLive` when a live stream plays. YouTube gives these a finite duration, so the player showed a clock and a seek bar instead of "Live".
+  - Load the video again on play() after the API or the iframe failed to load.
+  - Style the iframe when it is created, not when it is ready. One that failed took the clicks meant for the player.
+  - Give the video and its container back the inline styles the page had set.
+- **[youtube]** offer auto-generated captions and stop waiting when playback is blocked ([#777](https://github.com/openplayerjs/openplayerjs/pull/777)) @rafa8626
+  - List auto-generated captions, which YouTube shows but leaves out of its track list, so viewers can turn them off and on.
+  - Go back to paused when the browser blocks playback. On iOS this happens when the video takes too long to load after the tap, and the player kept showing the loading spinner.
+- **[youtube]** replay on play() after the end and list the default captions first ([#777](https://github.com/openplayerjs/openplayerjs/pull/777)) @rafa8626
+- **[core,youtube]** report failed loads and find captions after a late start ([#778](https://github.com/openplayerjs/openplayerjs/pull/778)) @rafa8626
+  - Core reports an engine whose attach() rejects as an error, unless the source has changed since.
+  - YouTube: support /live/ URLs, look for caption tracks when playback starts, report an API that cannot be loaded and retry it for the next source, and leave no iframe behind when the source changes before the API has loaded.
+- **[core,player,hls,ads,youtube]** resolve published types under node16 and nodenext ([#755](https://github.com/openplayerjs/openplayerjs/pull/755)) @rafa8626
+
+### General
+
+#### Bug Fixes
+
+- **[ci]** let the audit bot update the lockfile, and leave pnpm itself to a human ([#774](https://github.com/openplayerjs/openplayerjs/pull/774)) @rafa8626
+  - Install with --no-frozen-lockfile: in CI a plain install refuses to write new overrides to the lockfile, so every automatic fix failed
+  - Skip findings about the pnpm version pinned in package.json, which an override cannot change
+  - Name the pnpm error in the report when the install fails
+  - Post the report when the audit and test-gap bots update their PR comment. They posted the path of its file
+- **[release]** release only packages whose published output changed and fix the changelog ([#769](https://github.com/openplayerjs/openplayerjs/pull/769)) @rafa8626
+  - Release a package only when its source, build config, published package.json fields or bundled third-party code changed; a core change still releases all
+  - Compute each package's bump from its own commits, with the same parser as the changelog, so "!" and BREAKING CHANGE are treated alike
+  - List a commit under every package it affects, with full bullets and PR links, and summarize routine dependency updates in one line
+  - Tag v* only for core releases, so two releases no longer share a tag
+  - Require a clean tree and run preflight and the build before anything is pushed
+  - Continue at the same versions when a failed release is run again
+  - Remove the root release-it config and the three scripts only it used
+- **[release]** release from master only and keep a retried release's notes complete ([#769](https://github.com/openplayerjs/openplayerjs/pull/769)) @rafa8626
+  - Refuse to release from any other branch, since a pushed tag publishes whatever it points at
+  - Rewrite the sections of the packages still to come when a stopped core release is finished, so commits added in between are listed
+- **[release]** confirm that every released version reached npm ([#769](https://github.com/openplayerjs/openplayerjs/pull/769)) @rafa8626
+- **[release]** show leftover tags in the dry run and say when --include has to wait ([#769](https://github.com/openplayerjs/openplayerjs/pull/769)) @rafa8626
+  - The dry run lists a tag left behind by a rejected push, which a release would push first
+  - --include warns when a stopped core release has to be finished first
+  - Remove @release-it-plugins/workspaces, which only the deleted root config used
+
+#### Build System
+
+- **[repo]** ship license notices for bundled third-party code, reuse the Turbo cache, tidy hooks ([#755](https://github.com/openplayerjs/openplayerjs/pull/755)) @rafa8626
+  - Node version comes from .nvmrc; engines.node allows any Node 26 from 26.3
+
+#### Chores
+
+- **[deps]** bump postcss-selector-parser from 7.1.6 to 7.2.1 ([#779](https://github.com/openplayerjs/openplayerjs/pull/779)) @dependabot[bot]
+  - [Release notes](https://github.com/postcss/postcss-selector-parser/releases)
+  - [Changelog](https://github.com/postcss/postcss-selector-parser/blob/main/CHANGELOG.md)
+  - [Commits](https://github.com/postcss/postcss-selector-parser/compare/7.1.6...7.2.1)
+  - dependency-name: postcss-selector-parser dependency-version: 7.2.1 dependency-type: indirect ...
+- **[deps]** upgrade pnpm and override vulnerable domutils and es-toolkit ([#773](https://github.com/openplayerjs/openplayerjs/pull/773)) @rafa8626
+  - pnpm 12.4.1 -> 12.10.0 (GHSA-jg5c-8mvg-5wph, critical)
+  - domutils 3.x -> 4.1.0 (GHSA-42h4-gpjh-8xhf, high). Crosses a major version; only the CSS build uses it
+  - es-toolkit -> 1.53.1 (GHSA-mc5p-3gj7-h877, high)
+- **[repo]** ignore local Claude settings ([#770](https://github.com/openplayerjs/openplayerjs/pull/770)) @rafa8626
+- **[deps]** override parse5 to 8.1.1 for GHSA-wp8c-jm64-5g84 ([#756](https://github.com/openplayerjs/openplayerjs/pull/756)) @rafa8626
+- **[deps]** 4 development dependency updates ([commits](https://github.com/openplayerjs/openplayerjs/compare/%40openplayerjs%2Fyoutube%403.6.8...45ea3375a3af6fd2c107c9f41572121be9f0331d))
+
+#### Tests
+
+- **[repo]** play the small local stream in more e2e tests ([#782](https://github.com/openplayerjs/openplayerjs/pull/782)) @rafa8626
+- **[release]** cover running a release again after a rejected push ([#769](https://github.com/openplayerjs/openplayerjs/pull/769)) @rafa8626
+
+#### CI
+
+- **[repo]** run WebKit on Intel macOS runners ([#782](https://github.com/openplayerjs/openplayerjs/pull/782)) @rafa8626
+- **[repo]** speed up the e2e tests and run WebKit after merging ([#780](https://github.com/openplayerjs/openplayerjs/pull/780)) @rafa8626
+  - Run Chromium and Firefox in two weighted shards each, Firefox on Linux
+  - Run WebKit only after merging to master: macOS runners can take 10 minutes to start
+  - Do not cancel the e2e run of an earlier merge on master
+  - Play a small local stream in the core e2e tests: 140 s to 21 s in WebKit
+- **[repo]** run the e2e tests in Firefox and WebKit too ([#777](https://github.com/openplayerjs/openplayerjs/pull/777)) @rafa8626
+  - WebKit took the interstitial playlist from its cache instead of the test's
+  - The SIMID sample creative read `ancestorOrigins`, which is "null" in Firefox
+  - Firefox reports 60 px boxes as 59.99998 px
+  - The interstitials page recorded the duration before it was known
+- **[ci]** shorten E2E runs and drop redundant CI work ([#768](https://github.com/openplayerjs/openplayerjs/pull/768)) @rafa8626
+  - run 4 Playwright workers in CI instead of 1
+  - install Chromium without --with-deps, whose apt download took over 6 minutes in one run
+  - cancel superseded E2E runs
+  - skip the postinstall browser download when CI is set
+  - remove the Build lint step, which ran nothing: no package has a lint script
+  - run Build, ESLint and unit tests on pushes to master only, so PR branches no longer run them twice
+
 ## [3.6.8](https://github.com/openplayerjs/openplayerjs/releases/tag/v3.6.8) (2026-12-17)
 
 _December 17, 2026_
