@@ -15,6 +15,7 @@ const B = 'https://www.youtube.com/watch?v=bbbbbbbbbbb';
 class FakePlayer {
   static all: FakePlayer[] = [];
   tracks: Track[] = [];
+  live = false;
   readonly iframe = document.createElement('iframe');
   readonly setOption = jest.fn();
   readonly pauseVideo?: jest.Mock;
@@ -50,6 +51,7 @@ class FakePlayer {
       getPlaybackRate: () => 1,
       getCurrentTime: () => 0,
       getDuration: () => 300,
+      getVideoData: () => ({ isLive: this.live }),
       getOption: (_module: string, option: string) => (option === 'tracklist' ? this.tracks : undefined),
     });
     this.opts.events.onReady();
@@ -248,6 +250,76 @@ describe('YouTubeMediaEngine lifecycle', () => {
     expect(c.state.current).toBe('ready');
   });
 
+  test.each([
+    ['the API', false],
+    ['the iframe', true],
+  ])('play() loads the video again after %s failed to load', async (_name, apiReady) => {
+    if (apiReady) win.YT = { Player: FakePlayer };
+    const c = await load(A);
+    const children = container.childElementCount;
+    jest.advanceTimersByTime(15_000);
+    await flush();
+    expect(c.state.current).toBe('error');
+
+    await expect(c.play()).resolves.toBeUndefined();
+    expect(c.state.current).toBe('waiting');
+    if (!apiReady) await apiLoaded();
+    await flush();
+    const player = FakePlayer.all.at(-1)!;
+    player.ready();
+
+    expect(iframes()).toEqual(['aaaaaaaaaaa']);
+    expect(container.childElementCount).toBe(apiReady ? children : children + 1);
+    expect((player as unknown as { playVideo: jest.Mock }).playVideo).toHaveBeenCalledTimes(1);
+  });
+
+  test('reports the error again when loading fails once more, and does not retry by itself', async () => {
+    win.YT = { Player: FakePlayer };
+    const c = await load(A);
+    const onError = jest.fn();
+    c.on('error', onError);
+    jest.advanceTimersByTime(60_000);
+    await flush();
+    expect(FakePlayer.all).toHaveLength(1);
+
+    void c.play();
+    await flush();
+    jest.advanceTimersByTime(15_000);
+
+    expect(onError).toHaveBeenCalledTimes(2);
+    expect(c.state.current).toBe('error');
+  });
+
+  test('gives the page its own inline styles back', async () => {
+    const video = container.querySelector('video')!;
+    video.style.display = 'block';
+    container.style.aspectRatio = '4 / 3';
+    win.YT = { Player: FakePlayer };
+    const c = await load(A);
+    c.src = 'https://example.com/x.mp4';
+
+    expect(video.style.display).toBe('block');
+    expect(container.style.aspectRatio).toBe('4 / 3');
+    expect(container.style.position).toBe('');
+  });
+
+  test('knows a live stream by the time it plays, and forgets it with the source', async () => {
+    win.YT = { Player: FakePlayer };
+    const c = await load(A);
+    const seen: boolean[] = [];
+    c.on('playing', () => seen.push(c.isLive));
+    FakePlayer.all[0].ready();
+    FakePlayer.all[0].live = true;
+    FakePlayer.all[0].playing();
+    c.src = B;
+    await flush();
+    FakePlayer.all[1].ready();
+    expect(c.isLive).toBe(false);
+    FakePlayer.all[1].playing();
+
+    expect(seen).toEqual([true, false]);
+  });
+
   test('falls back to the next source when the iframe never becomes ready', async () => {
     win.YT = { Player: FakePlayer };
     container.querySelector('video')!.innerHTML = `<source src="${A}"><source src="${B}">`;
@@ -298,10 +370,13 @@ describe('YouTubeMediaEngine lifecycle', () => {
     container.prepend(foreign);
     win.YT = { Player: FakePlayer };
     const c = await load(A);
-    FakePlayer.all[0].ready();
 
     expect(foreign.style.cssText).toBe('');
+    // Already before it is ready: one that fails to load must not take the clicks meant for the player.
     expect(FakePlayer.all[0].iframe.style.position).toBe('absolute');
+    expect(FakePlayer.all[0].iframe.style.pointerEvents).toBe('none');
+
+    FakePlayer.all[0].ready();
     expect(c.surface.element).toBe(FakePlayer.all[0].iframe);
   });
 

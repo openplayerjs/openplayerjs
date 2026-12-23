@@ -143,6 +143,7 @@ function fakeYTPlayer(playerOverrides: Record<string, jest.Mock> = {}) {
       getCurrentTime: jest.fn().mockReturnValue(0),
       getDuration: jest.fn().mockReturnValue(300),
       destroy: jest.fn(),
+      getIframe: jest.fn(() => document.createElement('iframe')),
       ...playerOverrides,
     };
   });
@@ -384,6 +385,7 @@ describe('YouTubeIframeAdapter caption API', () => {
           getCurrentTime: jest.fn().mockReturnValue(0),
           getDuration: jest.fn().mockReturnValue(300),
           destroy: jest.fn(),
+          getIframe: jest.fn(() => document.createElement('iframe')),
           // no getOption/setOption
         };
       }),
@@ -415,6 +417,7 @@ describe('YouTubeIframeAdapter caption API', () => {
       getCurrentTime: jest.fn().mockReturnValue(0),
       getDuration: jest.fn().mockReturnValue(300),
       destroy: jest.fn(),
+      getIframe: jest.fn(() => document.createElement('iframe')),
       getOption: jest.fn().mockReturnValue([
         { languageCode: 'en', displayName: 'English', vss_id: '.en' },
         { languageCode: 'es', displayName: 'Español', vss_id: '.es' },
@@ -459,6 +462,7 @@ describe('YouTubeIframeAdapter caption API', () => {
       getCurrentTime: jest.fn().mockReturnValue(0),
       getDuration: jest.fn().mockReturnValue(300),
       destroy: jest.fn(),
+      getIframe: jest.fn(() => document.createElement('iframe')),
       getOption: jest.fn().mockReturnValue({}),
       setOption: jest.fn(),
     };
@@ -497,6 +501,7 @@ describe('YouTubeIframeAdapter caption API', () => {
       getCurrentTime: jest.fn().mockReturnValue(0),
       getDuration: jest.fn().mockReturnValue(300),
       destroy: jest.fn(),
+      getIframe: jest.fn(() => document.createElement('iframe')),
       getOption: jest.fn().mockReturnValue({ languageCode: 'fr' }),
       setOption: jest.fn(),
     };
@@ -536,6 +541,7 @@ describe('YouTubeIframeAdapter caption API', () => {
       getCurrentTime: jest.fn().mockReturnValue(0),
       getDuration: jest.fn().mockReturnValue(300),
       destroy: jest.fn(),
+      getIframe: jest.fn(() => document.createElement('iframe')),
       getOption: jest.fn().mockReturnValue({}),
       setOption: mockSetOption,
     };
@@ -581,6 +587,7 @@ describe('YouTubeIframeAdapter caption API', () => {
           getCurrentTime: jest.fn().mockReturnValue(0),
           getDuration: jest.fn().mockReturnValue(300),
           destroy: jest.fn(),
+          getIframe: jest.fn(() => document.createElement('iframe')),
         };
       }),
     };
@@ -872,6 +879,7 @@ describe('YouTubeMediaEngine – attach caption subscribe poll', () => {
       getCurrentTime: jest.fn().mockReturnValue(0),
       getDuration: jest.fn().mockReturnValue(300),
       destroy: jest.fn(),
+      getIframe: jest.fn(() => document.createElement('iframe')),
       getOption: jest.fn().mockReturnValue([{ languageCode: 'en', displayName: 'English', vss_id: '.en' }]),
       setOption: jest.fn(),
     };
@@ -923,6 +931,7 @@ describe('YouTubeMediaEngine – attach caption subscribe poll', () => {
       getCurrentTime: jest.fn().mockReturnValue(0),
       getDuration: jest.fn().mockReturnValue(300),
       destroy: jest.fn(),
+      getIframe: jest.fn(() => document.createElement('iframe')),
       // Always returns empty tracks
       getOption: jest.fn().mockReturnValue([]),
       setOption: jest.fn(),
@@ -1216,6 +1225,7 @@ describe('YouTubeIframeAdapter – destroy robustness', () => {
           getCurrentTime: jest.fn().mockReturnValue(0),
           getDuration: jest.fn().mockReturnValue(300),
           destroy: mockDestroy,
+          getIframe: jest.fn(() => document.createElement('iframe')),
         };
       }),
     };
@@ -1259,6 +1269,7 @@ describe('YouTubeIframeAdapter – caption error handling', () => {
         getCurrentTime: jest.fn().mockReturnValue(0),
         getDuration: jest.fn().mockReturnValue(300),
         destroy: jest.fn(),
+        getIframe: jest.fn(() => document.createElement('iframe')),
         getOption: jest.fn().mockImplementation(() => {
           throw new Error('getOption not available');
         }),
@@ -1348,6 +1359,7 @@ describe('YouTubeIframeAdapter – loadYouTubeAPI singleton', () => {
           getCurrentTime: jest.fn().mockReturnValue(0),
           getDuration: jest.fn().mockReturnValue(300),
           destroy: jest.fn(),
+          getIframe: jest.fn(() => document.createElement('iframe')),
         };
       }),
     };

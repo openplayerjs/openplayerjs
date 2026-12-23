@@ -31,12 +31,13 @@ YouTube URLs without a video ID (channels, playlists) are refused, so that the n
 1. `unbindCommands()`
 2. `unbindSurfaceEvents()`
 3. `surface.destroy()` — removes iframe from DOM
-4. Restore native `<video>` element visibility
+4. Restore the inline styles the page had on the `<video>` element and the container
 5. `ctx.resetSurface()` — restore `HtmlMediaSurface`
 
 ## YouTubeIframeAdapter internals
 - YT IFrame API script is loaded once per page (module-level `apiLoadPromise`). It has two parts: `iframe_api` inserts `www-widgetapi.js`, which defines `YT.Player`. If either fails, or `YT.Player` is not there after 15 s (stalled request, or a script of the page that failed earlier), both tags, the promise and `YT.loading` are reset so that the next mount retries.
-- The iframe has the same 15 s to become ready before `error` is emitted. The YT player is kept, so a late one still works.
+- The iframe has the same 15 s to become ready before `error` is emitted. The YT player is kept, so a late one still works. After either failure the next `play()` loads everything again.
+- `core.isLive` is set on `playing` from `getVideoData()` (undocumented). YouTube reports it as `false` before that, and gives live streams a finite duration.
 - `destroy()` may run while the API loads: `mount()` checks `destroyed` after awaiting it.
 - The YT player has no playback methods before `onReady`; go through `readyPlayer`. `IframeMediaSurface` re-sends what was set earlier
 - `YT.Player` creation is deferred until `onYouTubeIframeAPIReady` fires

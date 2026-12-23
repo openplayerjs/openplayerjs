@@ -47,6 +47,7 @@ type YTPlayer = {
   getPlayerState(): number;
   destroy(): void;
   getIframe(): HTMLIFrameElement;
+  getVideoData?(): { isLive?: boolean };
   getOption?(module: string, option: string): unknown;
   setOption?(module: string, option: string, value: unknown): void;
 };
@@ -139,6 +140,9 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
   private _ready = false;
   private _pendingPlay = false;
   private destroyed = false;
+  /** Loading failed. The next play() starts over. */
+  private failed = false;
+  private container: HTMLElement | null = null;
   private readyTimer: number | undefined;
 
   /** YT adds most methods to its player object only once it is ready; calling them earlier throws. */
@@ -173,11 +177,16 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
 
   // ─── Lifecycle ──────────────────────────────────────────────────────────
 
-  async mount(container: HTMLElement): Promise<void> {
+  mount(container: HTMLElement): Promise<void> {
+    this.container = container;
+    return this.load(container);
+  }
+
+  private async load(container: HTMLElement): Promise<void> {
     try {
       await loadYouTubeAPI();
     } catch (err) {
-      this.emit('error', err);
+      this.fail(err);
       return;
     }
     // The source may have changed while the API was loading.
@@ -209,16 +218,8 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
         events: {
           onReady: () => {
             window.clearTimeout(this.readyTimer);
-            // Stretch the iframe YT created to fill the container absolutely so it
-            // overlays the hidden native media element regardless of its size.
-            const iframe = this.player?.getIframe();
-            if (iframe) {
-              this.iframeEl = iframe;
-              iframe.style.cssText =
-                'position:absolute;top:0;left:0;width:100%;height:100%;border:0;pointer-events:none;';
-              iframe.classList.add('op-youtube-iframe');
-            }
             this._ready = true;
+            this.failed = false;
             if (this._pendingPlay) {
               this._pendingPlay = false;
               this.player?.playVideo();
@@ -245,14 +246,26 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
 
       // The player is kept: one that is only late still becomes ready, unless the error moved on to another source.
       this.readyTimer = window.setTimeout(() => {
-        this.emit('error', new Error('YouTubeIframeAdapter: the YouTube player could not be loaded'));
+        this.fail(new Error('YouTubeIframeAdapter: the YouTube player could not be loaded'));
       }, LOAD_TIMEOUT_MS);
       this.player = new window.YT!.Player(div, opts);
+
+      // Stretch the iframe YT created to fill the container absolutely so it overlays the hidden native
+      // media element regardless of its size. Not left for onReady: one that fails to load would take the
+      // clicks meant for the player, such as those that retry.
+      this.iframeEl = this.player.getIframe();
+      this.iframeEl.style.cssText =
+        'position:absolute;top:0;left:0;width:100%;height:100%;border:0;pointer-events:none;';
+      this.iframeEl.classList.add('op-youtube-iframe');
     });
   }
 
-  destroy(): void {
-    this.destroyed = true;
+  private fail(err: unknown): void {
+    this.failed = true;
+    this.emit('error', err);
+  }
+
+  private removePlayer(): void {
     window.clearTimeout(this.readyTimer);
     try {
       this.player?.destroy();
@@ -265,6 +278,11 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
     this.player = null;
     this.iframeEl = null;
     this._ready = false;
+  }
+
+  destroy(): void {
+    this.destroyed = true;
+    this.removePlayer();
     this._pendingPlay = false;
 
     for (const key of Object.keys(this.handlers) as (keyof IframeMediaAdapterEvents)[]) {
@@ -281,6 +299,12 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
   play(): void {
     if (!this._ready) {
       this._pendingPlay = true;
+      if (this.failed && this.container) {
+        this.failed = false;
+        this.removePlayer();
+        this.emit('state', 'loading');
+        void this.load(this.container);
+      }
       return;
     }
     this.player?.playVideo();
@@ -337,6 +361,15 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
 
   getDuration(): number {
     return this.readyPlayer?.getDuration() ?? NaN;
+  }
+
+  /** Known only once the video plays (best-effort; undocumented API). YouTube gives live streams a finite duration. */
+  isLive(): boolean {
+    try {
+      return this.readyPlayer?.getVideoData?.().isLive === true;
+    } catch {
+      return false;
+    }
   }
 
   // ─── Captions ────────────────────────────────────────────────────────────

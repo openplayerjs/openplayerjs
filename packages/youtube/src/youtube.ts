@@ -53,11 +53,22 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
     if (!videoId) return this.fail(ctx, 'YouTubeMediaEngine: cannot parse videoId from source');
 
     const adapter = new YouTubeIframeAdapter({ videoId, noCookie: this.noCookie });
+    // Before the surface subscribes, so that `core.isLive` is right when `playing` is emitted.
+    adapter.on('state', (state) => {
+      if (state === 'playing') ctx.core.isLive = adapter.isLive();
+    });
     const surface = new IframeMediaSurface(adapter, { pollIntervalMs: 250 });
 
     ctx.setSurface(surface);
     this.bindSurfaceEvents(surface, ctx.events);
     this.bindCommands(ctx);
+
+    const { display } = ctx.media.style;
+    const { aspectRatio, position } = ctx.container.style;
+    this.ytCleanups.push(() => {
+      ctx.media.style.display = display;
+      Object.assign(ctx.container.style, { aspectRatio, position });
+    });
 
     // Use display:none to remove the native element from layout; give the container an
     // explicit aspect ratio so its height is determined by CSS inheritance, not the video.
@@ -223,8 +234,6 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
     }
 
     if (ctx) {
-      ctx.media.style.display = '';
-      ctx.container.style.aspectRatio = '';
       setCaptionTrackProvider(ctx.core, null);
       ctx.resetSurface();
     }
