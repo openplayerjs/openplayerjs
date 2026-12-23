@@ -243,3 +243,16 @@ test.describe('Ads — HLS Interstitials', () => {
     await expect.poll(async () => names(await log(page)), { timeout: 20_000 }).toEqual([...viewing, ...viewing]);
   });
 });
+
+test('the interstitials example plays the ads of both breaks', async ({ page }) => {
+  await loadExample(page, '/examples/hls-interstitials.html');
+  await page.evaluate(() => {
+    const w = window as unknown as { core: { on(name: string, cb: (data: unknown) => void): void }; adLog: unknown[] };
+    w.adLog = [];
+    for (const name of ['ads:impression', 'ads:error']) w.core.on(name, (data) => w.adLog.push({ name, data }));
+  });
+  await clickPlay(page);
+
+  await expect.poll(async () => (await log(page)).map((e) => e.name), { timeout: 45_000 }).toHaveLength(3);
+  expect((await log(page)).map((e) => e.name)).toEqual(['ads:impression', 'ads:impression', 'ads:impression']);
+});
