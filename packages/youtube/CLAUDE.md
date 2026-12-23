@@ -45,6 +45,8 @@ YouTube URLs without a video ID (channels, playlists) are refused, so that the n
 - **State mapping**: `YT.PlayerState.PLAYING → 'playing'`, `PAUSED → 'paused'`, `ENDED → 'ended'`, `BUFFERING → 'buffering'`, `CUED → 'idle'`
 - Captions: calls `setOption('captions', 'track', { languageCode })` when the `CaptionTrackProvider` registered by the engine gets `setTrack()`
 - YouTube lists the caption tracks only once playback starts, so the provider looks for them again on `playing`
+- Auto-generated captions (`kind: 'asr'`) are on by default but missing from `tracklist`; they are taken from the active `track`
+- `onAutoplayBlocked` is reported as `paused`. Otherwise the player stays in `waiting`, e.g. on iOS when loading outlasts the tap
 
 ## Testing patterns
 - Tests use `window.YT = { Player: jest.fn(…) }` to fake the YT API global

@@ -28,6 +28,7 @@ type YTPlayerOptions = {
     onStateChange?: (e: { data: number }) => void;
     onError?: (e: { data: number }) => void;
     onPlaybackRateChange?: (e: { data: number }) => void;
+    onAutoplayBlocked?: () => void;
   };
 };
 
@@ -52,7 +53,7 @@ type YTPlayer = {
   setOption?(module: string, option: string, value: unknown): void;
 };
 
-type YTCaptionTrack = { languageCode?: string; vss_id?: string; displayName?: string };
+type YTCaptionTrack = { kind?: string; languageCode?: string; vss_id?: string; displayName?: string };
 
 // ─── YT player-state → adapter state ─────────────────────────────────────────
 
@@ -143,6 +144,7 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
   /** Loading failed. The next play() starts over. */
   private failed = false;
   private container: HTMLElement | null = null;
+  private autoCaptions: YTCaptionTrack | null = null;
   private readyTimer: number | undefined;
 
   /** YT adds most methods to its player object only once it is ready; calling them earlier throws. */
@@ -236,6 +238,11 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
           },
           onPlaybackRateChange: (e) => {
             this.emit('ratechange', e.data);
+          },
+          // Mobile browsers do this when the video took too long to load after the tap. YouTube has
+          // reported buffering by then and reports no other state, so the player would wait forever.
+          onAutoplayBlocked: () => {
+            this.emit('state', 'paused');
           },
         },
       };
@@ -377,7 +384,13 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
   /** Returns available YouTube caption tracks (best-effort; undocumented API). */
   getAvailableCaptionTracks(): { id: string; label: string; language: string }[] {
     try {
-      const tracklist = (this.player?.getOption?.('captions', 'tracklist') ?? []) as YTCaptionTrack[];
+      let tracklist = (this.player?.getOption?.('captions', 'tracklist') ?? []) as YTCaptionTrack[];
+      if (!tracklist.length) {
+        // YouTube turns auto-generated captions on without listing them. Kept, as it may forget them once off.
+        const track = this.player?.getOption?.('captions', 'track') as YTCaptionTrack | undefined;
+        if (track?.kind === 'asr') this.autoCaptions = track;
+        if (this.autoCaptions) tracklist = [this.autoCaptions];
+      }
       return tracklist.map((t) => ({
         id: String(t.languageCode ?? t.vss_id ?? ''),
         label: String(t.displayName ?? t.languageCode ?? ''),

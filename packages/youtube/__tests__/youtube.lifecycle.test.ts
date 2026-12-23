@@ -3,7 +3,10 @@
 import { Core, getCaptionTrackProvider } from '@openplayerjs/core';
 import type { YouTubeMediaEngine as Engine } from '../src/youtube';
 
-type Opts = { videoId: string; events: { onReady: () => void; onStateChange: (e: { data: number }) => void } };
+type Opts = {
+  videoId: string;
+  events: { onReady: () => void; onStateChange: (e: { data: number }) => void; onAutoplayBlocked: () => void };
+};
 type Track = { languageCode: string; displayName: string };
 
 const win = window as unknown as { YT?: { Player?: unknown; loading?: number }; onYouTubeIframeAPIReady?: () => void };
@@ -16,6 +19,7 @@ class FakePlayer {
   static all: FakePlayer[] = [];
   tracks: Track[] = [];
   live = false;
+  track: { kind: string; languageCode: string; displayName: string } | undefined;
   readonly iframe = document.createElement('iframe');
   readonly setOption = jest.fn();
   readonly pauseVideo?: jest.Mock;
@@ -52,7 +56,7 @@ class FakePlayer {
       getCurrentTime: () => 0,
       getDuration: () => 300,
       getVideoData: () => ({ isLive: this.live }),
-      getOption: (_module: string, option: string) => (option === 'tracklist' ? this.tracks : undefined),
+      getOption: (_module: string, option: string) => (option === 'tracklist' ? this.tracks : this.track),
     });
     this.opts.events.onReady();
   }
@@ -391,6 +395,22 @@ describe('YouTubeMediaEngine lifecycle', () => {
     expect((FakePlayer.all[0] as unknown as { playVideo: jest.Mock }).playVideo).not.toHaveBeenCalled();
   });
 
+  test('stops waiting when the browser blocks playback, and plays on the next play()', async () => {
+    win.YT = { Player: FakePlayer };
+    const c = await load(A);
+    void c.play();
+    const player = FakePlayer.all[0];
+    player.ready();
+    player.opts.events.onStateChange({ data: 3 });
+    expect(c.state.current).toBe('waiting');
+    player.opts.events.onStateChange({ data: -1 });
+    player.opts.events.onAutoplayBlocked();
+    expect(c.state.current).toBe('paused');
+
+    void c.play();
+    expect((player as unknown as { playVideo: jest.Mock }).playVideo).toHaveBeenCalledTimes(2);
+  });
+
   describe('container size', () => {
     /** Height of the container with the video in it, and once it is hidden. */
     const sized = (withVideo: number, hidden: number) => {
@@ -446,6 +466,34 @@ describe('YouTubeMediaEngine lifecycle', () => {
       expect(notify).toHaveBeenCalledTimes(1);
       expect(getCaptionTrackProvider(c)!.getActiveTrack()).toBe(active);
       expect(player.setOption).toHaveBeenCalledWith('captions', 'track', sent);
+    });
+
+    test('offers auto-generated captions, which YouTube shows without listing them', async () => {
+      const { c, player, notify } = await ready();
+      player.track = { kind: 'asr', languageCode: 'en', displayName: 'English (auto-generated)' };
+      player.playing();
+      jest.advanceTimersByTime(500);
+      const provider = getCaptionTrackProvider(c)!;
+      const listed = [{ id: 'en', label: 'English (auto-generated)', language: 'en' }];
+
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(provider.getTracks()).toEqual(listed);
+      expect(provider.getActiveTrack()).toBe('en');
+
+      provider.setTrack(null);
+      player.track = undefined;
+      expect(provider.getTracks()).toEqual(listed);
+      provider.setTrack('en');
+      expect(player.setOption).toHaveBeenLastCalledWith('captions', 'track', { languageCode: 'en' });
+    });
+
+    test('waits for the list when the active track is not auto-generated', async () => {
+      const { c, player } = await ready();
+      player.track = { kind: '', languageCode: 'en', displayName: 'English' };
+      player.playing();
+      jest.advanceTimersByTime(500);
+
+      expect(getCaptionTrackProvider(c)!.getTracks()).toEqual([]);
     });
 
     test('does not look for tracks again once they are found', async () => {

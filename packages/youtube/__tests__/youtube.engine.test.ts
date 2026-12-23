@@ -954,18 +954,19 @@ describe('YouTubeMediaEngine – attach caption subscribe poll', () => {
     provider!.subscribe!(notifyMock);
 
     // Record how many times getOption was called before any polls
-    const callsBefore = mockPlayer.getOption.mock.calls.length;
+    const tracklistCalls = () => mockPlayer.getOption.mock.calls.filter((args) => args[1] === 'tracklist').length;
+    const callsBefore = tracklistCalls();
 
     // Advance past all 10 retries (10 * 500ms = 5000ms)
     jest.advanceTimersByTime(6000);
 
-    const pollCalls = mockPlayer.getOption.mock.calls.length - callsBefore;
+    const pollCalls = tracklistCalls() - callsBefore;
     // Exactly MAX=10 poll attempts should have been made
     expect(pollCalls).toBe(10);
 
     // No more calls after MAX is reached
     jest.advanceTimersByTime(3000);
-    const pollCallsAfter = mockPlayer.getOption.mock.calls.length - callsBefore;
+    const pollCallsAfter = tracklistCalls() - callsBefore;
     expect(pollCallsAfter).toBe(10);
 
     engine.detach(ctx);
