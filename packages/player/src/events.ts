@@ -1,18 +1,28 @@
 import type { Core } from '@openplayerjs/core';
-import { EVENT_OPTIONS } from '@openplayerjs/core';
+import { EVENT_OPTIONS, getOverlayManager } from '@openplayerjs/core';
 import { resolveUIConfig } from './configuration';
+import { exitFullscreen, getFullscreenElement, requestFullscreen } from './fullscreen';
 import type { CenterOverlayBindings } from './overlay';
-import { getActiveMedia, togglePlayback } from './playback';
+import { isActivePlaying, togglePlayback } from './playback';
+import { applyVolume, rememberVolume, toggleMute } from './volume';
 
-type VendorElement = HTMLElement & {
-  mozRequestFullScreen?: () => void;
-  webkitRequestFullScreen?: () => void;
-  msRequestFullscreen?: () => void;
-  webkitEnterFullscreen?: () => void;
-};
+const DEFAULT_STEP_S = 5;
+const RATE_STEP = 0.25;
+const MIN_RATE = 0.25;
+const MAX_RATE = 2;
+/** Media elements do not expose their frame rate. */
+const FRAME_S = 1 / 30;
+
+/** Keys the focused element needs for itself: text typed in a field, Enter on a link. */
+function belongsToTarget(e: KeyboardEvent): boolean {
+  const target = e.target as HTMLElement | null;
+  if (!target?.closest) return false;
+  if (target.isContentEditable || target.closest('input:not([type="range"]), textarea, select')) return true;
+  return e.key === 'Enter' && !!target.closest('a[href]');
+}
 
 export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?: CenterOverlayBindings): () => void {
-  let lastNonZeroVolume = core.volume || 1;
+  rememberVolume(core, core.volume);
 
   const onKeyboard = () => {
     if (keyTarget.classList.contains('op-player__keyboard--inactive')) {
@@ -50,10 +60,33 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
   window.addEventListener('touchstart', onTouch, EVENT_OPTIONS);
   window.addEventListener('mousemove', onMouse, EVENT_OPTIONS);
 
+  // A seek asked for during an ad would be applied to the content once the ad ends.
+  const seek = (time: number) => {
+    if (getOverlayManager(core).active?.canSeek === false) return;
+    // NaN until the duration is known.
+    if (Number.isFinite(time)) core.currentTime = time;
+  };
+
+  const seekBy = (delta: number) => seek(Math.max(0, Math.min(core.duration, core.currentTime + delta)));
+
+  const changeVolume = (volume: number) => {
+    rememberVolume(core, volume);
+    applyVolume(core, volume);
+  };
+
   const onKeydown = async (e: KeyboardEvent) => {
     const key = e.key;
 
     onKeyboard();
+
+    // Browser and system shortcuts (Ctrl+F, Alt+Left, Cmd+M...) are not ours.
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (belongsToTarget(e)) return;
+
+    const cancel = () => {
+      e.preventDefault();
+      e.stopPropagation();
+    };
 
     const activeEl = document.activeElement as HTMLElement | null;
     if (
@@ -62,13 +95,13 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
       (activeEl.tagName === 'BUTTON' || activeEl.getAttribute('role') === 'button')
     ) {
       activeEl.click();
-      e.preventDefault();
-      e.stopPropagation();
+      cancel();
       return;
     }
 
-    const conf = resolveUIConfig(core).step;
-    const step = conf && conf > 0 ? conf : 5;
+    const { step: configuredStep, speed } = resolveUIConfig(core);
+    const step = configuredStep > 0 ? configuredStep : DEFAULT_STEP_S;
+    const seekable = core.duration !== Infinity;
 
     switch (key) {
       // Toggle play/pause
@@ -79,147 +112,87 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
       case 'Spacebar': {
         // Cancel before toggling: the browser applies the default action (Space scrolls) and
         // propagation once dispatch returns, so a preventDefault() after an await is too late.
-        e.preventDefault();
-        e.stopPropagation();
+        cancel();
         await togglePlayback(core);
         break;
       }
       // End key ends video
       case 'End':
-        if (core.duration !== Infinity) {
-          core.currentTime = core.duration;
-          e.preventDefault();
-          e.stopPropagation();
-        }
+        if (!seekable) return;
+        seek(core.duration);
+        cancel();
         break;
       // Home key resets progress
       case 'Home':
-        core.currentTime = 0;
-        e.preventDefault();
-        e.stopPropagation();
+        seek(0);
+        cancel();
         break;
 
-      case 'ArrowUp': {
-        const upVolume = Math.min(core.volume + 0.1, 1);
-        core.volume = upVolume;
-        core.muted = !(upVolume > 0);
-        if (upVolume > 0) lastNonZeroVolume = upVolume;
-        try {
-          const el = getActiveMedia(core);
-          if (el && el !== core.surface) {
-            el.volume = upVolume;
-            el.muted = !(upVolume > 0);
-          }
-        } catch {
-          /* ignore */
-        }
-        e.preventDefault();
-        e.stopPropagation();
+      case 'ArrowUp':
+        changeVolume(Math.min(core.volume + 0.1, 1));
+        cancel();
         break;
-      }
-      case 'ArrowDown': {
-        const downVolume = Math.max(core.volume - 0.1, 0);
-        core.volume = downVolume;
-        core.muted = !(downVolume > 0);
-        if (downVolume > 0) lastNonZeroVolume = downVolume;
-        try {
-          const el = getActiveMedia(core);
-          if (el && el !== core.surface) {
-            el.volume = downVolume;
-            el.muted = !(downVolume > 0);
-          }
-        } catch {
-          /* ignore */
-        }
-        e.preventDefault();
-        e.stopPropagation();
+      case 'ArrowDown':
+        changeVolume(Math.max(core.volume - 0.1, 0));
+        cancel();
         break;
-      }
 
       // Fullscreen toggle
       case 'f':
-      case 'F': {
+      case 'F':
         // Use the player wrapper (keyTarget), not e.target which may be a focusable child element.
-        const fsEl = keyTarget as VendorElement;
-        if (fsEl.requestFullscreen) void fsEl.requestFullscreen();
-        else if (fsEl.mozRequestFullScreen) void fsEl.mozRequestFullScreen();
-        else if (fsEl.webkitRequestFullScreen) void fsEl.webkitRequestFullScreen();
-        else if (fsEl.msRequestFullscreen) void fsEl.msRequestFullscreen();
-        else if (fsEl.webkitEnterFullscreen) void fsEl.webkitEnterFullscreen();
-        e.preventDefault();
-        e.stopPropagation();
+        if (getFullscreenElement()) exitFullscreen();
+        else {
+          const adVideo = getOverlayManager(core).active?.fullscreenVideoEl;
+          requestFullscreen(keyTarget, adVideo ?? core.media);
+        }
+        cancel();
         break;
-      }
 
       case 'm':
-      case 'M': {
-        const nextMuted = !core.muted;
-
-        if (nextMuted) {
-          if (core.volume > 0) lastNonZeroVolume = core.volume;
-          core.volume = 0;
-          core.muted = true;
-          try {
-            const el = getActiveMedia(core);
-            if (el && el !== core.surface) {
-              el.volume = 0;
-              el.muted = true;
-            }
-          } catch {
-            /* ignore */
-          }
-        } else {
-          const restore = lastNonZeroVolume > 0 ? lastNonZeroVolume : 1;
-          core.volume = restore;
-          core.muted = false;
-          try {
-            const el = getActiveMedia(core);
-            if (el && el !== core.surface) {
-              el.volume = restore;
-              el.muted = false;
-            }
-          } catch {
-            /* ignore */
-          }
-        }
-
-        e.preventDefault();
-        e.stopPropagation();
+      case 'M':
+        toggleMute(core);
+        cancel();
         break;
-      }
 
       // Seek
+      case 'ArrowLeft':
+      case 'ArrowRight':
+        if (!seekable) return;
+        seekBy(key === 'ArrowLeft' ? -step : step);
+        cancel();
+        break;
       case 'J':
       case 'j':
-      case 'ArrowLeft':
-        if (core.duration !== Infinity) {
-          core.currentTime = Math.max(0, core.currentTime - step);
-          e.preventDefault();
-          e.stopPropagation();
-        }
-        break;
-
       case 'L':
       case 'l':
-      case 'ArrowRight':
-        if (core.duration !== Infinity) {
-          core.currentTime = Math.min(core.duration, core.currentTime + step);
-          e.preventDefault();
-          e.stopPropagation();
-        }
+        if (!seekable) return;
+        seekBy(key.toLowerCase() === 'j' ? -step * 2 : step * 2);
+        cancel();
         break;
 
-      // Rate
-      case '<':
-        core.playbackRate = Math.max(core.playbackRate - 0.25, 0.25);
+      // Frame by frame, while paused
+      case ',':
+      case '.':
+        if (!seekable || isActivePlaying(core)) return;
+        seekBy(key === ',' ? -FRAME_S : FRAME_S);
+        cancel();
+        break;
 
-        e.preventDefault();
-        e.stopPropagation();
+      // Rate: a rate already outside the limits is not pulled back in by going further.
+      case '<':
+        core.playbackRate = Math.max(
+          core.playbackRate - RATE_STEP,
+          Math.min(MIN_RATE, core.playbackRate, ...speed.rates)
+        );
+        cancel();
         break;
       case '>':
-        core.playbackRate = Math.min(core.playbackRate + 0.25, 2);
-        e.preventDefault();
-        e.stopPropagation();
+        core.playbackRate = Math.min(
+          core.playbackRate + RATE_STEP,
+          Math.max(MAX_RATE, core.playbackRate, ...speed.rates)
+        );
+        cancel();
         break;
       default:
         break;
@@ -240,7 +213,8 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
     // After seeking, only show the center button if we are paused.
     // When seeking during playback (common on iOS), keeping the play button visible
     // causes it to linger even after the loader is hidden.
-    bindings?.showButton(core.media?.paused ?? false);
+    // The surface, not `core.media`: behind an iframe engine that element never plays.
+    bindings?.showButton(core.surface.paused);
   });
   const offPlay = core.events.on('play', () => {
     bindings?.showLoader(false);

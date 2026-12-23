@@ -2,7 +2,7 @@ import type { PlayerConfig, PlayerEventPayloadMap, PlayerPlugin } from '@openpla
 import * as CoreExports from '@openplayerjs/core';
 import { setA11yLabel } from './a11y';
 import type { Control } from './control';
-import { buildControls, normalizeControlsConfig, registerControl } from './control';
+import { buildControls, hasControl, normalizeControlsConfig, registerControl } from './control';
 import type { ControlPlacement } from './controls/base';
 import createCaptionsControl from './controls/captions';
 import createCurrentTimeControl from './controls/currentTime';
@@ -90,6 +90,8 @@ function getControlFactory(id: string) {
 function registerControlsFromConfig(controlsCfg: unknown) {
   const ids = extractControlIds(controlsCfg);
   for (const id of ids) {
+    // A control registered by the page wins over the built-in one with its name.
+    if (hasControl(id)) continue;
     const factory = getControlFactory(id);
     if (factory) registerControl(id, factory);
   }

@@ -43,7 +43,7 @@ export class CurrentTimeControl extends BaseControl {
     this.onPlayer('seeked', () => update());
     this.onPlayer('durationchange', () => update());
 
-    this.overlayMgr.bus.on('overlay:changed', () => update());
+    this.dispose.add(this.overlayMgr.bus.on('overlay:changed', () => update()));
 
     update();
     return el;
