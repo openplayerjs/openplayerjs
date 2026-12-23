@@ -1,6 +1,12 @@
 /** @jest-environment jsdom */
 
-import { Core, getOverlayManager, setCaptionTrackProvider, type OverlayState } from '@openplayerjs/core';
+import {
+  Core,
+  getOverlayManager,
+  setCaptionTrackProvider,
+  type MediaSurface,
+  type OverlayState,
+} from '@openplayerjs/core';
 import type { PlayerUIConfig } from '../src/configuration';
 import { buildControls, type Control } from '../src/control';
 import type { ControlPlacement as UmdPlacement } from '../src/controls/base';
@@ -208,12 +214,12 @@ describe('volume', () => {
     const { core, q } = makePlayer();
     if (ad) getOverlayManager(core).activate(linearAd({ fullscreenVideoEl: document.createElement('video') }));
     const btn = q<HTMLButtonElement>('.op-controls__mute');
-    const state = () => [btn.title, btn.textContent, btn.getAttribute('aria-pressed')];
-    expect(state()).toEqual(['Mute', 'Mute', 'false']);
+    const state = () => [btn.title, btn.textContent, btn.hasAttribute('aria-pressed')];
+    expect(state()).toEqual(['Mute', 'Mute', false]);
     btn.click();
-    expect(state()).toEqual(['Unmute', 'Unmute', 'true']);
+    expect(state()).toEqual(['Unmute', 'Unmute', false]);
     btn.click();
-    expect(state()).toEqual(['Mute', 'Mute', 'false']);
+    expect(state()).toEqual(['Mute', 'Mute', false]);
   });
 
   test('shows the starting volume before any media event', () => {
@@ -223,7 +229,7 @@ describe('volume', () => {
 
     document.body.innerHTML = '';
     const muted = makePlayer({ startVolume: 0 });
-    expect(muted.q('.op-controls__mute').getAttribute('aria-pressed')).toBe('true');
+    expect(muted.q('.op-controls__mute').title).toBe('Unmute');
     expect(muted.q<HTMLInputElement>('.op-controls__volume--input').value).toBe('0');
   });
 });
@@ -246,6 +252,43 @@ describe('fullscreen', () => {
     q('.op-controls__fullscreen').click();
     press('f');
     expect(enter).toHaveBeenCalledTimes(2);
+  });
+
+  test('is not offered where the content cannot go fullscreen (YouTube on iPhone)', async () => {
+    const { core, q } = makePlayer();
+    const media = core.media as VendorVideo;
+    media.webkitEnterFullscreen = jest.fn();
+    const shown = () => q('.op-controls__fullscreen').style.display !== 'none';
+    const load = async (surface: MediaSurface) => {
+      (core as unknown as { activeSurface: MediaSurface }).activeSurface = surface;
+      core.events.emit('loadstart');
+      await Promise.resolve();
+    };
+    const native = core.surface;
+    await load(native);
+    expect(shown()).toBe(true);
+    await load({ ...native, element: null } as unknown as MediaSurface);
+    expect(shown()).toBe(false);
+
+    // An ad over it is a video of its own.
+    const adVideo: VendorVideo = document.createElement('video');
+    adVideo.webkitEnterFullscreen = jest.fn();
+    getOverlayManager(core).activate(linearAd({ fullscreenVideoEl: adVideo }));
+    expect(shown()).toBe(true);
+    getOverlayManager(core).deactivate('ads');
+    expect(shown()).toBe(false);
+
+    await load(native);
+    expect(shown()).toBe(true);
+  });
+
+  test('is offered for any content where elements can go fullscreen', () => {
+    define(HTMLElement.prototype, 'requestFullscreen', jest.fn());
+    try {
+      expect(makePlayer().q('.op-controls__fullscreen').style.display).toBe('');
+    } finally {
+      delete (HTMLElement.prototype as Partial<HTMLElement>).requestFullscreen;
+    }
   });
 
   test('a video that cannot go fullscreen yet does not throw', async () => {

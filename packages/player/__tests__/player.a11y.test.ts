@@ -51,7 +51,7 @@ describe('WCAG 4.1.2 — button accessible names', () => {
     expect(btn.hasAttribute('aria-pressed')).toBe(true);
   });
 
-  test('mute button has accessible name and aria-pressed', () => {
+  test('mute button has an accessible name and no pressed state, as its name changes', () => {
     const core = makeVideoCore();
     const ctrl = nn(createVolumeControl());
     const el = ctrl.create(core) as HTMLElement;
@@ -61,7 +61,7 @@ describe('WCAG 4.1.2 — button accessible names', () => {
     const hasLabel =
       btn.getAttribute('aria-label') || btn.querySelector(':scope > span.op-player__sr-only')?.textContent?.trim();
     expect(hasLabel).toBeTruthy();
-    expect(btn.hasAttribute('aria-pressed')).toBe(true);
+    expect(btn.hasAttribute('aria-pressed')).toBe(false);
   });
 });
 

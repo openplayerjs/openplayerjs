@@ -30,6 +30,18 @@ export function getFullscreenElement(): Element | null {
   );
 }
 
+/** Whether `requestFullscreen(el, video)` has anything to call. */
+export function canFullscreen(el: HTMLElement, video?: HTMLElement | null): boolean {
+  const ve = el as VendorElement;
+  return !!(
+    ve.requestFullscreen ||
+    ve.mozRequestFullScreen ||
+    ve.webkitRequestFullScreen ||
+    ve.msRequestFullscreen ||
+    (video as VendorElement | null | undefined)?.webkitEnterFullscreen
+  );
+}
+
 /** Puts `el` in fullscreen or, where only videos can be (iPhone), `video`. */
 export function requestFullscreen(el: HTMLElement, video?: HTMLElement | null): void {
   attempt(() => {

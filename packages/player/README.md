@@ -494,7 +494,7 @@ Use these string IDs in `buildControls` to place the built-in controls:
 | `duration`    | Total duration only (e.g. `5:00`)                                             |
 | `captions`    | Caption / subtitle toggle button                                              |
 | `settings`    | Settings menu (speed, caption language selection if `captions` are activated) |
-| `fullscreen`  | Fullscreen toggle                                                             |
+| `fullscreen`  | Fullscreen toggle; hidden where it cannot work (e.g. YouTube on iPhone)       |
 
 > **`time` vs separate `currentTime` + `duration`:** Use `'time'` for the classic combined display. Use `'currentTime'` and `'duration'` individually when you want to place them in different positions or style them independently.
 

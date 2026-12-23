@@ -2,7 +2,7 @@ import { EVENT_OPTIONS } from '@openplayerjs/core';
 import { getSharedAnnouncer, setA11yLabel } from '../a11y';
 import { resolveUIConfig } from '../configuration';
 import type { Control } from '../control';
-import { exitFullscreen, getFullscreenElement, requestFullscreen } from '../fullscreen';
+import { canFullscreen, exitFullscreen, getFullscreenElement, requestFullscreen } from '../fullscreen';
 import { BaseControl } from './base';
 
 // `lock()` is an experimental API not yet in TypeScript's ScreenOrientation lib.
@@ -18,6 +18,8 @@ export class FullscreenControl extends BaseControl {
   private isFullscreen = false;
   /** Inline sizes replaced while in fullscreen, to put back on exit. */
   private readonly sizes = new Map<HTMLElement, InlineSize>();
+
+  private button: HTMLButtonElement | null = null;
 
   protected build(): HTMLElement {
     const core = this.core;
@@ -119,12 +121,26 @@ export class FullscreenControl extends BaseControl {
       EVENT_OPTIONS
     );
 
+    // Engines swap the surface while attaching, right after this event.
+    this.onPlayer('loadstart', () => queueMicrotask(() => this.updateAvailability()));
+
+    this.button = btn;
+    this.updateAvailability();
     this.isFullscreen = false;
     sync();
     return btn;
   }
 
+  /** On iPhone only a `<video>` can go fullscreen, so content in an iframe cannot. */
+  private updateAvailability(): void {
+    if (!this.button) return;
+    const { media, surface } = this.core;
+    const video = this.activeOverlay?.fullscreenVideoEl ?? (surface.element === media ? media : null);
+    this.button.style.display = canFullscreen(this.resolveFullscreenContainer(), video) ? '' : 'none';
+  }
+
   protected onOverlayChanged(): void {
+    this.updateAvailability();
     if (getFullscreenElement()) {
       const el = getFullscreenElement();
       if (el) {
