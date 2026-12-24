@@ -112,6 +112,24 @@ export class ProgressControl extends BaseControl {
 
     const getMode = () => (this.activeOverlay ? this.activeOverlay.mode : 'normal');
 
+    const updateBuffer = () => {
+      if (this.activeOverlay) {
+        const pct = this.activeOverlay.bufferedPct ?? 0;
+        buffer.value = Number.isFinite(pct) ? Math.max(0, Math.min(100, pct)) : 0;
+        return;
+      }
+      // Behind an iframe engine, the media element buffers nothing.
+      const { buffered } = core.media;
+      const { currentTime, duration, element } = core.surface;
+      let end = 0;
+      if (element === core.media && buffered && duration > 0) {
+        for (let i = 0; i < buffered.length; i++) {
+          if (buffered.start(i) <= currentTime && currentTime <= buffered.end(i)) end = buffered.end(i);
+        }
+      }
+      buffer.value = end ? Math.min(100, (end / duration) * 100) : 0;
+    };
+
     const updateUI = () => {
       const duration = getDuration();
       const value = getValue();
@@ -152,10 +170,13 @@ export class ProgressControl extends BaseControl {
       }
 
       played.value = !d ? 0 : mode === 'countdown' ? ((d - v) / d) * 100 : (v / d) * 100;
+      updateBuffer();
+    };
 
-      if (this.activeOverlay && Number.isFinite(this.activeOverlay.bufferedPct!)) {
-        buffer.value = Math.max(0, Math.min(100, this.activeOverlay.bufferedPct!));
-      }
+    /** Until then the slider has the browser's default range, which says nothing about the media. */
+    const isDurationKnown = () => {
+      const duration = getDuration();
+      return Number.isFinite(duration) && duration > 0;
     };
 
     const seekTo = (val: number) => {
@@ -235,7 +256,7 @@ export class ProgressControl extends BaseControl {
         const currTime = getValue();
         // Release pressed state after a tap-to-seek interaction.
         setPressed(false);
-        if ((val < currTime && !allowRewind) || (val > currTime && !allowSkip)) {
+        if (!isDurationKnown() || (val < currTime && !allowRewind) || (val > currTime && !allowSkip)) {
           // Put the thumb back: while paused, nothing else would.
           updateUI();
           return;
@@ -253,6 +274,7 @@ export class ProgressControl extends BaseControl {
         // On iOS Safari a tap can trigger input/change without Pointer Events; allow seek on mobile.
         if (!pressed && !mobile) return;
         if (this.activeOverlay && !this.activeOverlay.canSeek) return;
+        if (!isDurationKnown()) return;
         const target = e.target as HTMLInputElement;
         const min = parseFloat(target.min);
         const max = parseFloat(target.max);
@@ -274,6 +296,7 @@ export class ProgressControl extends BaseControl {
 
     this.onPlayer('durationchange', updateUI);
     this.onPlayer('timeupdate', updateUI);
+    this.listen(core.media, 'progress', updateBuffer);
 
     this.onPlayer('seeked', () => {
       const t = formatTime(core.currentTime);

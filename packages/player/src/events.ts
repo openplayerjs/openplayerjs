@@ -7,6 +7,7 @@ import { isActivePlaying, togglePlayback } from './playback';
 import { applyVolume, rememberVolume, toggleMute } from './volume';
 
 const DEFAULT_STEP_S = 5;
+const VOLUME_STEP = 0.1;
 const RATE_STEP = 0.25;
 const MIN_RATE = 0.25;
 const MAX_RATE = 2;
@@ -19,6 +20,10 @@ function belongsToTarget(e: KeyboardEvent): boolean {
   if (!target?.closest) return false;
   if (target.isContentEditable || target.closest('input:not([type="range"]), textarea, select')) return true;
   return e.key === 'Enter' && !!target.closest('a[href]');
+}
+
+function isWithin(e: KeyboardEvent, selector: string): boolean {
+  return !!(e.target as HTMLElement | null)?.closest?.(selector);
 }
 
 export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?: CenterOverlayBindings): () => void {
@@ -61,18 +66,32 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
   window.addEventListener('mousemove', onMouse, EVENT_OPTIONS);
 
   // A seek asked for during an ad would be applied to the content once the ad ends.
-  const seek = (time: number) => {
+  const seek = (time: number, e: KeyboardEvent) => {
     if (getOverlayManager(core).active?.canSeek === false) return;
     // NaN until the duration is known.
-    if (Number.isFinite(time)) core.currentTime = time;
+    if (!Number.isFinite(time)) return;
+    // These options limit the progress bar only, whether it is used with the pointer or the keyboard.
+    if (isWithin(e, '.op-controls__progress')) {
+      const { allowRewind, allowSkip } = resolveUIConfig(core);
+      if ((time < core.currentTime && !allowRewind) || (time > core.currentTime && !allowSkip)) return;
+    }
+    core.currentTime = time;
   };
 
-  const seekBy = (delta: number) => seek(Math.max(0, Math.min(core.duration, core.currentTime + delta)));
+  const seekBy = (delta: number, e: KeyboardEvent) =>
+    seek(Math.max(0, Math.min(core.duration, core.currentTime + delta)), e);
 
-  const changeVolume = (volume: number) => {
+  const stepVolume = (delta: number) => {
+    // Turning the volume down must not bring the sound back.
+    if (delta < 0 && core.muted) return;
+    // Rounded: repeated steps would otherwise end just above 0, neither audible nor muted.
+    const volume = Math.round(Math.max(0, Math.min(1, core.volume + delta)) * 100) / 100;
     rememberVolume(core, volume);
     applyVolume(core, volume);
   };
+
+  // Core would keep a rate set during an ad and apply it to the content once the ad ends.
+  const adPlaying = () => getOverlayManager(core).active?.id === 'ads';
 
   const onKeydown = async (e: KeyboardEvent) => {
     const key = e.key;
@@ -94,7 +113,7 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
       (key === ' ' || key === 'Enter' || key === 'Spacebar') &&
       (activeEl.tagName === 'BUTTON' || activeEl.getAttribute('role') === 'button')
     ) {
-      activeEl.click();
+      if (!e.repeat) activeEl.click();
       cancel();
       return;
     }
@@ -113,27 +132,29 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
         // Cancel before toggling: the browser applies the default action (Space scrolls) and
         // propagation once dispatch returns, so a preventDefault() after an await is too late.
         cancel();
+        // A held key repeats, which would play and pause over and over.
+        if (e.repeat) return;
         await togglePlayback(core);
         break;
       }
       // End key ends video
       case 'End':
         if (!seekable) return;
-        seek(core.duration);
+        seek(core.duration, e);
         cancel();
         break;
       // Home key resets progress
       case 'Home':
-        seek(0);
+        seek(0, e);
         cancel();
         break;
 
       case 'ArrowUp':
-        changeVolume(Math.min(core.volume + 0.1, 1));
+        stepVolume(VOLUME_STEP);
         cancel();
         break;
       case 'ArrowDown':
-        changeVolume(Math.max(core.volume - 0.1, 0));
+        stepVolume(-VOLUME_STEP);
         cancel();
         break;
 
@@ -153,15 +174,20 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
 
       case 'm':
       case 'M':
-        toggleMute(core);
         cancel();
+        if (!e.repeat) toggleMute(core);
         break;
 
       // Seek
       case 'ArrowLeft':
       case 'ArrowRight':
+        if (isWithin(e, '.op-controls__volume')) {
+          stepVolume(key === 'ArrowLeft' ? -VOLUME_STEP : VOLUME_STEP);
+          cancel();
+          return;
+        }
         if (!seekable) return;
-        seekBy(key === 'ArrowLeft' ? -step : step);
+        seekBy(key === 'ArrowLeft' ? -step : step, e);
         cancel();
         break;
       case 'J':
@@ -169,7 +195,7 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
       case 'L':
       case 'l':
         if (!seekable) return;
-        seekBy(key.toLowerCase() === 'j' ? -step * 2 : step * 2);
+        seekBy(key.toLowerCase() === 'j' ? -step * 2 : step * 2, e);
         cancel();
         break;
 
@@ -177,12 +203,13 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
       case ',':
       case '.':
         if (!seekable || isActivePlaying(core)) return;
-        seekBy(key === ',' ? -FRAME_S : FRAME_S);
+        seekBy(key === ',' ? -FRAME_S : FRAME_S, e);
         cancel();
         break;
 
       // Rate: a rate already outside the limits is not pulled back in by going further.
       case '<':
+        if (adPlaying()) return;
         core.playbackRate = Math.max(
           core.playbackRate - RATE_STEP,
           Math.min(MIN_RATE, core.playbackRate, ...speed.rates)
@@ -190,6 +217,7 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
         cancel();
         break;
       case '>':
+        if (adPlaying()) return;
         core.playbackRate = Math.min(
           core.playbackRate + RATE_STEP,
           Math.max(MAX_RATE, core.playbackRate, ...speed.rates)

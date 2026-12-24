@@ -36,6 +36,12 @@ function getShowingIndex(tracks: { index: number; track: TextTrack }[]): number 
   return 'off';
 }
 
+/** The track showing now, to remember before turning it off; `last` when there is none. */
+function showingOr(media: HTMLMediaElement, last: number | null): number | null {
+  const showing = getShowingIndex(listNativeTracks(media));
+  return showing === 'off' ? last : showing;
+}
+
 /** The track to turn on: the last one used if this media still has it, else the first. */
 function preferredIndex(tracks: { index: number }[], last: number | null): number | undefined {
   return (tracks.find((x) => x.index === last) ?? tracks[0])?.index;
@@ -211,6 +217,7 @@ export class CaptionsControl extends BaseControl {
                 label: labels.off,
                 checked: showing === 'off',
                 onSelect: () => {
+                  this.lastAdTrackIndex = showingOr(adVideo, this.lastAdTrackIndex);
                   setNativeAllHidden(adVideo);
                   refresh();
                 },
@@ -278,6 +285,7 @@ export class CaptionsControl extends BaseControl {
               label: labels.off,
               checked: showing === 'off',
               onSelect: () => {
+                this.lastSelectedIndex = showingOr(core.media, this.lastSelectedIndex);
                 setNativeAllOff(core.media);
                 refresh();
               },

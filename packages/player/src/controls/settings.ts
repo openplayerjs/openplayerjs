@@ -174,6 +174,8 @@ export class SettingsControl extends BaseControl {
     this.isOpen = false;
     this.activeSubmenuId = null;
     this.button.setAttribute('aria-expanded', 'false');
+    // Hiding the focused row would send focus to the page, away from the player's keys.
+    if (this.panel.contains(document.activeElement)) this.button.focus({ preventScroll: true });
     this.panel.style.display = 'none';
     this.core.events.emit('ui:menu:close');
   }
