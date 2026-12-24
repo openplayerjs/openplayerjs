@@ -232,6 +232,7 @@ describe('HlsMediaEngine: decode errors of the <video>', () => {
     t.dom('error', { error: { code: 4 } });
     expect(t.hls.recoverMediaError).not.toHaveBeenCalled();
     expect(t.errors).toHaveBeenCalledTimes(1);
+    expect(t.errors).toHaveBeenCalledWith({ code: 4 });
   });
 });
 

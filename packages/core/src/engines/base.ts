@@ -24,7 +24,7 @@ export abstract class BaseMediaEngine {
   protected bindSurfaceEvents(surface: MediaSurface, events: MediaEngineContext['events']): void {
     this.surface = surface;
     this.events = events;
-    this.surfaceListeners = bridgeSurfaceEvents(surface, events);
+    this.surfaceListeners.push(...bridgeSurfaceEvents(surface, events));
   }
 
   protected unbindSurfaceEvents(): void {
@@ -73,7 +73,8 @@ export abstract class BaseMediaEngine {
       play: () => media.play(),
       pause: () => media.pause(),
       on: (event, handler) => {
-        const wrapped = () => (handler as () => void)();
+        const wrapped = (evt: Event) =>
+          (handler as (payload?: unknown) => void)(event === 'error' ? (media.error ?? evt) : undefined);
         media.addEventListener(event, wrapped);
         return () => media.removeEventListener(event, wrapped);
       },
@@ -82,7 +83,7 @@ export abstract class BaseMediaEngine {
 
   protected bindMediaEvents(media: HTMLMediaElement, events: EventBus): void {
     const shim = this.createMediaSurfaceShim(media);
-    this.surfaceListeners = bridgeSurfaceEvents(shim, events);
+    this.surfaceListeners.push(...bridgeSurfaceEvents(shim, events));
   }
 
   protected unbindMediaEvents(): void {

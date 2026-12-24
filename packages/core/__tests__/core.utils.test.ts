@@ -80,6 +80,15 @@ describe('core/utils', () => {
     expect(predictMimeType(a, 'dQw4w9WgXcQ')).toBe('audio/mp3');
   });
 
+  test('predictMimeType reads the extension of relative URLs', () => {
+    const v = document.createElement('video');
+    expect(predictMimeType(v, '/live/manifest.mpd')).toBe('application/dash+xml');
+    expect(predictMimeType(v, 'stream.m3u8?token=a.b')).toBe('application/x-mpegURL');
+    expect(predictMimeType(v, '//cdn.example.com/clip.webm')).toBe('video/webm');
+    // Not a URL, even against a base
+    expect(predictMimeType(v, 'http://')).toBe('video/mp4');
+  });
+
   test('predictMimeType falls back to default for unrecognised extensions', () => {
     const v = document.createElement('video');
     const a = document.createElement('audio');

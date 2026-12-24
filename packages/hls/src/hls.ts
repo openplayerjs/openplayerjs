@@ -248,11 +248,11 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
     shim.on = ((event: string, handler: (payload?: unknown) => void, options?: AddEventListenerOptions) =>
       on(
         event as Parameters<MediaSurface['on']>[0],
-        () => {
+        (payload?: unknown) => {
           const adOwnsVideo = this.playingInterstitial?.appendInPlace === false;
           if (event === 'error' && !adOwnsVideo && this.recoverDecodeError(media)) return;
           if (adOwnsVideo && (AD_CLOCK_EVENTS.has(event) || (event === 'pause' && media.ended))) return;
-          handler();
+          handler(payload);
         },
         options
       )) as MediaSurface['on'];

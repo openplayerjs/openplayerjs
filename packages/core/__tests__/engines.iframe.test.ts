@@ -659,6 +659,58 @@ describe('IframeMediaSurface lifecycle regressions', () => {
     expect(surface.currentTime).toBe(100);
   });
 
+  test('a seek the adapter rejects still ends', async () => {
+    const { adapter, surface } = makeSurface();
+    adapter.seekToFn.mockRejectedValueOnce(new Error('refused'));
+    const onSeeked = jest.fn();
+    surface.on('seeked', onSeeked);
+
+    surface.currentTime = 30;
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onSeeked).toHaveBeenCalledTimes(1);
+  });
+
+  test('rejections of pause() and of the seek sent on playback are handled', async () => {
+    jest.useRealTimers();
+    const { adapter, surface } = makeSurface();
+    const unhandled = jest.fn();
+    process.on('unhandledRejection', unhandled);
+    surface.currentTime = 30;
+    adapter.emit('ready');
+    adapter.seekToFn.mockRejectedValueOnce(new Error('refused'));
+    adapter.pauseFn.mockRejectedValue(new Error('refused'));
+
+    adapter.emit('state', 'playing');
+    surface.pause();
+    adapter.getCurrentTimeFn.mockReturnValue(100);
+    adapter.emit('state', 'ended');
+    await new Promise((resolve) => setTimeout(resolve));
+    process.off('unhandledRejection', unhandled);
+    surface.destroy();
+    expect(adapter.pauseFn).toHaveBeenCalledTimes(2);
+    expect(unhandled).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['state first', ['state', 'ended'], ['ended']],
+    ['event first', ['ended'], ['state', 'ended']],
+  ])('an adapter that reports the end twice ends once (%s)', (_name, first, second) => {
+    const { adapter, surface } = makeSurface();
+    const onEnded = jest.fn();
+    surface.on('ended', onEnded);
+    adapter.emit('state', 'playing');
+    adapter.emit(first[0], first[1]);
+    adapter.emit(second[0], second[1]);
+    expect(onEnded).toHaveBeenCalledTimes(1);
+
+    // A replay ends again.
+    void surface.play();
+    adapter.emit('state', 'playing');
+    adapter.emit(first[0], first[1]);
+    expect(onEnded).toHaveBeenCalledTimes(2);
+  });
+
   test.each(['timeupdate', 'durationchange', 'ratechange'] as const)(
     'destroying the surface from a %s listener ends polling',
     (event) => {

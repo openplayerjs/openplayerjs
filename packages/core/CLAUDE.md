@@ -28,7 +28,12 @@ The foundational runtime. No runtime dependencies. Every other package peer-depe
 - **`pause()` is ignored only when `idle`.** While loading it must reach the engine, to call off a pending `play()`.
 - **`playRequested`** carries playback over to the next source in `tryNextSource()`. `cmd:play` sets it; a pause, `ended` or a new `src` clears it.
 - **`load()` throws** when no engine can play the sources. Call `loadOrFail()` where nobody awaits the result, so that it surfaces as `error`.
-- **An `attach()` that rejects** is reported as `error` by `Core.load()`, unless the source has changed since.
+- **An `attach()` that throws or rejects** is reported as `error` by `Core.load()`, unless the source has changed since.
+- **Leaving a source** (`src` setter, `tryNextSource()`) goes through `releaseSource()`, which also unloads the native element. Never `pause()` it instead: the `pause` event arrives later and would reach the new engine. `destroy()` leaves the element's source alone.
+- **`readyPromise`** answers for the current load only. A pending one is kept across sources; a settled one is replaced by the next load, and by an `error` after a successful load. `destroy()` rejects it.
+- **`seeked`** restores the state from before `seeking`, unless something newer was reported meanwhile: WebKit and iframe engines send no `playing` after a seek. `seeking` while loading is ignored, or a start position would make `whenReady()` resolve early.
+- **A `pause` never replaces `error`**: Chromium sends it after the `error` of a source that `play()` was waiting for.
+- **`determineAutoplaySupport()`** probes a separate element with silent audio when the native one has no source. `play()` on it would stay pending.
 - **`OverlayManager`** is stored in a `WeakMap` (`_overlayManagers`). Do not store it as a property on `Core`.
 
 ## Adding a new event
