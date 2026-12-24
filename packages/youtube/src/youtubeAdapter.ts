@@ -55,6 +55,11 @@ type YTPlayer = {
 
 type YTCaptionTrack = { kind?: string; languageCode?: string; vss_id?: string; displayName?: string };
 
+const isSameTrack = (a: YTCaptionTrack, b: YTCaptionTrack): boolean =>
+  a.vss_id && b.vss_id
+    ? a.vss_id === b.vss_id
+    : a.languageCode === b.languageCode && a.displayName === b.displayName && (a.kind ?? '') === (b.kind ?? '');
+
 // ─── YT player-state → adapter state ─────────────────────────────────────────
 
 const YT_STATE_MAP: Record<number, IframePlaybackState> = {
@@ -77,6 +82,7 @@ const API_SCRIPTS = `${API_SCRIPT}, script#www-widgetapi-script`;
  * iframe, or a script of the page that failed before the player existed.
  */
 const LOAD_TIMEOUT_MS = 15_000;
+const API_POLL_INTERVAL_MS = 250;
 
 let apiLoadPromise: Promise<void> | null = null;
 
@@ -88,12 +94,14 @@ function loadYouTubeAPI(): Promise<void> {
     const prev = window.onYouTubeIframeAPIReady;
     const stopWaiting = () => {
       window.clearTimeout(timer);
+      window.clearInterval(poll);
       document.removeEventListener('error', onScriptError, true);
     };
     const onApiReady = () => {
       stopWaiting();
-      prev?.();
       resolve();
+      // Last: it belongs to the page and may throw.
+      prev?.();
     };
     const fail = () => {
       stopWaiting();
@@ -110,6 +118,12 @@ function loadYouTubeAPI(): Promise<void> {
       if (e.target instanceof HTMLScriptElement && e.target.matches(API_SCRIPTS)) fail();
     };
     const timer = window.setTimeout(fail, LOAD_TIMEOUT_MS);
+    // The page may replace the callback with its own, in which case ours is never called.
+    const poll = window.setInterval(() => {
+      if (!window.YT?.Player) return;
+      stopWaiting();
+      resolve();
+    }, API_POLL_INTERVAL_MS);
     window.onYouTubeIframeAPIReady = onApiReady;
     document.addEventListener('error', onScriptError, true);
 
@@ -258,12 +272,20 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
       this.readyTimer = window.setTimeout(() => {
         this.fail(new Error('YouTubeIframeAdapter: the YouTube player could not be loaded'));
       }, LOAD_TIMEOUT_MS);
-      this.player = new window.YT!.Player(div, opts);
+      try {
+        this.player = new window.YT!.Player(div, opts);
+        this.iframeEl = this.player.getIframe();
+      } catch (err) {
+        // YT throws on IDs it considers invalid.
+        this.removePlayer();
+        this.fail(err);
+        resolve();
+        return;
+      }
 
       // Stretch the iframe YT created to fill the container absolutely so it overlays the hidden native
       // media element regardless of its size. Not left for onReady: one that fails to load would take the
       // clicks meant for the player, such as those that retry.
-      this.iframeEl = this.player.getIframe();
       this.iframeEl.style.cssText =
         'position:absolute;top:0;left:0;width:100%;height:100%;border:0;pointer-events:none;';
       this.iframeEl.classList.add('op-youtube-iframe');
@@ -388,41 +410,62 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
 
   // ─── Captions ────────────────────────────────────────────────────────────
 
-  /** Returns available YouTube caption tracks (best-effort; undocumented API). */
-  getAvailableCaptionTracks(): { id: string; label: string; language: string }[] {
+  /**
+   * YouTube's own track objects by id (best-effort; undocumented API). The id is the language, or the `vss_id` for
+   * further tracks in the same one.
+   */
+  private listCaptionTracks(): Map<string, YTCaptionTrack> {
+    const byId = new Map<string, YTCaptionTrack>();
     try {
-      let tracklist = (this.player?.getOption?.('captions', 'tracklist') ?? []) as YTCaptionTrack[];
-      if (!tracklist.length) {
-        // YouTube turns auto-generated captions on without listing them. Kept, as it may forget them once off.
-        const track = this.player?.getOption?.('captions', 'track') as YTCaptionTrack | undefined;
-        if (track?.kind === 'asr') this.autoCaptions = track;
-        if (this.autoCaptions) tracklist = [this.autoCaptions];
-      }
-      return tracklist.map((t) => ({
-        id: String(t.languageCode ?? t.vss_id ?? ''),
-        label: String(t.displayName ?? t.languageCode ?? ''),
-        language: String(t.languageCode ?? ''),
-      }));
+      const listed = this.player?.getOption?.('captions', 'tracklist');
+      const tracks = Array.isArray(listed) ? [...(listed as YTCaptionTrack[])] : [];
+      // YouTube turns auto-generated captions on without listing them. Kept, as it may forget them once off.
+      const active = this.player?.getOption?.('captions', 'track') as YTCaptionTrack | undefined;
+      if (active?.kind === 'asr') this.autoCaptions = active;
+      const auto = this.autoCaptions;
+      if (auto && !tracks.some((t) => isSameTrack(t, auto))) tracks.push(auto);
+
+      tracks.forEach((track, index) => {
+        const language = String(track.languageCode ?? track.vss_id ?? '');
+        const ids = [language, track.vss_id, `${language}#${index}`];
+        byId.set(
+          ids.find((id) => id !== undefined && !byId.has(id))!,
+          track
+        );
+      });
     } catch {
-      return [];
+      // ignore
     }
+    return byId;
   }
 
-  /** Returns the active caption track language code, or null if captions are off. */
+  /** Returns available YouTube caption tracks. */
+  getAvailableCaptionTracks(): { id: string; label: string; language: string }[] {
+    return [...this.listCaptionTracks()].map(([id, t]) => ({
+      id,
+      label: String(t.displayName ?? t.languageCode ?? ''),
+      language: String(t.languageCode ?? ''),
+    }));
+  }
+
+  /** Returns the id of the active caption track, or null if captions are off. */
   getActiveCaptionTrack(): string | null {
     try {
-      const track = this.player?.getOption?.('captions', 'track') as { languageCode?: string } | undefined;
-      const code = track?.languageCode;
-      return code && String(code).length > 0 ? String(code) : null;
+      const track = this.player?.getOption?.('captions', 'track') as YTCaptionTrack | undefined;
+      if (!track?.languageCode) return null;
+      const listed = [...this.listCaptionTracks()].find(([, t]) => isSameTrack(t, track));
+      return listed?.[0] ?? String(track.languageCode);
     } catch {
       return null;
     }
   }
 
-  /** Sets the active caption track by language code, or disables captions when null. */
-  setCaptionTrack(languageCode: string | null): void {
+  /** Sets the active caption track by id, or disables captions when null. */
+  setCaptionTrack(id: string | null): void {
     try {
-      this.player?.setOption?.('captions', 'track', languageCode ? { languageCode } : {});
+      // Sent whole: by language alone, YouTube takes the first track in it.
+      const track = id ? (this.listCaptionTracks().get(id) ?? { languageCode: id }) : {};
+      this.player?.setOption?.('captions', 'track', track);
     } catch {
       // ignore — undocumented API, may not be available
     }

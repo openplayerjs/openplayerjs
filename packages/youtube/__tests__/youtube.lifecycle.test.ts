@@ -7,7 +7,7 @@ type Opts = {
   videoId: string;
   events: { onReady: () => void; onStateChange: (e: { data: number }) => void; onAutoplayBlocked: () => void };
 };
-type Track = { languageCode: string; displayName: string };
+type Track = { languageCode: string; displayName: string; vss_id?: string };
 
 const win = window as unknown as { YT?: { Player?: unknown; loading?: number }; onYouTubeIframeAPIReady?: () => void };
 const PREFERENCE_KEY = 'op:yt:caption:track';
@@ -17,9 +17,10 @@ const B = 'https://www.youtube.com/watch?v=bbbbbbbbbbb';
 /** Like the real player: the playback methods exist only once ready, and destroy() puts the replaced element back. */
 class FakePlayer {
   static all: FakePlayer[] = [];
+  static rejectIds = false;
   tracks: Track[] = [];
   live = false;
-  track: { kind: string; languageCode: string; displayName: string } | undefined;
+  track: (Track & { kind: string }) | undefined;
   readonly iframe = document.createElement('iframe');
   readonly setOption = jest.fn();
   readonly pauseVideo?: jest.Mock;
@@ -28,6 +29,7 @@ class FakePlayer {
     private readonly el: HTMLElement,
     readonly opts: Opts
   ) {
+    if (FakePlayer.rejectIds) throw new Error('Invalid video id');
     this.iframe.dataset.video = opts.videoId;
     el.replaceWith(this.iframe);
     FakePlayer.all.push(this);
@@ -100,6 +102,7 @@ describe('YouTubeMediaEngine lifecycle', () => {
     container = document.getElementById('box')!;
     localStorage.clear();
     FakePlayer.all = [];
+    FakePlayer.rejectIds = false;
     delete win.YT;
     delete win.onYouTubeIframeAPIReady;
     // The API promise is module state.
@@ -369,6 +372,96 @@ describe('YouTubeMediaEngine lifecycle', () => {
     expect(FakePlayer.all[0].opts.videoId).toBe('aaaaaaaaaaa');
   });
 
+  test('loads the video when the page replaces the API callback', async () => {
+    const c = await load(A);
+    const onError = jest.fn();
+    c.on('error', onError);
+    const theirs = jest.fn();
+    win.onYouTubeIframeAPIReady = theirs;
+    await apiLoaded();
+    jest.advanceTimersByTime(1_000);
+    await flush();
+
+    expect(theirs).toHaveBeenCalledTimes(1);
+    expect(iframes()).toEqual(['aaaaaaaaaaa']);
+    FakePlayer.all[0].ready();
+    jest.advanceTimersByTime(60_000);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  test('loads the video when the API callback of the page throws', async () => {
+    win.onYouTubeIframeAPIReady = () => {
+      throw new Error('page bug');
+    };
+    await load(A);
+    win.YT = { Player: FakePlayer };
+    expect(() => win.onYouTubeIframeAPIReady!()).toThrow('page bug');
+    await flush();
+
+    expect(iframes()).toEqual(['aaaaaaaaaaa']);
+  });
+
+  test('stops looking for the API once it has loaded or failed', async () => {
+    await load(A);
+    const waiting = jest.getTimerCount();
+    apiScripts()[0].dispatchEvent(new Event('error'));
+    await flush();
+    expect(waiting).toBeGreaterThan(0);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  test('reports a player that cannot be created once, and again when play() retries', async () => {
+    win.YT = { Player: FakePlayer };
+    FakePlayer.rejectIds = true;
+    const children = container.childElementCount;
+    const c = makeCore();
+    const onError = jest.fn();
+    c.on('error', onError);
+    c.src = A;
+    await flush();
+    jest.advanceTimersByTime(60_000);
+    await flush();
+    expect(onError.mock.calls).toEqual([[new Error('Invalid video id')]]);
+    expect(c.state.current).toBe('error');
+    expect(container.childElementCount).toBe(children);
+
+    void c.play().catch(() => undefined);
+    await flush();
+    expect(onError).toHaveBeenCalledTimes(2);
+    expect(c.state.current).toBe('error');
+
+    FakePlayer.rejectIds = false;
+    void c.play().catch(() => undefined);
+    await flush();
+    FakePlayer.all[0].ready();
+    expect(c.state.current).toBe('ready');
+  });
+
+  test.each([
+    'https://www.youtube.com/embed/videoseries?list=PLabc',
+    'https://www.youtube.com/embed/live_stream?channel=UCabc',
+    'https://www.youtube.com/watch?v=short',
+    'https://youtu.be/playlist',
+    'live_stream',
+  ])('refuses %s, which names no video', (src) => {
+    expect(new YouTubeMediaEngine().canPlay({ src })).toBe(false);
+  });
+
+  test.each([
+    ['https://youtu.be/watch?v=aaaaaaaaaaa', ''],
+    // What the browser makes of a bare ID, depending on the address of the page.
+    ['https://example.com/v/2/aaaaaaaaaaa', 'video/youtube'],
+    ['https://example.com/live/events/aaaaaaaaaaa', 'video/youtube'],
+    ['https://example.com/aaaaaaaaaaa?v=2', 'video/youtube'],
+  ])('finds the video in %s', async (src, type) => {
+    win.YT = { Player: FakePlayer };
+    container.querySelector('video')!.innerHTML = `<source src="${src}" type="${type}">`;
+    makeCore();
+    await flush();
+
+    expect(iframes()).toEqual(['aaaaaaaaaaa']);
+  });
+
   test('styles its own iframe when the container holds another one', async () => {
     const foreign = document.createElement('iframe');
     container.prepend(foreign);
@@ -483,7 +576,7 @@ describe('YouTubeMediaEngine lifecycle', () => {
 
     test.each([
       ['', null, {}],
-      ['de', 'de', { languageCode: 'de' }],
+      ['de', 'de', { languageCode: 'de', displayName: 'German' }],
     ])('applies the stored preference "%s" when playback starts late', async (stored, active, sent) => {
       localStorage.setItem(PREFERENCE_KEY, stored);
       const { c, player, notify } = await ready();
@@ -521,7 +614,11 @@ describe('YouTubeMediaEngine lifecycle', () => {
       player.track = undefined;
       expect(provider.getTracks()).toEqual(listed);
       provider.setTrack('en');
-      expect(player.setOption).toHaveBeenLastCalledWith('captions', 'track', { languageCode: 'en' });
+      expect(player.setOption).toHaveBeenLastCalledWith('captions', 'track', {
+        kind: 'asr',
+        languageCode: 'en',
+        displayName: 'English (auto-generated)',
+      });
     });
 
     test('waits for the list when the active track is not auto-generated', async () => {
@@ -542,14 +639,21 @@ describe('YouTubeMediaEngine lifecycle', () => {
       expect(notify).toHaveBeenCalledTimes(1);
     });
 
-    test('stops looking for tracks after unsubscribing or changing the source', async () => {
+    test('stops notifying after unsubscribing or changing the source', async () => {
       const { c, player, notify, unsubscribe } = await ready();
       const listeners = c.events.listenerCount('playing');
+      const other = jest.fn();
+      getCaptionTrackProvider(c)!.subscribe!(other);
       unsubscribe();
-      expect(c.events.listenerCount('playing')).toBe(listeners - 1);
+      playLate(player);
+      expect(other).toHaveBeenCalledTimes(1);
+      expect(notify).not.toHaveBeenCalled();
 
+      c.src = B;
+      await flush();
+      FakePlayer.all[1].ready();
       getCaptionTrackProvider(c)!.subscribe!(notify);
-      player.tracks = tracks;
+      FakePlayer.all[1].tracks = tracks;
       c.src = 'https://example.com/x.mp4';
       expect(c.events.listenerCount('playing')).toBe(listeners - 1);
       jest.advanceTimersByTime(5000);
@@ -563,6 +667,101 @@ describe('YouTubeMediaEngine lifecycle', () => {
 
       c.events.emit('ui:controls:hide');
       expect(player.iframe.style.height).toBe('100%');
+    });
+
+    describe('without a captions control', () => {
+      const readyAlone = async () => {
+        win.YT = { Player: FakePlayer };
+        const c = await load(A);
+        FakePlayer.all[0].ready();
+        return { c, player: FakePlayer.all[0] };
+      };
+
+      test('applies the stored preference', async () => {
+        localStorage.setItem(PREFERENCE_KEY, '');
+        const { player } = await readyAlone();
+        playLate(player);
+        expect(player.setOption).toHaveBeenCalledWith('captions', 'track', {});
+      });
+
+      test('makes room for controls of the page', async () => {
+        container.parentElement!.className = '';
+        const { c, player } = await readyAlone();
+        playLate(player);
+        expect(player.iframe.style.height).toBe('100%');
+
+        c.events.emit('ui:controls:show');
+        expect(player.iframe.style.height).toBe('calc(100% - 48px)');
+        c.events.emit('ui:controls:hide');
+        expect(player.iframe.style.height).toBe('100%');
+      });
+    });
+
+    describe('several tracks of one language', () => {
+      const same: Track[] = [
+        { languageCode: 'en', displayName: 'English', vss_id: '.en' },
+        { languageCode: 'en', displayName: 'English - Commentary', vss_id: '.en.x' },
+        { languageCode: 'de', displayName: 'German', vss_id: '.de' },
+      ];
+
+      test('can each be selected, and the choice is remembered', async () => {
+        const { c, player } = await ready();
+        player.tracks = same;
+        player.playing();
+        jest.advanceTimersByTime(500);
+        const provider = getCaptionTrackProvider(c)!;
+        // The first one keeps the language as its id, which is what was stored before.
+        expect(provider.getTracks().map((t) => t.id)).toEqual(['en', '.en.x', 'de']);
+
+        provider.setTrack('.en.x');
+        expect(provider.getActiveTrack()).toBe('.en.x');
+        expect(player.setOption).toHaveBeenLastCalledWith('captions', 'track', same[1]);
+
+        c.src = B;
+        await flush();
+        const next = FakePlayer.all[1];
+        next.ready();
+        next.tracks = same;
+        next.playing();
+        jest.advanceTimersByTime(500);
+        expect(getCaptionTrackProvider(c)!.getActiveTrack()).toBe('.en.x');
+        expect(next.setOption).toHaveBeenLastCalledWith('captions', 'track', same[1]);
+      });
+
+      test("recognizes which of them is YouTube's default", async () => {
+        const { c, player } = await ready();
+        player.tracks = same;
+        player.track = { ...same[1], kind: '' };
+        player.playing();
+        jest.advanceTimersByTime(500);
+
+        const provider = getCaptionTrackProvider(c)!;
+        expect(provider.getActiveTrack()).toBe('.en.x');
+        expect(provider.getTracks()[0].id).toBe('.en.x');
+      });
+    });
+
+    test.each([
+      ['another language', 'es', 'en'],
+      ['the same language', 'en', 'a.en'],
+    ])('offers auto-generated captions next to a track in %s', async (_name, listed, id) => {
+      const { c, player } = await ready();
+      const auto = { kind: 'asr', languageCode: 'en', displayName: 'English (auto-generated)', vss_id: 'a.en' };
+      player.tracks = [{ languageCode: listed, displayName: 'Manual', vss_id: `.${listed}` }];
+      player.track = auto;
+      player.playing();
+      jest.advanceTimersByTime(500);
+
+      const provider = getCaptionTrackProvider(c)!;
+      expect(provider.getActiveTrack()).toBe(id);
+      expect(provider.getTracks().map((t) => t.id)).toEqual([id, listed]);
+
+      // YouTube forgets them once another track is on.
+      provider.setTrack(listed);
+      player.track = { ...player.tracks[0], kind: '' };
+      expect(provider.getTracks().map((t) => t.id)).toEqual([id, listed]);
+      provider.setTrack(id);
+      expect(player.setOption).toHaveBeenLastCalledWith('captions', 'track', auto);
     });
 
     test('uses the full height when the controls are hidden or there is no player UI', async () => {

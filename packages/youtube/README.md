@@ -235,7 +235,7 @@ core.events.emit('ui:controls:hide');
 
 The YouTube IFrame API sets `cc_load_policy: 1`, which auto-enables captions every time the player loads. To respect the user's explicit choice across page refreshes, the player persists the on/off state in `localStorage`.
 
-The YouTube engine stores and applies it; the `captions` control of `@openplayerjs/player` only shows and changes it. **No extra configuration is needed.**
+The YouTube engine stores and applies it; the `captions` control of `@openplayerjs/player` only shows and changes it, and is not needed for it to apply. **No extra configuration is needed.**
 
 ### How it works
 
@@ -244,6 +244,8 @@ The YouTube engine stores and applies it; the `captions` control of `@openplayer
 | Clicks captions button to turn **off**         | `op:yt:caption:track = ''` (empty string = explicitly off) |
 | Selects a caption track from the settings menu | `op:yt:caption:track = '<track-id>'` (e.g. `en`)           |
 | Clicks captions button to turn **on**          | `op:yt:caption:track = '<track-id>'`                       |
+
+The track ID is the language code. Further tracks in the same language use YouTube's own ID, e.g. `.en.x`.
 
 YouTube lists the caption tracks only once playback starts. The engine then reads the stored value and:
 
