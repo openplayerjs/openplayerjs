@@ -159,8 +159,9 @@ test.describe('Ads — HLS Interstitials', () => {
     });
     const order = names(await playToEnd(page));
     // It was on screen before it broke, so the break still counts as shown.
-    // Firefox and WebKit play over the damage without an `error` on the <video>.
-    const error = browserName === 'chromium' ? ['ads:error'] : [];
+    // Outside Chromium, whether the damage raises an `error` on the <video> or is played over depends on the
+    // platform's decoder: Firefox raises it on Linux, and not on macOS.
+    const error = browserName === 'chromium' || order.includes('ads:error') ? ['ads:error'] : [];
     expect(order).toEqual(['ads:break:start bad', ...error, 'ads:break:end bad', 'ads:allAdsCompleted', 'ended']);
     expect(await page.evaluate(() => (window as unknown as { contentErrors: number }).contentErrors)).toBe(0);
   });
