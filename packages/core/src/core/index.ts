@@ -604,7 +604,7 @@ export class Core {
   }
 
   private bindSurfaceSync() {
-    const read = () => {
+    const readClock = () => {
       try {
         this._currentTime = this.activeSurface.currentTime || 0;
       } catch {
@@ -618,7 +618,9 @@ export class Core {
       } catch {
         // ignore
       }
+    };
 
+    const readSettings = () => {
       try {
         this._muted = Boolean(this.activeSurface.muted);
         const v = this.activeSurface.volume;
@@ -635,11 +637,17 @@ export class Core {
       }
     };
 
-    this.events.on('loadedmetadata', () => read());
-    this.events.on('durationchange', () => read());
-    this.events.on('timeupdate', () => read());
-    this.events.on('volumechange', () => read());
-    this.events.on('ratechange', () => read());
+    const read = () => {
+      readClock();
+      readSettings();
+    };
+
+    this.events.on('loadedmetadata', read);
+    this.events.on('durationchange', read);
+    this.events.on('timeupdate', read);
+    // Not the clock: an engine may be keeping it back, e.g. while an HLS interstitial has the `<video>`.
+    this.events.on('volumechange', readSettings);
+    this.events.on('ratechange', readSettings);
   }
 
   private createPlayerContext(activeSource?: MediaSource): MediaEngineContext {

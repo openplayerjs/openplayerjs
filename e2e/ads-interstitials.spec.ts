@@ -137,6 +137,29 @@ test.describe('Ads — HLS Interstitials', () => {
     expect(order).not.toContain('ads:allAdsCompleted');
   });
 
+  test('an ad the browser cannot decode gives way to the content, which reports no error', async ({ page }) => {
+    await onlyInterstitial(
+      page,
+      'ID="bad",START-DATE="2026-01-01T00:00:04.000Z",DURATION=4.0,X-ASSET-URI="ad.m3u8",X-RESUME-OFFSET=0'
+    );
+    await page.route('**/ad-1.m2ts*', async (r) => {
+      const response = await r.fetch();
+      const body = await response.body();
+      // Keep the first packets and every packet header, so that it parses but does not decode.
+      for (let i = 188 * 12; i < body.length; i++) if (i % 188 > 20 && i % 3 === 0) body[i] ^= 0xff;
+      await r.fulfill({ response, body });
+    });
+    await page.addInitScript(() => {
+      const w = window as unknown as { core?: { on(e: string, cb: () => void): void }; contentErrors: number };
+      w.contentErrors = 0;
+      document.addEventListener('DOMContentLoaded', () => w.core?.on('error', () => w.contentErrors++));
+    });
+    const order = names(await playToEnd(page));
+    // It was on screen before it broke, so the break still counts as shown.
+    expect(order).toEqual(['ads:break:start bad', 'ads:error', 'ads:break:end bad', 'ads:allAdsCompleted', 'ended']);
+    expect(await page.evaluate(() => (window as unknown as { contentErrors: number }).contentErrors)).toBe(0);
+  });
+
   test('a failed X-ASSET-LIST neither replays the previous break nor rewinds the content', async ({ page }) => {
     await page.route('**/assets.json*', (r) => r.fulfill({ status: 404 }));
     const order = names(await playToEnd(page));
