@@ -58,17 +58,28 @@ describe('core/utils', () => {
     expect(predictMimeType(a, 'https://example.com/listen')).toBe('audio/mp3');
 
     // Remaining format branches
-    expect(predictMimeType(v, 'https://example.com/clip.ogg')).toBe('video/ogg'); // video path of ogg ternary
+    expect(predictMimeType(v, 'https://example.com/clip.ogg')).toBe('application/ogg'); // video path of ogg ternary
     expect(predictMimeType(a, 'https://example.com/sound.ogg')).toBe('audio/ogg'); // audio path of ogg ternary
     expect(predictMimeType(v, 'https://example.com/clip.ogv')).toBe('video/ogg');
     expect(predictMimeType(a, 'https://example.com/sound.oga')).toBe('audio/ogg');
-    expect(predictMimeType(v, 'https://example.com/clip.3gp')).toBe('audio/3gpp');
     expect(predictMimeType(a, 'https://example.com/sound.wav')).toBe('audio/wav');
     expect(predictMimeType(a, 'https://example.com/sound.aac')).toBe('audio/aac');
     expect(predictMimeType(a, 'https://example.com/sound.flac')).toBe('audio/flac');
     expect(predictMimeType(v, 'https://example.com/clip.webm')).toBe('video/webm');
     expect(predictMimeType(a, 'https://example.com/sound.webm')).toBe('audio/webm');
   });
+
+  test.each(['clip.3gp', 'https://example.com/clip.3gp'])('predictMimeType gives %s a type Chromium accepts', (url) => {
+    expect(predictMimeType(document.createElement('video'), url)).toBe('video/3gpp');
+    expect(predictMimeType(document.createElement('audio'), url)).toBe('video/3gpp');
+  });
+
+  test.each(['clip.ogg', 'https://example.com/clip.ogg'])(
+    'predictMimeType gives %s in a video a type every browser accepts',
+    (url) => {
+      expect(predictMimeType(document.createElement('video'), url)).toBe('application/ogg');
+    }
+  );
 
   test('predictMimeType returns default when given a non-URL string (bare video ID)', () => {
     const v = document.createElement('video');
