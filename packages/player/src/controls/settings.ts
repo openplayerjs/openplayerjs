@@ -2,6 +2,7 @@ import { DisposableStore, EVENT_OPTIONS } from '@openplayerjs/core';
 import { setA11yLabel } from '../a11y';
 import { resolveUIConfig } from '../configuration';
 import type { Control } from '../control';
+import { isAdActive } from '../playback';
 import { getSettingsRegistry, type SettingsSubmenu } from '../settings';
 import { BaseControl } from './base';
 
@@ -123,8 +124,7 @@ export class SettingsControl extends BaseControl {
       id: 'speed',
       label: labels.speed,
       getSubmenu: (core) => {
-        const ov = this.overlayMgr.active;
-        if (ov?.id === 'ads') return null;
+        if (isAdActive(core)) return null;
 
         const { speed, labels: resolvedLabels } = resolveUIConfig(this.core);
         const rates = speed.rates;

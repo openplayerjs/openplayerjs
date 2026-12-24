@@ -22,6 +22,15 @@ export function isActivePlaying(core: Core): boolean {
   return !media.paused && !media.ended;
 }
 
+/**
+ * Whether a client-side ad or an HLS interstitial is on. Its speed is not the viewer's to change, and core would
+ * apply a rate set during a client-side one to the content.
+ */
+export function isAdActive(core: Core): boolean {
+  const id = getOverlayManager(core).active?.id;
+  return id === 'ads' || id === 'ads-interstitial';
+}
+
 export async function togglePlayback(core: Core): Promise<void> {
   if (isActivePlaying(core)) {
     core.pause();

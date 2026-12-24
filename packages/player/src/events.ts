@@ -3,7 +3,7 @@ import { EVENT_OPTIONS, getOverlayManager } from '@openplayerjs/core';
 import { resolveUIConfig } from './configuration';
 import { exitFullscreen, getFullscreenElement, requestFullscreen } from './fullscreen';
 import type { CenterOverlayBindings } from './overlay';
-import { isActivePlaying, togglePlayback } from './playback';
+import { isActivePlaying, isAdActive, togglePlayback } from './playback';
 import { applyVolume, rememberVolume, toggleMute } from './volume';
 
 const DEFAULT_STEP_S = 5;
@@ -89,9 +89,6 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
     rememberVolume(core, volume);
     applyVolume(core, volume);
   };
-
-  // Core would keep a rate set during an ad and apply it to the content once the ad ends.
-  const adPlaying = () => getOverlayManager(core).active?.id === 'ads';
 
   const onKeydown = async (e: KeyboardEvent) => {
     const key = e.key;
@@ -209,7 +206,7 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
 
       // Rate: a rate already outside the limits is not pulled back in by going further.
       case '<':
-        if (adPlaying()) return;
+        if (isAdActive(core)) return;
         core.playbackRate = Math.max(
           core.playbackRate - RATE_STEP,
           Math.min(MIN_RATE, core.playbackRate, ...speed.rates)
@@ -217,7 +214,7 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
         cancel();
         break;
       case '>':
-        if (adPlaying()) return;
+        if (isAdActive(core)) return;
         core.playbackRate = Math.min(
           core.playbackRate + RATE_STEP,
           Math.max(MAX_RATE, core.playbackRate, ...speed.rates)

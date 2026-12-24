@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import type { PlayerUIConfig } from '../src/configuration';
 import { buildControls, type Control } from '../src/control';
 import '../src/index';
+import { getSettingsRegistry } from '../src/settings';
 import { createUI } from '../src/ui';
 import Player from '../src/umd';
 
@@ -251,6 +252,28 @@ describe('teardown', () => {
   });
 });
 
+describe('speed during ads', () => {
+  test.each(['ads', 'ads-interstitial'])('neither the keys nor the menu change it (%s)', (id) => {
+    const { core, press } = makePlayer();
+    const speedMenu = () =>
+      getSettingsRegistry(core)
+        .list()
+        .find((p) => p.id === 'speed')
+        ?.getSubmenu(core);
+    expect(speedMenu()).toBeTruthy();
+
+    const mgr = getOverlayManager(core);
+    mgr.activate(linearAd({ id }));
+    press('>');
+    expect(core.playbackRate).toBe(1);
+    expect(speedMenu()).toBeNull();
+
+    mgr.deactivate(id);
+    press('>');
+    expect(core.playbackRate).toBe(1.25);
+  });
+});
+
 describe('display', () => {
   test('the time separator hides with the current time on live streams', () => {
     const style = document.createElement('style');
@@ -262,6 +285,15 @@ describe('display', () => {
     define(media, 'duration', Infinity);
     core.events.emit('durationchange');
     expect(getComputedStyle(delimiter).display).toBe('none');
+  });
+
+  test('the buffered bar shows before playback when the media starts just after 0', () => {
+    const { media, core, q } = makePlayer();
+    // As with MPEG-TS segments in HLS
+    define(media, 'buffered', { length: 1, start: () => 0.023, end: () => 40 });
+    core.events.emit('timeupdate');
+    expect(media.currentTime).toBe(0);
+    expect(q<HTMLProgressElement>('.op-controls__progress--buffer').value).toBe(40);
   });
 
   test('the buffered bar follows the content, and the overlay while there is one', () => {

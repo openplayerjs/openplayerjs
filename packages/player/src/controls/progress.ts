@@ -4,6 +4,9 @@ import { resolveUIConfig } from '../configuration';
 import type { Control } from '../control';
 import { BaseControl } from './base';
 
+/** Media often starts just after 0, as with MPEG-TS segments in HLS. */
+const BUFFER_START_GAP_S = 0.1;
+
 export class ProgressControl extends BaseControl {
   id = 'progress';
   placement: Control['placement'] = { v: 'top', h: 'center' };
@@ -124,7 +127,8 @@ export class ProgressControl extends BaseControl {
       let end = 0;
       if (element === core.media && buffered && duration > 0) {
         for (let i = 0; i < buffered.length; i++) {
-          if (buffered.start(i) <= currentTime && currentTime <= buffered.end(i)) end = buffered.end(i);
+          if (buffered.start(i) - BUFFER_START_GAP_S <= currentTime && currentTime <= buffered.end(i))
+            end = buffered.end(i);
         }
       }
       buffer.value = end ? Math.min(100, (end / duration) * 100) : 0;
