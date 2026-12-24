@@ -1667,6 +1667,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     this.overlay.style.display = 'none';
     this.overlay.replaceChildren();
     this.currentBreakMeta = undefined;
+    this.announce('adEnded');
   }
 
   // ─── Ad video management ──────────────────────────────────────────────────

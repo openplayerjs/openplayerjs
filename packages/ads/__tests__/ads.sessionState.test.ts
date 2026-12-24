@@ -104,6 +104,21 @@ describe('screen reader announcements', () => {
     expect(document.querySelectorAll('.op-ads__sr-announcer')).toHaveLength(1);
   });
 
+  test('non-linear ads announce their end', async () => {
+    jest.useFakeTimers();
+    try {
+      vastGetMock.mockResolvedValue(nonLinearVast());
+      const t = setupAds({ labels, nonLinearMaxDuration: 1 });
+      void t.plugin.playAds('https://ads.test/nonlinear');
+      await jest.advanceTimersByTimeAsync(0);
+      expect(status()).toBe('Anuncio');
+      await jest.advanceTimersByTimeAsync(2000);
+      expect(status()).toBe('Fin del anuncio');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test('a new source clears the announcement', async () => {
     vastGetMock.mockResolvedValue(linearVast());
     const t = setupAds({ breaks: [] });

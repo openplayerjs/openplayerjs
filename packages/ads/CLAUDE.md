@@ -105,7 +105,7 @@ A break whose ads all failed before their first frame (`adFailed`) ends through 
 
 ### Screen reader announcements
 
-One `role="status"` element (`announcer`) serves linear and non-linear ads. It sits beside the overlay, not in it: the overlay is emptied and hidden when an ad ends, which would silence `labels.adEnded`.
+One `role="status"` element (`announcer`) serves linear and non-linear ads. It sits beside the overlay, not in it: the overlay is emptied and hidden when an ad ends, which would silence `labels.adEnded`. Every way an ad ends must update it, or it goes on saying there is one.
 
 ### waterfall mode
 
