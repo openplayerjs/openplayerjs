@@ -100,9 +100,10 @@ Never a real `setTimeout` wait.
 
 ## Step 4 — Package-specific rules
 
-**ads** — never import `@dailymotion/vast-client` or `@dailymotion/vmap`; jest's
-`moduleNameMapper` routes them to `packages/ads/__tests__/mocks/` (the mocks export shared
-`jest.fn()` instances — reset them in `beforeEach`). VAST XML fixtures live in
+**ads tests** — import the mocks in `packages/ads/__tests__/mocks/`, not the libraries they stand
+in for (`@dailymotion/vast-client`, `@dailymotion/vmap`). Jest's `moduleNameMapper` routes both
+there, so the source under test gets the same shared `jest.fn()` instances — reset them in
+`beforeEach`. VAST XML fixtures live in
 `packages/ads/__tests__/fixtures/ads/*.xml`; add a fixture rather than inlining XML. Break
 configs passed to typed methods need an explicit annotation
 (`const brk: AdsBreakConfig = { at: 0, source: { type: 'VAST', … } }`) or the `type` literal
