@@ -423,6 +423,16 @@ describe('Core recovery', () => {
       expect(media.play).toHaveBeenCalledTimes(1);
     });
 
+    test('does not play the media of a player destroyed while it waits', async () => {
+      const media = makeMedia(A);
+      const p = makeCore(media);
+      await flush();
+      const probing = p.determineAutoplaySupport();
+      p.destroy();
+      await expect(probing).resolves.toEqual({ autoplay: false, muted: false });
+      expect(media.play).not.toHaveBeenCalled();
+    });
+
     test('does not pause playback asked for during the probe', async () => {
       const media = makeMedia(A);
       const p = makeCore(media);

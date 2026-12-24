@@ -408,6 +408,8 @@ export class Core {
   private async probeAutoplay(): Promise<{ autoplay: boolean; muted: boolean }> {
     // Gate on readiness, but don't fail detection if readiness never arrives.
     await this.whenReady().catch(() => {});
+    // destroy() ends the wait too, and leaves the element with its source.
+    if (this.destroyed) return { autoplay: false, muted: false };
 
     // Without a source, as behind an iframe engine, play() on the native element would stay pending.
     const native = this.activeSurface === this.nativeSurface && this.hasNativeSource();
