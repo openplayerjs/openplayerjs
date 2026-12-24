@@ -24,6 +24,14 @@ test.describe('Live — HLS live stream', () => {
     await expect(page.locator(sel.currentTime)).toHaveAttribute('aria-hidden', 'true');
   });
 
+  test('no stray time separator is left beside "Live"', async ({ page }) => {
+    await clickPlay(page);
+    await waitForPlayback(page, 1);
+
+    // Not toBeHidden(), which would also pass once the controls auto-hide.
+    await expect(page.locator('.op-controls__time-delimiter')).toHaveCSS('display', 'none');
+  });
+
   // ── Render ─────────────────────────────────────────────────────────────────
 
   test('renders player wrapper and controls', async ({ page }) => {
@@ -165,6 +173,13 @@ test.describe('Live — showLiveCurrentTime', () => {
     await waitForPlayback(page, 1);
 
     await expect(page.locator(sel.currentTime)).toHaveAttribute('aria-hidden', 'false');
+  });
+
+  test('the time separator stays beside a visible current time', async ({ page }) => {
+    await clickPlay(page);
+    await waitForPlayback(page, 1);
+
+    await expect(page.locator('.op-controls__time-delimiter')).toBeVisible();
   });
 
   test('current time value is non-zero during live playback', async ({ page }) => {

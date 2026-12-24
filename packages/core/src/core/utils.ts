@@ -52,9 +52,9 @@ export function isMobile(): boolean {
 export function predictMimeType(media: HTMLMediaElement, url: string): string {
   let pathname: string;
   try {
-    pathname = new URL(url).pathname;
+    // The base is only there for relative URLs to parse. A bare video ID parses too, without an extension.
+    pathname = new URL(url, 'https://example.com').pathname;
   } catch {
-    // Non-URL string (e.g. a bare video ID): no extension can be determined.
     return isAudio(media) ? 'audio/mp3' : 'video/mp4';
   }
   const fragments = pathname.split('.');
@@ -77,13 +77,15 @@ export function predictMimeType(media: HTMLMediaElement, url: string): string {
     case 'webm':
       return isAudio(media) ? 'audio/webm' : 'video/webm';
     case 'ogg':
-      return isAudio(media) ? 'audio/ogg' : 'video/ogg';
+      // May hold audio only. Firefox and Safari refuse `video/ogg`, but play that in a `<video>`.
+      return isAudio(media) ? 'audio/ogg' : 'application/ogg';
     case 'ogv':
       return 'video/ogg';
     case 'oga':
       return 'audio/ogg';
     case '3gp':
-      return 'audio/3gpp';
+      // Chromium refuses `audio/3gpp`.
+      return 'video/3gpp';
     case 'wav':
       return 'audio/wav';
     case 'aac':

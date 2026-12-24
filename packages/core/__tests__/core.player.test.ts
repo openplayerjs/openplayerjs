@@ -129,6 +129,22 @@ describe('Player core', () => {
     expect(p.playbackRate).toBe(1.5);
   });
 
+  test('volumechange and ratechange leave the position and duration alone', () => {
+    // An engine keeps clock events back while the <video> plays something else than the content.
+    const p = makeCore();
+    Object.defineProperty(p.media, 'currentTime', { value: 600, writable: true, configurable: true });
+    Object.defineProperty(p.media, 'duration', { value: 1200, writable: true, configurable: true });
+    p.events.emit('timeupdate');
+
+    Object.defineProperty(p.media, 'currentTime', { value: 4, configurable: true });
+    Object.defineProperty(p.media, 'duration', { value: 15, configurable: true });
+    Object.defineProperty(p.media, 'volume', { value: 0.3, configurable: true });
+    Object.defineProperty(p.media, 'playbackRate', { value: 2, configurable: true });
+    p.events.emit('volumechange');
+    p.events.emit('ratechange');
+    expect([p.currentTime, p.duration, p.volume, p.playbackRate]).toEqual([600, 1200, 0.3, 2]);
+  });
+
   test('destroy detaches active engine if present', () => {
     const p = makeCore() as unknown as {
       media: HTMLMediaElement;

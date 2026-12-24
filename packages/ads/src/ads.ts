@@ -177,7 +177,9 @@ export class AdsPlugin implements PlayerPlugin {
     if (this.interstitialBridge || !this.strategy) return true;
     const engine = ctx.core.getPlugin?.<InterstitialSource>('hls-engine');
     if (!engine) return false;
-    const cfg = this.rawConfig;
+    // The strategy's config has the options of the mode's sub-config merged in.
+    const { labels, eventSink, ssai } = this.rawConfig;
+    const cfg = this.csai?.cfg ?? { labels, eventSink: ssai?.eventSink ?? eventSink };
     this.interstitialBridge = new InterstitialBridge(ctx, engine, {
       label: cfg.labels?.advertisement || 'Ad',
       sink: cfg.eventSink ?? (() => undefined),

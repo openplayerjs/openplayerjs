@@ -180,6 +180,36 @@ describe('BaseMediaEngine branch coverage', () => {
     media.dispatchEvent(new Event('play'));
     expect(calls).toHaveLength(1); // no new call
   });
+
+  test('bindMediaEvents forwards the MediaError, and undefined for other events', () => {
+    const media = document.createElement('video');
+    const engine = new TestEngine();
+    const events = new EventBus();
+    const onError = jest.fn();
+    const onPlay = jest.fn();
+    events.on('error', onError);
+    events.on('play', onPlay);
+    engine.exposeBindMediaEvents(media, events);
+
+    const error = { code: 3 };
+    Object.defineProperty(media, 'error', { value: error, configurable: true });
+    media.dispatchEvent(new Event('error'));
+    media.dispatchEvent(new Event('play'));
+    expect(onError).toHaveBeenCalledWith(error);
+    expect(onPlay).toHaveBeenCalledWith(undefined);
+  });
+
+  test('bindMediaEvents keeps track of listeners added before it', () => {
+    const media = document.createElement('video');
+    const engine = new TestEngine();
+    const onPlay = jest.fn();
+    engine.exposeAddMediaListener(media, 'play', onPlay);
+    engine.exposeBindMediaEvents(media, new EventBus());
+
+    engine.exposeUnbindMediaEvents();
+    media.dispatchEvent(new Event('play'));
+    expect(onPlay).not.toHaveBeenCalled();
+  });
 });
 
 // ─── createMediaSurfaceShim property accessors ───────────────────────────────

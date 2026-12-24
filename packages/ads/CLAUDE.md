@@ -72,7 +72,7 @@ Whether content resumes is decided by `resumeAfter` alone (`resumeContent`, neve
 
 ### eventSink
 
-CSAI reports through `reportToSink()`, called by `PluginBus` for every event the strategy emits, so interstitial events on the shared bus are not reported twice. `complete` needs a break with no skipped or failed ad. `ScteBridge` errors go through `reportCueError()`, never straight to `ctx.events`, or the sink misses them. It does not use `sinkBreak`: an `ads:error` listener may start an ad, which changes it.
+CSAI reports through `reportToSink()`, called by `PluginBus` for every event the strategy emits and before its listeners (one may start another ad), so interstitial events on the shared bus are not reported twice. `complete` needs a break with no skipped or failed ad. `ScteBridge` errors go through `reportCueError()`, never straight to `ctx.events`, or the sink misses them. It does not use `sinkBreak`: an `ads:error` listener may start an ad, which changes it.
 
 ### playedBreaks deduplication
 
@@ -87,6 +87,25 @@ Waterfall mode walks sources on microtask timing, and tests flush a fixed number
 ### VMAP inline VAST
 
 `<VASTAdData>` holds the VAST document either as child elements or as CDATA. `@dailymotion/vmap` only returns the element form, and `parseVmapFallback` runs whenever it yields fewer breaks than the XML holds, so the fallback must handle both: serialize the element child, else take the text. Locked by `ads.vmapInlineVast.test.ts`.
+
+### VMAP schedule
+
+- `loadVmapAndMerge()` finishes before it returns for an inline document: assign `resolvedBreaks` before calling it, never after.
+- `breakType` may list several types, preferred first (VMAP 1.0): `sourceTypeForBreakType()` picks the first playable one.
+- `#n` offsets (ad positions) are skipped. Other unrecognised offsets become pre-rolls.
+- A `VMAP` source inside a break is skipped with a warning; VMAP only works in the top-level `sources`.
+
+### Overlapping requests
+
+`active` is only set once an ad is on screen, so `playAds()`, an SCTE-35 cue and a scheduled break can load at the same time. `assertCurrent()` in `playBreakFromVast` also throws when another ad took the player meanwhile, and the catch then only reports the error: never pause, clear or `finish()` there. Set `started` with any new way of putting an ad on screen, or its own failure is taken for another ad's.
+
+### What counts as played
+
+A break whose ads all failed before their first frame (`adFailed`) ends through `finishUnplayed()` and returns `false`: the waterfall goes on, `ScteBridge` does not skip content, and `ads:allAdsCompleted` is not emitted. A failed break of a group other than the last leaves the content held.
+
+### Screen reader announcements
+
+One `role="status"` element (`announcer`) serves linear and non-linear ads. It sits beside the overlay, not in it: the overlay is emptied and hidden when an ad ends, which would silence `labels.adEnded`. Every way an ad ends must update it, or it goes on saying there is one.
 
 ### waterfall mode
 
@@ -166,7 +185,7 @@ All ad events (`ads:X`) are emitted on the **shared EventBus** (`ctx.events`) re
 - Break = interstitial (date range `ID`, `kind: 'interstitial'`, `at` = `startTime`); ad = asset (`index`). A `start` for a different id ends the open break as `skip`; `source:set` ends it as `skip` (reason `source`). Only `end` completes it (`ads:allAdsCompleted`, sink `complete`), and only if an ad had its impression; otherwise the sink gets `skip` (reason `error`). `end` with `skipped` (the viewer sought out of it) is a `skip` too.
 - Impression on the first `timeupdate`/`playing` where the asset's `progress().currentTime > 0` (first frame), never on `asset:start`. Quartiles 25/50/75 from asset progress. 100 (and any missed ones) only when `asset:end` reports the position within `COMPLETE_SLACK_S` of the duration and the ad had an impression.
 - `asset:error` → `ads:error` (`reason: 'interstitial'`, `owner: 'interstitial'`) and ends that ad without completing it. `index` -1 is a failed `X-ASSET-LIST`: reported even when no break is open, and it closes the break if one is waiting for the list, because hls.js does not always end that one.
-- While a break is open (`isPlaying()`), the `<video>`'s clock and `ended` may be the ad's. `CsaiAdStrategy` listens to the element directly, so its post-roll check goes through `contentSuspended()`, its scheduler and pre-roll checks through `contentClockSuspended()`, and `ScteBridge` through `isBusy`. Gate any new direct listener the same way. hls.js ends the break *before* it gives the `<video>` back: the content is attached at 0, fires `play` there, and is then seeked to its position. `hasOwnClock()` covers that gap (locked by `e2e/ads-interstitials.spec.ts`).
+- While a break is open (`isPlaying()`), the `<video>`'s clock and `ended` may be the ad's. `CsaiAdStrategy` listens to the element directly, so its post-roll check goes through `contentSuspended()`, its scheduler and pre-roll checks through `contentClockSuspended()`, and `ScteBridge` through `isBusy`. Gate any new direct listener the same way. hls.js ends the break _before_ it gives the `<video>` back: the content is attached at 0, fires `play` there, and is then seeked to its position. `hasOwnClock()` covers that gap (locked by `e2e/ads-interstitials.spec.ts`).
 - Overlay `ads-interstitial` (`canSeek: false`, countdown over the whole interstitial from `breakTime`/`breakDuration`), removed on break end and `destroy()`.
 - `e2e/ads-interstitials.spec.ts` plays `e2e/fixtures/interstitials/primary.m3u8` (generated with ffmpeg, MPEG-TS segments named `.m2ts` so lint-staged leaves them alone: 12 s of content, two interstitials, one by `X-ASSET-URI` with `X-RESTRICT`, one by `X-ASSET-LIST` with two assets) through the real hls.js. `at` carries the MPEG-TS start offset (~0.02 s), so compare it with `toBeCloseTo`. Its ad URLs are root-relative, because hls.js resolves a relative `X-ASSET-URI` against the page, not the playlist (the HLS spec wants absolute ones). `examples/hls-interstitials.html` plays the same playlist from another folder.
 

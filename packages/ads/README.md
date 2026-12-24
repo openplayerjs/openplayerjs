@@ -542,7 +542,7 @@ All fields are optional. When provided under `csai`, these override the flat equ
 | ------------------------- | ------------------------------------------------------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `breaks`                  | `AdsBreakConfig[]`                                            | `[]`                               | Ad breaks to schedule                                                                                                                                                                     |
 | `interceptPlayForPreroll` | `boolean`                                                     | auto                               | Intercept the first `play()` to run a preroll. Defaults to `true` when a preroll break or VAST/VMAP source is configured                                                                  |
-| `autoPlayOnReady`         | `boolean`                                                     | `false`                            | Play ads immediately when the plugin is ready, without waiting for a play gesture                                                                                                         |
+| `autoPlayOnReady`         | `boolean`                                                     | `false`                            | Play the pre-rolls as soon as the source loads, without waiting for a play gesture. The content plays after them, unless `resumeContent` is `false`                                       |
 | `mountEl`                 | `HTMLElement`                                                 | —                                  | Container element for the ad overlay                                                                                                                                                      |
 | `mountSelector`           | `string`                                                      | —                                  | CSS selector for the ad overlay container (used when `mountEl` is not provided)                                                                                                           |
 | `companionContainer`      | `HTMLElement`                                                 | —                                  | Where companion banners are shown. Companions are only rendered when this or `companionSelector` is set                                                                                   |
@@ -591,7 +591,7 @@ Extends `CsaiAdConfig` with two required fields:
 | Field     | Type                                | Description                                                                                                                                                                                       |
 | --------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `at`      | `'preroll' \| 'postroll' \| number` | When to play the break. Numbers are seconds from content start                                                                                                                                    |
-| `source`  | `AdsSource`                         | Single VAST/VMAP/NONLINEAR source                                                                                                                                                                 |
+| `source`  | `AdsSource`                         | Single VAST/NONLINEAR source. A VMAP document only works in the top-level `sources`                                                                                                               |
 | `sources` | `AdsSource[]`                       | Multiple sources (used with `adSourcesMode`)                                                                                                                                                      |
 | `id`      | `string`                            | Optional break ID. Breaks whose `id` contains `"bumper"` (case-insensitive) are treated as bumpers                                                                                                |
 | `once`    | `boolean`                           | Default `true`: play this break only once per source. `false`: play it again each time the content reaches it: a mid-roll after a seek back, a pre-roll or post-roll when the content is replayed |
@@ -607,7 +607,7 @@ type AdsSource = {
 
 ### `adSourcesMode` explained
 
-- **`'waterfall'`** (default): A single `AdsBreakConfig` has a `sources` array. The plugin tries each source in order and stops at the first success. Use this for ad tag fallbacks.
+- **`'waterfall'`** (default): A single `AdsBreakConfig` has a `sources` array. The plugin tries each source in order and stops at the first success. An ad whose media fails to play is not a success. Use this for ad tag fallbacks.
 - **`'playlist'`**: One `AdsBreakConfig` per source; each plays as a separate sequential break. Use this for pre-defined ad pods.
 
 ---

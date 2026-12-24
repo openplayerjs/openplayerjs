@@ -86,6 +86,30 @@ function maybeAutoplayUnmute(core: Core, wrapper: HTMLDivElement) {
   });
 }
 
+/** Each on its own: a control that throws must not leave the listeners of the others behind. */
+function destroyControls(controls: Control[]): void {
+  for (const control of controls) {
+    try {
+      control.destroy?.();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+/** Returns a function that undoes what the UI changes on the media element. */
+function rememberMedia(media: HTMLMediaElement): () => void {
+  const { controls } = media;
+  const tabIndex = media.getAttribute('tabindex');
+  const hadClass = media.classList.contains('op-player__media');
+  return () => {
+    media.controls = controls;
+    if (tabIndex === null) media.removeAttribute('tabindex');
+    else media.setAttribute('tabindex', tabIndex);
+    if (!hadClass) media.classList.remove('op-player__media');
+  };
+}
+
 export type PlayerUIContext = {
   wrapper: HTMLDivElement;
   mediaContainer: HTMLDivElement;
@@ -102,6 +126,7 @@ export function createUI(
 ) {
   const alwaysVisible = options.alwaysVisible === true;
   const ui = resolveUIConfig(core);
+  const restoreMedia = rememberMedia(media);
   media.tabIndex = -1;
   const tmpMedia = media;
   const isMediaAudio = isAudio(tmpMedia);
@@ -179,11 +204,8 @@ export function createUI(
     const ctx: PlayerUIContext = { wrapper, mediaContainer, controlsRoot, placeholder, grid };
 
     const offDestroy = core.events.on('player:destroy', () => {
-      try {
-        createdControls.forEach((c) => c.destroy?.());
-      } catch {
-        // ignore
-      }
+      destroyControls(createdControls);
+      restoreMedia();
       try {
         wrapper.replaceWith(media);
       } catch {
@@ -422,11 +444,8 @@ export function createUI(
   });
 
   const offDestroy = core.events.on('player:destroy', () => {
-    try {
-      createdControls.forEach((c) => c.destroy?.());
-    } catch {
-      // ignore
-    }
+    destroyControls(createdControls);
+    restoreMedia();
     try {
       wrapper.replaceWith(media);
     } catch {

@@ -19,6 +19,9 @@ export type YouTubeEngineConfig = {
   noCookie?: boolean;
 };
 
+/** What `/embed/` URLs of playlists and channels have in place of an ID. Both are as long as one. */
+const NOT_VIDEO_IDS = ['videoseries', 'live_stream'];
+
 export class YouTubeMediaEngine extends BaseMediaEngine {
   public readonly name = 'youtube';
   public readonly version = '1.0.0';
@@ -106,11 +109,11 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
 
     // Register the caption provider BEFORE mount() so it is available when
     // the IframeMediaSurface emits 'loadedmetadata' during onAdapterReady().
-    // subscribe() lets the provider push a refresh notification to the UI once
-    // the YouTube captions module has loaded its tracklist (lazy, post-onReady).
+    // subscribe() tells the UI once the YouTube captions module has loaded its
+    // tracklist (lazy, post-onReady).
     // Local state — getOption('captions','track') doesn't reflect setOption() synchronously,
     // so we maintain the active track id ourselves. null = captions off.
-    // Initialized to undefined until the subscribe poll confirms tracks are available;
+    // Initialized to undefined until findTracks() confirms tracks are available;
     // at that point cc_load_policy:1 means captions are on, so we prime with the first track.
     // Possible values: undefined: not initialized, null: captions off, string: active track id
     let activeTrackId: string | null | undefined = undefined;
@@ -141,6 +144,7 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
       }
     };
 
+    const subscribers = new Set<() => void>();
     const captionProvider: CaptionTrackProvider = {
       // The default comes first, since that is the one the UI turns on when the viewer has chosen none.
       getTracks: () => {
@@ -157,57 +161,59 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
         updateIframeHeight();
       },
       subscribe: (notify) => {
-        let attempts = 0;
-        let found = false;
-        let timer: number | undefined;
-        const MAX_POLL_ATTEMPTS = 10;
-        const POLL_INTERVAL_MS = 500;
-        const poll = () => {
-          const tracks = adapter.getAvailableCaptionTracks();
-          if (tracks.length > 0) {
-            found = true;
-            if (activeTrackId === undefined) {
-              defaultTrackId = adapter.getActiveCaptionTrack();
-              // Apply persisted preference. Stored '' means user explicitly turned
-              // captions off — override cc_load_policy:1 by calling setCaptionTrack(null).
-              // Stored non-empty string = preferred track id. No key = honour YouTube default.
-              const storedPref = readCaptionPreference();
-              if (storedPref === null) {
-                activeTrackId = null;
-                adapter.setCaptionTrack(null);
-              } else if (storedPref && tracks.some((t) => t.id === storedPref)) {
-                activeTrackId = storedPref;
-                // cc_load_policy:1 may already show it; ensure consistency.
-                adapter.setCaptionTrack(storedPref);
-              } else {
-                // No stored preference — honour whatever YouTube is showing.
-                activeTrackId = defaultTrackId ?? tracks[0]?.id ?? null;
-              }
-            }
-            updateIframeHeight();
-            notify();
-            return;
-          }
-          if (++attempts < MAX_POLL_ATTEMPTS) timer = window.setTimeout(poll, POLL_INTERVAL_MS);
-        };
-        const start = () => {
-          if (found) return;
-          window.clearTimeout(timer);
-          attempts = 0;
-          timer = window.setTimeout(poll, POLL_INTERVAL_MS);
-        };
-        start();
-        // YouTube loads its captions module when playback starts, which may be long after onReady.
-        const offPlaying = ctx.events.on('playing', start);
-        const stop = () => {
-          offPlaying();
-          window.clearTimeout(timer);
-        };
-        // Subscribers may outlive this source.
-        this.ytCleanups.push(stop);
-        return stop;
+        subscribers.add(notify);
+        return () => subscribers.delete(notify);
       },
     };
+
+    // Not left to subscribers: the stored preference and the iframe height apply without a captions control too.
+    const MAX_POLL_ATTEMPTS = 10;
+    const POLL_INTERVAL_MS = 500;
+    let attempts = 0;
+    let found = false;
+    let timer: number | undefined;
+    const findTracks = (): void => {
+      const tracks = adapter.getAvailableCaptionTracks();
+      if (!tracks.length) {
+        if (++attempts < MAX_POLL_ATTEMPTS) timer = window.setTimeout(findTracks, POLL_INTERVAL_MS);
+        return;
+      }
+      found = true;
+      if (activeTrackId === undefined) {
+        defaultTrackId = adapter.getActiveCaptionTrack();
+        // Apply persisted preference. Stored '' means user explicitly turned
+        // captions off — override cc_load_policy:1 by calling setCaptionTrack(null).
+        // Stored non-empty string = preferred track id. No key = honour YouTube default.
+        const storedPref = readCaptionPreference();
+        if (storedPref === null) {
+          activeTrackId = null;
+          adapter.setCaptionTrack(null);
+        } else if (storedPref && tracks.some((t) => t.id === storedPref)) {
+          activeTrackId = storedPref;
+          // cc_load_policy:1 may already show it; ensure consistency.
+          adapter.setCaptionTrack(storedPref);
+        } else {
+          // No stored preference — honour whatever YouTube is showing.
+          activeTrackId = defaultTrackId ?? tracks[0]?.id ?? null;
+        }
+      }
+      updateIframeHeight();
+      subscribers.forEach((notify) => notify());
+    };
+    const startFinding = (): void => {
+      if (found) return;
+      window.clearTimeout(timer);
+      attempts = 0;
+      timer = window.setTimeout(findTracks, POLL_INTERVAL_MS);
+    };
+    adapter.on('ready', startFinding);
+    // YouTube loads its captions module when playback starts, which may be long after onReady.
+    const offPlaying = ctx.events.on('playing', startFinding);
+    this.ytCleanups.push(() => {
+      offPlaying();
+      window.clearTimeout(timer);
+      subscribers.clear();
+    });
     setCaptionTrackProvider(ctx.core, captionProvider);
 
     this.ytSurface = surface;
@@ -272,7 +278,7 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
   }
 
   private looksLikeYouTubeId(s: string): boolean {
-    return /^[a-zA-Z0-9_-]{11}$/.test(s);
+    return /^[a-zA-Z0-9_-]{11}$/.test(s) && !NOT_VIDEO_IDS.includes(s);
   }
 
   private extractVideoId(urlOrId: string, type?: string): string | null {
@@ -281,19 +287,18 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
     try {
       const u = new URL(urlOrId, 'https://example.com');
 
+      const parts = u.pathname.split('/').filter(Boolean);
+      const candidates: (string | null | undefined)[] = [];
+
       // youtu.be/<id>
-      if (u.hostname.toLowerCase().includes('youtu.be')) {
-        return u.pathname.split('/').filter(Boolean)[0] ?? null;
-      }
+      if (u.hostname.toLowerCase().includes('youtu.be')) candidates.push(parts[0]);
 
       // ?v=<id>
-      const v = u.searchParams.get('v');
-      if (v) return v;
+      candidates.push(u.searchParams.get('v'));
 
       // /embed/<id>, /shorts/<id>, /live/<id> or /v/<id>
-      const parts = u.pathname.split('/').filter(Boolean);
       const pivotIdx = parts.findIndex((p) => ['embed', 'shorts', 'live', 'v'].includes(p));
-      if (pivotIdx >= 0 && parts[pivotIdx + 1]) return parts[pivotIdx + 1];
+      if (pivotIdx >= 0) candidates.push(parts[pivotIdx + 1]);
 
       // Last-resort: only when the source was explicitly declared as YouTube via
       // type="video/youtube". A bare ID used as <source src="<id>"> gets resolved
@@ -301,12 +306,10 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
       // e.g. http://localhost/dQw4w9WgXcQ → last segment = 'dQw4w9WgXcQ'
       // We guard on the explicit type to avoid false positives from non-YouTube paths
       // whose last segment happens to match the 11-character pattern.
-      if (type === 'video/youtube') {
-        const lastSegment = parts[parts.length - 1] ?? '';
-        if (this.looksLikeYouTubeId(lastSegment)) return lastSegment;
-      }
+      if (type === 'video/youtube') candidates.push(parts[parts.length - 1]);
 
-      return null;
+      // The address of the page may contain any of the above, so what is not an ID is skipped.
+      return candidates.find((c): c is string => !!c && this.looksLikeYouTubeId(c)) ?? null;
     } catch {
       return null;
     }

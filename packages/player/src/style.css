@@ -1,13 +1,4 @@
 /* === Effects =================== */
-@keyframes progress {
-    0% {
-        background-position: 0 0;
-    }
-    100% {
-        background-position: -75px 0;
-    }
-    
-}
 @keyframes spin {
     0% {
         transform: rotate(0deg);
@@ -237,6 +228,9 @@
 .op-controls__time-delimiter:before {
     content: "/";
 }
+.op-controls__current[aria-hidden='true'] + .op-controls__time-delimiter {
+    display: none;
+}
 .op-controls time {
     margin-inline: 5px;
 }
@@ -443,21 +437,6 @@
     opacity: 0.8;
     pointer-events: none;
 }
-.op-controls .op-controls__progress[aria-disabled="true"].loading {
-    animation: progress 2s linear infinite;
-    background: linear-gradient(
-        -45deg,
-        rgba(255, 255, 255, 0.3) 25%,
-        transparent 25%,
-        transparent 50%,
-        rgba(255, 255, 255, 0.3) 50%,
-        rgba(255, 255, 255, 0.3) 75%,
-        transparent 75%,
-        transparent
-    );
-    background-repeat: repeat-x;
-    background-size: 25px 25px;
-}
 .op-controls--hidden .op-controls .op-controls__progress[aria-disabled="true"] input[type="range"]::-webkit-slider-thumb {
     background: transparent;
 }
@@ -515,9 +494,6 @@
 .op-controls .op-controls__progress--buffer {
     background: rgba(255, 255, 255, 0.3);
     color: rgba(255, 255, 255, 0.25);
-}
-.op-controls .op-controls__progress--buffer {
-    color: transparent;
 }
 .op-controls .op-controls__progress[aria-disabled="true"] input[type="range"]::-webkit-slider-thumb {
     display: none;
@@ -896,6 +872,19 @@
     background: Highlight;
     border-color: Highlight;
     color: HighlightText;
+  }
+}
+
+/* The icons are white images, which colours do not reach: darken them where they sit on a light colour */
+@media (forced-colors: active) and (prefers-color-scheme: light) {
+  .op-controls button:not([aria-pressed="true"]):before,
+  .op-menu__item-check.checked:before {
+    filter: brightness(0);
+  }
+}
+@media (forced-colors: active) and (prefers-color-scheme: dark) {
+  .op-controls button[aria-pressed="true"]:before {
+    filter: brightness(0);
   }
 }
 

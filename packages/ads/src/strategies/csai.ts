@@ -66,6 +66,9 @@ type BreakMeta = {
   sourceType?: AdsSourceType;
 };
 
+/** Another ad started while this one's VAST was loading. */
+class AdAlreadyPlayingError extends Error {}
+
 /**
  * The break's raw VAST XML, fetched lazily for the fallbacks vast-client's parse can't
  * cover (non-linear creatives, SIMID/OMID extensions). Best-effort: a failed load leaves
@@ -88,6 +91,10 @@ class RawVastDoc {
     }
     return this.doc;
   }
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
 /** An inline VAST input (XML string, document or element) as an XMLDocument. */
@@ -229,6 +236,8 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
   private overlayId = 'ads';
   /** @internal */ overlay!: HTMLDivElement;
+  /** Tells screen readers about ads. Beside the overlay, which is emptied and hidden between ads. */
+  private announcer?: HTMLElement;
   /** @internal */ adVideo?: HTMLVideoElement;
   private adEndPromise: Promise<void> | null = null;
   private adEngineDetach?: () => void;
@@ -264,6 +273,14 @@ export class CsaiAdStrategy implements AdSessionStrategy {
    * come. Cleared before the content is resumed.
    */
   private contentHeld = false;
+  /** The viewer's play was held until the VMAP response. */
+  private playAwaitsVmap = false;
+  /** The mounted ad showed its first frame. */
+  private adStarted = false;
+  /** The mounted ad's media failed before its first frame. */
+  private adFailed = false;
+  /** The source `autoPlayOnReady` already ran for. */
+  private autoPlayedGeneration = -1;
   /** @internal */ forcedMuteUntilInteraction = false;
   private syncingVolume = false;
 
@@ -369,6 +386,8 @@ export class CsaiAdStrategy implements AdSessionStrategy {
           /* ignore */
         }
         this.userPlayIntent = false;
+        this.playAwaitsVmap = false;
+        this.captionMgr.forgetActiveCaptionTrack();
         this.playbackStartedByUser = undefined;
         this.scheduler.rebuild();
       }),
@@ -391,6 +410,10 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     this.bindBreakScheduler();
 
     if (this.cfg.interceptPlayForPreroll) this.bindPrerollInterceptors();
+    if (this.cfg.autoPlayOnReady) {
+      // `Core.load()` emits it before the engine attaches.
+      this.globalUnsubs.push(ctx.events.on('loadstart', () => queueMicrotask(() => void this.autoPlayPrerolls())));
+    }
 
     this.globalUnsubs.push(
       ctx.events.on('player:interacted', () => {
@@ -415,11 +438,13 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     for (const off of this.globalUnsubs) off();
     this.globalUnsubs = [];
     this.overlay?.remove();
+    this.announcer?.remove();
   }
 
   private abandonWork(): void {
     this.sourceGeneration++;
     this.contentHeld = false;
+    if (this.announcer) this.announcer.textContent = '';
     this.abortAd?.();
   }
 
@@ -486,7 +511,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
   /** @internal An SCTE-35 cue that never got as far as a break: `eventSink` gets the error under the cue's id. */
   reportCueError(id: string, error: unknown): void {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = errorMessage(error);
     const { events, core } = this.ctx;
     // Not through `bus`: a listener may start an ad, and the error would be reported as that ad's.
     this.sendToSink({
@@ -496,6 +521,43 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       metadata: { message },
     });
     events.emit('ads:error', { message, error });
+  }
+
+  /** The error of a break that lost the player to another ad, whose `eventSink` state is left alone. */
+  private reportBreakError(
+    id: string,
+    payload: { reason?: string; owner?: string; message?: string; error?: unknown }
+  ) {
+    const { events, core } = this.ctx;
+    const { reason, message } = payload;
+    this.sendToSink({
+      type: 'error',
+      breakId: id,
+      contentSrc: core.media?.currentSrc || core.media?.src,
+      metadata: { reason, message },
+    });
+    events.emit('ads:error', payload);
+  }
+
+  // ─── Screen reader announcements ──────────────────────────────────────────
+
+  /** In the page before there is something to say: screen readers only report later changes. */
+  private ensureAnnouncer(): void {
+    if (!this.announcer) {
+      this.announcer = document.createElement('div');
+      this.announcer.className = 'op-ads__sr-announcer op-player__sr-only';
+      this.announcer.setAttribute('role', 'status');
+      this.announcer.setAttribute('aria-live', 'polite');
+      this.announcer.setAttribute('aria-atomic', 'true');
+    }
+    const mount = this.overlay.parentElement;
+    if (mount && this.announcer.parentElement !== mount) mount.appendChild(this.announcer);
+  }
+
+  private announce(what: 'advertisement' | 'adEnded'): void {
+    if (!this.announcer) return;
+    const fallback = what === 'adEnded' ? 'Advertisement ended' : 'Advertisement';
+    this.announcer.textContent = this.cfg.labels?.[what] || fallback;
   }
 
   // ─── Public API ───────────────────────────────────────────────────────────
@@ -542,6 +604,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   }
 
   requestSkip(reason: 'button' | 'close' | 'api' = 'api'): boolean {
+    if (!this.adVideo) return false;
     return this.dom.requestSkip(
       reason,
       this.adVideo,
@@ -580,29 +643,54 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
   // ─── Preroll interception ──────────────────────────────────────────────────
 
+  private maybeStartDeferredVmap(): void {
+    if (this.scheduler.pendingVmapSrc && !this.scheduler.vmapLoadPromise) {
+      this.scheduler.vmapPending = true;
+      const src = this.scheduler.pendingVmapSrc;
+      this.scheduler.pendingVmapSrc = undefined;
+      this.scheduler.vmapLoadPromise = this.scheduler.loadVmapAndMerge([...this.scheduler.resolvedBreaks], src);
+    }
+  }
+
+  private async playPrerolls(generation: number): Promise<void> {
+    this.userPlayIntent = !!this.ctx.core.userInteracted;
+    let guard = 0;
+    while (guard++ < 10 && generation === this.sourceGeneration) {
+      const pre = this.scheduler.getPrerollBreak();
+      if (!pre) break;
+      this.contentHeld = true;
+      await this._dispatchStartBreak(pre, 'preroll');
+      if (generation === this.sourceGeneration) this.contentHeld = false;
+    }
+  }
+
+  /** `autoPlayOnReady`: plays the source's pre-rolls once it loads, without waiting for a play. */
+  private async autoPlayPrerolls(): Promise<void> {
+    const generation = this.sourceGeneration;
+    // The engine bridges the media's own `loadstart` too.
+    if (this.autoPlayedGeneration === generation) return;
+    this.autoPlayedGeneration = generation;
+    this.maybeStartDeferredVmap();
+    if (this.scheduler.vmapLoadPromise) await this.scheduler.vmapLoadPromise.catch(() => undefined);
+    if (generation !== this.sourceGeneration || !this.shouldInterceptPreroll()) return;
+    await this.playPrerolls(generation);
+  }
+
   private bindPrerollInterceptors(): void {
     const { events, core } = this.ctx;
     const media = core.media;
 
-    const maybeStartDeferredVmap = () => {
-      if (this.scheduler.pendingVmapSrc && !this.scheduler.vmapLoadPromise) {
-        this.scheduler.vmapPending = true;
-        const src = this.scheduler.pendingVmapSrc;
-        this.scheduler.pendingVmapSrc = undefined;
-        this.scheduler.vmapLoadPromise = this.scheduler.loadVmapAndMerge([...this.scheduler.resolvedBreaks], src);
-      }
-    };
-
     const onPlayIntent = () => {
       if (!this.isBusy() && !this.contentClockSuspended())
         this.scheduler.contentPlays(media.currentTime || 0, media.ended);
-      maybeStartDeferredVmap();
+      this.maybeStartDeferredVmap();
       const generation = this.sourceGeneration;
       const vmapWasPending = this.scheduler.vmapPending;
       const shouldInterceptNow = this.shouldInterceptPreroll();
 
       const held = this.contentHeld && !this.active;
       if (shouldInterceptNow || held || (vmapWasPending && !this.active && !this.startingBreak)) {
+        if (vmapWasPending) this.playAwaitsVmap = true;
         try {
           media.pause();
         } catch {
@@ -612,19 +700,12 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       void (async () => {
         if (this.scheduler.vmapLoadPromise) await this.scheduler.vmapLoadPromise.catch(() => undefined);
         if (generation !== this.sourceGeneration) return;
+        this.playAwaitsVmap = false;
         if (!this.shouldInterceptPreroll()) {
           if (vmapWasPending && !shouldInterceptNow && !this.active && !this.startingBreak) events.emit('cmd:play');
           return;
         }
-        this.userPlayIntent = !!core.userInteracted;
-        let guard = 0;
-        while (guard++ < 10 && generation === this.sourceGeneration) {
-          const pre = this.scheduler.getPrerollBreak();
-          if (!pre) break;
-          this.contentHeld = true;
-          await this._dispatchStartBreak(pre, 'preroll');
-          if (generation === this.sourceGeneration) this.contentHeld = false;
-        }
+        await this.playPrerolls(generation);
       })();
     };
 
@@ -725,7 +806,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     if (this.scheduler.isSpent(b, id)) return;
     const generation = this.sourceGeneration;
 
-    const waterfallSources = b.sources;
+    const waterfallSources = b.sources?.filter((s) => s.type !== 'VMAP');
     if (waterfallSources && waterfallSources.length > 1) {
       this.scheduler.markPlayed(b);
       this.startingBreak = true;
@@ -816,20 +897,29 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     if (this.active || this.clientAdsBlocked) return false;
 
     this.dom.ensureOverlayMounted(this.ctx.core.media);
+    this.ensureAnnouncer();
     const { media } = this.ctx.core;
 
     const generation = this.sourceGeneration;
-    // Called after every `await`: the catch below drops the break without touching the new source.
+    /** This break took the player; until then, an active ad is another one's. */
+    let started = false;
+    const anotherAdPlays = () => this.active && !started;
+    // Called after every `await`: the catch below drops the break without touching the new source or ad.
     const assertCurrent = () => {
       if (generation !== this.sourceGeneration) throw new Error('The source changed');
+      if (anotherAdPlays()) throw new AdAlreadyPlayingError();
     };
-    this.sinkBreak = { id: meta.id, clean: true };
+    const sinkBreak = { id: meta.id, clean: true };
+    this.sinkBreak = sinkBreak;
     this.adId = undefined;
+    // A failed ad with others of its waterfall or group still to come leaves the content as it is.
+    const suppressResumeOnFailure = opts?.suppressResumeOnError || opts?.suppressResumeOnSuccess;
 
     const requestPayload = input.kind === 'url' ? input.value : '[xml]';
     this.bus.emit('ads:requested', requestPayload);
     this.log('requested', requestPayload, meta);
-    this.resumeAfter = this.cfg.resumeContent !== false && meta.kind !== 'postroll';
+    const resumeAfter = this.cfg.resumeContent !== false && meta.kind !== 'postroll';
+    this.resumeAfter = resumeAfter;
 
     // The tag actually requested, once the hooks have rewritten it.
     let request = input;
@@ -856,7 +946,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
           });
           assertCurrent();
           if (resolved === null) {
-            this.finishUnplayed(meta, opts?.suppressResumeOnError);
+            this.finishUnplayed(meta, suppressResumeOnFailure);
             return false;
           }
           url = resolved;
@@ -882,12 +972,16 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       }
 
       assertCurrent();
+      // Another request may have changed them while this one loaded.
+      this.sinkBreak = sinkBreak;
+      this.resumeAfter = resumeAfter;
       this.log('vast parsed', { ads: parsed?.ads?.length ?? 0, version: parsed?.version });
 
       // Every `await` below sits exactly where the pre-refactor inline code had it: the
       // waterfall walks sources on microtask timing, so helpers must not add hops.
       if (meta.sourceType === 'NONLINEAR') {
         const nonLinear = this.playParsedNonLinear(parsed, meta);
+        started = !!nonLinear;
         if (nonLinear) {
           await nonLinear;
           return true;
@@ -895,6 +989,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         const doc = await raw.load();
         assertCurrent();
         const xmlNonLinear = doc && this.playXmlNonLinear(doc, meta);
+        started = !!xmlNonLinear;
         if (xmlNonLinear) {
           await xmlNonLinear;
           return true;
@@ -907,6 +1002,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
       if (!pod.length) {
         const nonLinear = this.playParsedNonLinear(parsed, meta);
+        started = !!nonLinear;
         if (nonLinear) {
           await nonLinear;
           return true;
@@ -917,6 +1013,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
           pod = collectPodAdsFromXml(doc, this.cfg.preferredMediaTypes, this.mediaFileEnv());
           this.log('linear pod items (xml fallback)', pod.length);
           const xmlNonLinear = pod.length ? null : this.playXmlNonLinear(doc, meta);
+          started = !!xmlNonLinear;
           if (xmlNonLinear) {
             await xmlNonLinear;
             return true;
@@ -932,20 +1029,29 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       this.emitLoaded(meta, pod.length);
       if (!this.pauseContentAndAcquireLease(media)) {
         // Nothing will finish this break. The content is still held for the next waterfall source or ad of the group.
-        if (!opts?.suppressResumeOnError && !opts?.suppressResumeOnSuccess) this.contentHeld = false;
+        if (!suppressResumeOnFailure) this.contentHeld = false;
         return false;
       }
       this.active = true;
+      started = true;
+      this.announce('advertisement');
 
+      let played = false;
       for (let i = 0; i < pod.length; i++) {
         await this.startPodItem(pod[i], i, media, raw.doc, meta);
         this.bus.emit('ads:ad:end', { break: meta, index: i, sequence: pod[i].sequence });
         assertCurrent();
+        if (!this.adFailed) played = true;
+      }
+      this.announce('adEnded');
+
+      // Every ad's media failed, each with its own `ads:error`: a waterfall tries its next source.
+      if (!played) {
+        this.finishUnplayed(meta, suppressResumeOnFailure);
+        return false;
       }
 
       this.bus.emit('ads:allAdsCompleted', { break: meta });
-      const announcer = this.overlay && this.overlay.querySelector('.op-ads__sr-announcer');
-      if (announcer) announcer.textContent = this.cfg.labels?.adEnded || 'Advertisement ended';
 
       this.finish({
         resume: this.resumeAfter,
@@ -954,6 +1060,13 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       return true;
     } catch (err) {
       if (generation !== this.sourceGeneration) return false;
+      // Cleaning up here would take down the ad that is playing.
+      const reportOnly = () => {
+        const reason = err instanceof AdAlreadyPlayingError ? 'playback lease already owned' : undefined;
+        this.reportBreakError(meta.id, reason ? { reason, owner: 'ads' } : { message: errorMessage(err), error: err });
+        return false;
+      };
+      if (anotherAdPlays()) return reportOnly();
       const fallback = this.cfg.adBlockerFallback;
       // `suppressResumeOnError` marks a waterfall source with others still to try.
       if (
@@ -964,16 +1077,20 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         (await isBlockedRequest(request.kind === 'url' ? request.value : ''))
       ) {
         if (generation !== this.sourceGeneration) return false;
+        if (anotherAdPlays()) return reportOnly();
         return this.handleAdBlockerFallback(fallback, meta, opts);
       }
       if (generation !== this.sourceGeneration) return false;
-      const message = err instanceof Error ? err.message : String(err);
+      if (anotherAdPlays()) return reportOnly();
+      this.sinkBreak = sinkBreak;
+      this.resumeAfter = resumeAfter;
+      const message = errorMessage(err);
       this.bus.emit('ads:error', {
         message,
         error: err,
         ...(err instanceof AdRequestTimeoutError && { reason: 'timeout' }),
       });
-      this.finishUnplayed(meta, opts?.suppressResumeOnError);
+      this.finishUnplayed(meta, suppressResumeOnFailure);
       return false;
     }
   }
@@ -993,8 +1110,11 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     }
     if (fallback.mode === 'ssai') {
       this.clientAdsBlocked = true;
-      this.scheduler.resolvedBreaks = [];
-      this.scheduler.pendingPercentBreaks = [];
+      this.scheduler.replaceSchedule([]);
+      this.scheduler.vmapPending = false;
+      // Resume first: AdsPlugin destroys this strategy while handling the event.
+      if (this.playAwaitsVmap) this.ctx.events.emit('cmd:play');
+      this.playAwaitsVmap = false;
       this.bus.emit('ads:adblocker:ssai_fallback', { break: { id: 'vmap', kind: 'vmap' } });
     } else if (fallback.mode === 'custom') {
       this.houseAdsActive = true;
@@ -1016,15 +1136,14 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     opts?: { suppressResumeOnError?: boolean; suppressResumeOnSuccess?: boolean }
   ): Promise<boolean> {
     if (fallback.mode === 'skip') {
-      this.finishUnplayed(meta, opts?.suppressResumeOnError);
+      this.finishUnplayed(meta, opts?.suppressResumeOnError || opts?.suppressResumeOnSuccess);
       return false;
     }
 
     if (fallback.mode === 'ssai') {
       // Resume first: AdsPlugin destroys this strategy while handling the event.
       this.clientAdsBlocked = true;
-      this.scheduler.resolvedBreaks = [];
-      this.scheduler.pendingPercentBreaks = [];
+      this.scheduler.replaceSchedule([]);
       this.finishUnplayed(meta);
       this.bus.emit('ads:adblocker:ssai_fallback', { break: meta });
       return false;
@@ -1133,6 +1252,8 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   ): Promise<void> {
     this.bus.emit('ads:ad:start', { break: meta, index, sequence: item.sequence });
     this.clearSession();
+    this.adStarted = false;
+    this.adFailed = false;
 
     this.tracker = new VASTTracker(this.vastClient, item.ad, item.creative);
     this._lastCreative = item.creative;
@@ -1199,7 +1320,8 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     const simidCreativeInfo = {
       adParameters: String(item.creative?.linear?.adParameters?.value ?? item.creative?.adParameters?.value ?? ''),
       clickThruUri: typeof clickThruRaw === 'string' ? clickThruRaw : String(clickThruRaw || ''),
-      skippable: this.dom.skipAtSeconds != null,
+      // A percentage has no time yet: the media's duration is unknown.
+      skippable: this.dom.skipOffsetRaw != null,
     };
     const session = new SimidSession(
       iframe,
@@ -1435,26 +1557,8 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     this.clearSession();
     this.dom.ensureOverlayMounted(this.ctx.core.media);
     this.overlay.style.display = 'block';
-    if (!this.overlay.querySelector('.op-ads__sr-announcer')) {
-      const announcer = document.createElement('div');
-      announcer.className = 'op-ads__sr-announcer op-player__sr-only';
-      announcer.setAttribute('role', 'status');
-      announcer.setAttribute('aria-live', 'polite');
-      announcer.setAttribute('aria-atomic', 'true');
-      announcer.textContent = 'Advertisement';
-      this.overlay.appendChild(announcer);
-    }
+    this.announce('advertisement');
     this.active = true;
-
-    if (!this.overlay.querySelector('.op-ads__sr-announcer')) {
-      const announcer = document.createElement('div');
-      announcer.className = 'op-ads__sr-announcer op-player__sr-only';
-      announcer.setAttribute('role', 'status');
-      announcer.setAttribute('aria-live', 'polite');
-      announcer.setAttribute('aria-atomic', 'true');
-      announcer.textContent = this.cfg.labels?.advertisement || 'Advertisement';
-      this.overlay.appendChild(announcer);
-    }
 
     const items = collectNonLinearCreatives(parsed);
     if (!items.length) return;
@@ -1494,6 +1598,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     this.clearSession();
     this.dom.ensureOverlayMounted(this.ctx.core.media);
     this.overlay.style.display = 'block';
+    this.announce('advertisement');
     this.active = true;
     let maxDuration = 0;
 
@@ -1562,6 +1667,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     this.overlay.style.display = 'none';
     this.overlay.replaceChildren();
     this.currentBreakMeta = undefined;
+    this.announce('adEnded');
   }
 
   // ─── Ad video management ──────────────────────────────────────────────────
@@ -1651,6 +1757,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         loaded();
         if (done) return;
         done = true;
+        this.adFailed = !this.adStarted;
         this.cancelAdDurationChange();
         this.simidStopCode = SIMID_STOP_CODE.UNSPECIFIED;
         // VAST 405: the media file was found but could not be played.
@@ -1664,6 +1771,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       const onLoadTimeout = () => {
         if (this.adVideo !== v || done) return;
         done = true;
+        this.adFailed = !this.adStarted;
         this.simidStopCode = SIMID_STOP_CODE.UNSPECIFIED;
         // VAST 402: the media file did not load within the player's timeout.
         this.tracker?.error?.({ ERRORCODE: '402' });
@@ -1872,6 +1980,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       }
       if (!started) {
         started = true;
+        this.adStarted = true;
         this.tracker?.trackImpression?.();
         this.bus.emit('ads:impression', { break: meta, index });
         this.ctx.events.emit('play');
@@ -2053,7 +2162,10 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     if (p) {
       p.catch((err: unknown) => {
         // Paused before it started, which is not autoplay being refused.
-        if (paused && (err as { name?: string } | undefined)?.name === 'AbortError') return;
+        const name = (err as { name?: string } | undefined)?.name;
+        if (paused && name === 'AbortError') return;
+        // Nor is media that failed: forcing mute would leave the next ad's volume stuck.
+        if (this.adVideo !== v || name === 'NotSupportedError') return;
         const p2 = tryPlay(true);
         if (p2)
           p2.catch(() => {

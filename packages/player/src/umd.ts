@@ -168,7 +168,10 @@ export default class Player {
     // Core receives plugin instances only (core remains generic)
     this.core = new CoreExports.Core(this.media, {
       ...this.config,
-      plugins: this.createdPlugins.map((p) => p.plugin) as PlayerPlugin[],
+      plugins: [
+        ...(this.createdPlugins.map((p) => p.plugin) as PlayerPlugin[]),
+        ...((this.config.plugins as PlayerPlugin[] | undefined) ?? []),
+      ],
     });
 
     const controls = buildControls(normalizedControls);

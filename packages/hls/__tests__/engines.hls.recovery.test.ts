@@ -232,6 +232,7 @@ describe('HlsMediaEngine: decode errors of the <video>', () => {
     t.dom('error', { error: { code: 4 } });
     expect(t.hls.recoverMediaError).not.toHaveBeenCalled();
     expect(t.errors).toHaveBeenCalledTimes(1);
+    expect(t.errors).toHaveBeenCalledWith({ code: 4 });
   });
 });
 
@@ -299,6 +300,39 @@ describe('HlsMediaEngine: loading', () => {
     engine.attachMedia(document.createElement('video'), 'https://example.com/ad.m3u8');
     const { instances } = Hls as unknown as { instances: MockInstance[] };
     expect(instances.at(-1)?.config).toMatchObject({ autoStartLoad: true, startPosition: -1, maxBufferLength: 5 });
+  });
+
+  describe('an ad creative hls.js gives up on', () => {
+    const attach = () => {
+      const { engine } = setup();
+      const video = document.createElement('video');
+      const failed = jest.fn();
+      video.addEventListener('error', failed);
+      const dispose = engine.attachMedia(video, 'https://example.com/ad.m3u8');
+      const hls = (Hls as unknown as { instances: MockInstance[] }).instances.at(-1)!;
+      return { failed, dispose, hls };
+    };
+
+    test('fires error on its <video> once, after hls.js finishes dispatching', async () => {
+      const { failed, hls } = attach();
+      hls.emit('ERROR', { fatal: false, type: 'NETWORK_ERROR' });
+      await flush();
+      expect(failed).not.toHaveBeenCalled();
+
+      hls.emit('ERROR', { fatal: true, type: 'NETWORK_ERROR' });
+      hls.emit('ERROR', { fatal: true, type: 'NETWORK_ERROR' });
+      expect(failed).not.toHaveBeenCalled();
+      await flush();
+      expect(failed).toHaveBeenCalledTimes(1);
+    });
+
+    test('says nothing once it has been disposed of', async () => {
+      const { failed, dispose, hls } = attach();
+      hls.emit('ERROR', { fatal: true, type: 'NETWORK_ERROR' });
+      dispose();
+      await flush();
+      expect(failed).not.toHaveBeenCalled();
+    });
   });
 
   test('preload="none": a seek out of the buffer while paused loads until its frame is there', () => {

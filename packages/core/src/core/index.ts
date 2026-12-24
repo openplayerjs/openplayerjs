@@ -11,6 +11,9 @@ import { StateManager, type PlaybackState } from './state';
 import { HtmlMediaSurface, type MediaSurface } from './surface';
 import { predictMimeType, readMediaSources as readSources, resolveMediaEngine as resolveEngine } from './utils';
 
+/** 0.1 s of silence as WAV, for browsers to decide on autoplay with sound. WebKit never settles play() on 1 ms. */
+const SILENT_AUDIO = `data:audio/wav;base64,UklGRkYDAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YSIDAACA${'gICA'.repeat(267)}`;
+
 const clamp01 = (n: number) => Math.min(1, Math.max(0, n));
 
 export class Core {
@@ -37,13 +40,13 @@ export class Core {
   private detectedSources?: MediaSource[];
   private activeEngine?: MediaEnginePlugin;
   private playerContext: MediaEngineContext | null = null;
-  private autoplaySupport?: { autoplay: boolean; muted: boolean };
   private autoplaySupportPromise?: Promise<{ autoplay: boolean; muted: boolean }>;
   private readyPromise?: Promise<void>;
   private readyResolve?: () => void;
   private readyReject?: (e?: unknown) => void;
   /** Playback was asked for and not paused since. Carries over to the next source on fallback. */
   private playRequested = false;
+  private stateBeforeSeek: PlaybackState = 'ready';
   private destroyed = false;
 
   constructor(media: HTMLMediaElement | string, config: PlayerConfig = {}) {
@@ -104,6 +107,7 @@ export class Core {
 
   emit(event: PlayerEvent | string, payload?: unknown) {
     this.events.emit(event, payload);
+    if (this.destroyed) return;
     // Single pass instead of filter().forEach(): this runs on every cmd:* emission
     // (volume/mute/rate/seek drags fire it continuously), so avoid allocating a
     // throwaway filtered array each call.
@@ -144,19 +148,19 @@ export class Core {
       this.emit('source:set', value);
       // Tear down any active engine so that load() can re-initialise cleanly
       // with the new source, even when the player is already in a non-idle state.
-      if (this.playerContext) {
-        this.activeEngine?.detach?.(this.playerContext);
-        this.activeEngine = undefined;
-        this.playerContext = null;
-      }
+      this.releaseSource();
       this.isLive = false;
       this.state.transition('idle');
       this._currentTime = 0;
+      this._duration = this.config.duration || NaN;
       this.playRequested = false;
       // A pending promise is kept, so that whoever awaits it is answered by the new source.
       if (!this.readyResolve) this.readyPromise = undefined;
 
-      queueMicrotask(() => this.loadOrFail());
+      queueMicrotask(() => {
+        // Another `src` set in the same task may have been loaded, or have failed, already.
+        if (this.state.current === 'idle') this.loadOrFail();
+      });
     }
   }
 
@@ -210,13 +214,14 @@ export class Core {
     // Nothing could play the sources last time, but an engine may have been registered since.
     const retry = this.state.current === 'error' && !this.activeEngine;
     if (this.state.current !== 'idle' && !retry) return;
-    if (retry) this.readyPromise = undefined;
+    // A settled promise is about an earlier load. A pending one is kept for whoever awaits it.
+    if (!this.readyResolve) this.readyPromise = undefined;
 
     this.isLive = false;
     this.emit('cmd:startLoad');
     this.createReadyPromise();
 
-    const sources = this.detectedSources ?? this.readMediaSources(this.media);
+    const sources = this.detectedSources?.length ? this.detectedSources : this.readMediaSources(this.media);
     this.detectedSources = sources;
     const { engine, source: activeSource } = this.resolveMediaEngine(sources);
 
@@ -231,9 +236,15 @@ export class Core {
     this.emit('cmd:load');
 
     // Engines may attach asynchronously. One that fails after the source has changed has nothing left to report.
-    Promise.resolve(this.activeEngine.attach(ctx)).catch((e) => {
+    const onAttachError = (e: unknown) => {
       if (this.playerContext === ctx) this.events.emit('error', e as MediaError | null);
-    });
+    };
+    try {
+      Promise.resolve(this.activeEngine.attach(ctx)).catch(onAttachError);
+    } catch (e) {
+      onAttachError(e);
+      return;
+    }
 
     // Read first: an iframe surface reports each change at once, which overwrites the cached values not yet sent.
     const { _volume: volume, _muted: muted, _playbackRate: rate, _currentTime: time } = this;
@@ -275,83 +286,7 @@ export class Core {
   }
 
   async determineAutoplaySupport(): Promise<{ autoplay: boolean; muted: boolean }> {
-    if (this.autoplaySupport) return this.autoplaySupport;
-    if (this.autoplaySupportPromise) return this.autoplaySupportPromise;
-
-    // Gate on readiness, but don't fail detection if readiness never arrives.
-    await this.whenReady().catch(() => {});
-
-    const media = this.media;
-    const defaultVol = media.volume;
-    const defaultMuted = media.muted;
-    // Playback that is already running must survive the probe.
-    const pauseProbe = media.paused ? () => media.pause() : () => undefined;
-
-    const restore = () => {
-      try {
-        media.volume = defaultVol;
-      } catch {
-        // ignore
-      }
-      try {
-        media.muted = defaultMuted;
-      } catch {
-        // ignore
-      }
-      // Keep Player state consistent with the underlying element.
-      this._volume = defaultVol;
-      this._muted = defaultMuted;
-    };
-
-    this.autoplaySupportPromise = (async () => {
-      try {
-        // Attempt unmuted autoplay first.
-        try {
-          const playPromise = media.play();
-          if (playPromise !== undefined) await playPromise;
-          try {
-            pauseProbe();
-          } catch {
-            // ignore
-          }
-          this.canAutoplay = true;
-          this.canAutoplayMuted = false;
-          return { autoplay: true, muted: false };
-        } catch {
-          // Unmuted autoplay failed; retry muted autoplay.
-          try {
-            media.volume = 0;
-            media.muted = true;
-            this._volume = 0;
-            this._muted = true;
-          } catch {
-            // ignore
-          }
-
-          try {
-            const playPromiseMuted = media.play();
-            if (playPromiseMuted !== undefined) await playPromiseMuted;
-            try {
-              pauseProbe();
-            } catch {
-              // ignore
-            }
-            this.canAutoplay = true;
-            this.canAutoplayMuted = true;
-            return { autoplay: true, muted: true };
-          } catch {
-            // Autoplay is blocked even when muted.
-            this.canAutoplay = false;
-            this.canAutoplayMuted = false;
-            return { autoplay: false, muted: false };
-          }
-        }
-      } finally {
-        restore();
-      }
-    })();
-
-    this.autoplaySupport = await this.autoplaySupportPromise;
+    this.autoplaySupportPromise ??= this.probeAutoplay();
     return this.autoplaySupportPromise;
   }
 
@@ -365,8 +300,12 @@ export class Core {
   destroy() {
     this.destroyed = true;
     this.events.emit('player:destroy');
-    if (this.playerContext) this.activeEngine?.detach?.(this.playerContext);
-    this.playerContext = null;
+    this.detachEngine();
+
+    this.createReadyPromise();
+    this.readyReject?.(new Error('OpenPlayer: the player was destroyed'));
+    this.readyResolve = undefined;
+    this.readyReject = undefined;
 
     this.plugins.all().forEach((p) => {
       // Always dispose tracked resources first.
@@ -437,6 +376,93 @@ export class Core {
     }
   }
 
+  private detachEngine() {
+    if (!this.playerContext) return;
+    try {
+      this.activeEngine?.detach?.(this.playerContext);
+    } catch {
+      // ignore
+    }
+    this.activeEngine = undefined;
+    this.playerContext = null;
+  }
+
+  /**
+   * Detaches the engine and empties the native element. Otherwise that would play on behind an iframe engine, or
+   * when nothing can play the new source, and with `preload="none"` would not reload a `src` equal to its own.
+   * Unloading, unlike pausing, fires no `pause`, which would reach the new engine.
+   */
+  private releaseSource() {
+    if (!this.playerContext) return;
+    this.detachEngine();
+    if (this.media.getAttribute('src') === null) return;
+    this.clearMarkupSources();
+    this.media.load();
+  }
+
+  private clearMarkupSources() {
+    this.media.querySelectorAll('source').forEach((s) => s.remove());
+    this.media.removeAttribute('src');
+  }
+
+  private async probeAutoplay(): Promise<{ autoplay: boolean; muted: boolean }> {
+    // Gate on readiness, but don't fail detection if readiness never arrives.
+    await this.whenReady().catch(() => {});
+    // destroy() ends the wait too, and leaves the element with its source.
+    if (this.destroyed) return { autoplay: false, muted: false };
+
+    // Without a source, as behind an iframe engine, play() on the native element would stay pending.
+    const native = this.activeSurface === this.nativeSurface && this.hasNativeSource();
+    const media = native ? this.media : document.createElement('video');
+    if (!native) {
+      media.setAttribute('playsinline', '');
+      media.src = SILENT_AUDIO;
+    }
+    const { volume, muted, paused } = media;
+
+    // Playback that is already running, or asked for meanwhile, must survive the probe.
+    let requested = false;
+    const offs = [
+      this.events.on('cmd:play', () => (requested = true)),
+      this.events.on('cmd:pause', () => (requested = false)),
+    ];
+    const setSound = (v: number, m: boolean) => {
+      media.volume = v;
+      media.muted = m;
+      if (!native) return;
+      // Keep Player state consistent with the underlying element.
+      this._volume = v;
+      this._muted = m;
+    };
+    const tryPlay = async () => {
+      try {
+        await media.play();
+      } catch {
+        return false;
+      }
+      if (!native || (paused && !requested)) media.pause();
+      return true;
+    };
+
+    // Attempt unmuted autoplay first, then muted.
+    let autoplay = await tryPlay();
+    const mutedOnly = !autoplay;
+    if (mutedOnly) {
+      setSound(0, true);
+      autoplay = await tryPlay();
+    }
+    setSound(volume, muted);
+    offs.forEach((off) => off());
+
+    this.canAutoplay = autoplay;
+    this.canAutoplayMuted = autoplay && mutedOnly;
+    return { autoplay, muted: this.canAutoplayMuted };
+  }
+
+  private hasNativeSource(): boolean {
+    return Boolean(this.media.getAttribute('src') || this.media.srcObject || this.media.querySelector('source'));
+  }
+
   private tryNextSource(): boolean {
     if (!this.config.sourceFallback || !this.detectedSources) return false;
 
@@ -455,20 +481,10 @@ export class Core {
 
     this.detectedSources = remaining;
 
-    if (this.playerContext) {
-      try {
-        this.activeEngine?.detach?.(this.playerContext);
-      } catch {
-        // ignore
-      }
-      this.activeEngine = undefined;
-      this.playerContext = null;
-    }
+    this.releaseSource();
 
-    // Reset to idle so load() can proceed.
-    // readyPromise is intentionally NOT reset: any pending whenReady() callers
-    // already hold a reference to it. The existing resolve/reject will be
-    // fulfilled by the new engine when it signals loadedmetadata or error.
+    // Reset to idle so load() can proceed. It keeps a pending readyPromise, which the new engine
+    // settles when it signals loadedmetadata or error.
     this.state.transition('idle');
 
     this.events.emit('source:fallback', { failed, next });
@@ -547,11 +563,23 @@ export class Core {
     this.events.on('playing', () => this.state.transition('playing'));
     this.events.on('pause', () => {
       this.playRequested = false;
-      this.state.transition('paused');
+      // Chromium also sends it after the `error` of a source that play() was waiting for.
+      if (this.state.current !== 'error') this.state.transition('paused');
     });
     this.events.on('waiting', () => this.state.transition('waiting'));
-    this.events.on('seeking', () => this.state.transition('seeking'));
-    this.events.on('seeked', () => this.state.transition('ready'));
+    this.events.on('seeking', () => {
+      const { current } = this.state;
+      // A position set before the metadata is known says nothing about readiness.
+      if (current === 'idle' || current === 'loading' || current === 'error' || current === 'seeking') return;
+      this.stateBeforeSeek = current;
+      this.state.transition('seeking');
+    });
+    this.events.on('seeked', () => {
+      // Whatever was reported during the seek is newer.
+      if (this.state.current !== 'seeking') return;
+      const leftEnd = this.stateBeforeSeek === 'ended' && !this.activeSurface.ended;
+      this.state.transition(leftEnd ? 'paused' : this.stateBeforeSeek);
+    });
     this.events.on('ended', () => {
       this.playRequested = false;
       this.state.transition('ended');
@@ -568,16 +596,17 @@ export class Core {
       if (this.tryNextSource()) return;
 
       this.state.transition('error');
-      if (this.readyReject) {
-        this.readyReject(e);
-        this.readyResolve = undefined;
-        this.readyReject = undefined;
-      }
+      // The source had loaded before: whoever asks from now on must not get that answer.
+      if (!this.readyReject) this.readyPromise = undefined;
+      this.createReadyPromise();
+      this.readyReject?.(e);
+      this.readyResolve = undefined;
+      this.readyReject = undefined;
     });
   }
 
   private bindSurfaceSync() {
-    const read = () => {
+    const readClock = () => {
       try {
         this._currentTime = this.activeSurface.currentTime || 0;
       } catch {
@@ -591,7 +620,9 @@ export class Core {
       } catch {
         // ignore
       }
+    };
 
+    const readSettings = () => {
       try {
         this._muted = Boolean(this.activeSurface.muted);
         const v = this.activeSurface.volume;
@@ -608,11 +639,17 @@ export class Core {
       }
     };
 
-    this.events.on('loadedmetadata', () => read());
-    this.events.on('durationchange', () => read());
-    this.events.on('timeupdate', () => read());
-    this.events.on('volumechange', () => read());
-    this.events.on('ratechange', () => read());
+    const read = () => {
+      readClock();
+      readSettings();
+    };
+
+    this.events.on('loadedmetadata', read);
+    this.events.on('durationchange', read);
+    this.events.on('timeupdate', read);
+    // Not the clock: an engine may be keeping it back, e.g. while an HLS interstitial has the `<video>`.
+    this.events.on('volumechange', readSettings);
+    this.events.on('ratechange', readSettings);
   }
 
   private createPlayerContext(activeSource?: MediaSource): MediaEngineContext {
@@ -687,10 +724,7 @@ export class Core {
     const wantsAutoplay = this.media.autoplay;
 
     try {
-      const sources = this.media.querySelectorAll('source');
-      sources.forEach((s) => s.remove());
-      if (this.media.getAttribute('src')) this.media.removeAttribute('src');
-      if (this.media.src) this.media.src = '';
+      this.clearMarkupSources();
     } catch {
       // best effort; don't block attach
     }

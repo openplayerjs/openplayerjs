@@ -95,3 +95,15 @@ test('a non-linear mid-roll does not start content the viewer paused while it lo
   await page.waitForTimeout(500);
   expect(await contentTime(page)).toBeLessThan(pausedAt + 0.2);
 });
+
+test('autoPlayOnReady plays the pre-roll without a click, then the content', async ({ page }) => {
+  const server = await serveAds(page, { ok: vast({ id: 'ad' }) });
+  await openPlayer(page, { autoPlayOnReady: true, breaks: [{ at: 'preroll', source: source('ok') }] });
+
+  await waitForAdEvent(page, 'ads:ad:start');
+  expect(await contentTime(page)).toBeLessThan(0.3);
+  await waitForAdEvent(page, 'ads:break:end');
+  await waitForContent(page, 1);
+
+  expect(server.tracked.filter((path) => path === 'ad/impression')).toHaveLength(1);
+});

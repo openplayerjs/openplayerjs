@@ -46,7 +46,9 @@ jest.mock('hls.js', () => {
         ASSET_LIST_LOAD_ERROR: 'assetListLoadError',
         ASSET_LIST_LOAD_TIMEOUT: 'assetListLoadTimeout',
         ASSET_LIST_PARSING_ERROR: 'assetListParsingError',
+        MEDIA_SOURCE_REQUIRES_RESET: 'mediaSourceRequiresReset',
       };
+      static ErrorTypes: Record<string, string> = { MEDIA_ERROR: 'mediaError' };
       constructor(config: Record<string, unknown>) {
         lastConfig = config;
         lastHls = this as unknown as typeof lastHls;
@@ -363,6 +365,30 @@ describe('HlsMediaEngine — HLS Interstitials', () => {
       fire('hlsInterstitialEnded', { event: t.event, schedule: t.schedule, scheduleIndex: 1 });
       t.dom('timeupdate', 'ended');
       expect(t.seen.slice(2)).toEqual(['timeupdate', 'ended']);
+    });
+
+    test('a media error of the ad fails the asset, not the content', () => {
+      const t = setup();
+      const errors = jest.fn();
+      t.ctx.events.on('error', errors);
+      const event = makeEvent({ appendInPlace: false });
+      const trigger = jest.fn();
+      const start = (player: unknown) =>
+        fire('hlsInterstitialAssetStarted', { event, asset: { uri: 'a.m3u8' }, assetListIndex: 0, player });
+      start({ hls: { trigger } });
+      Object.defineProperty(t.media, 'error', { value: { code: 3, message: 'bad frame' }, configurable: true });
+      t.media.dispatchEvent(new Event('error'));
+      expect(trigger).toHaveBeenCalledWith(
+        'ERROR',
+        expect.objectContaining({ type: 'mediaError', details: 'mediaSourceRequiresReset', fatal: true })
+      );
+      expect((trigger.mock.calls[0][1] as { error: Error }).error.message).toContain('bad frame');
+      expect(errors).not.toHaveBeenCalled();
+
+      // With its asset player gone, nothing else would report it.
+      start({ hls: null });
+      t.media.dispatchEvent(new Event('error'));
+      expect(errors).toHaveBeenCalledTimes(1);
     });
 
     test('an asset appended in place shares the content clock, so everything passes', () => {

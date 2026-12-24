@@ -135,9 +135,7 @@ The constructor stores the config but does **not** build the UI. Call `player.in
 ### Instance methods
 
 ```js
-var player = new OpenPlayerJS('player', {
-  /* config */
-});
+var player = new OpenPlayerJS('player', {/* config */});
 var core = player.init(); // build Core, register plugins, create the UI — returns Core
 var core = player.getCore(); // access Core at any point after init()
 ```
@@ -249,16 +247,16 @@ createUI(core, video, controls);
 
 ### UI options
 
-| Option        | Type                     | Default                                   | Description                                                                      |
-| ------------- | ------------------------ | ----------------------------------------- | -------------------------------------------------------------------------------- |
-| `width`       | `number \| string`       | —                                         | Force a specific player width (applied to the wrapper)                           |
-| `height`      | `number \| string`       | —                                         | Force a specific player height (applied to the wrapper)                          |
-| `step`        | `number`                 | `0`                                       | Seek distance in seconds for keyboard shortcuts. `0` means use the default (5 s) |
-| `allowSkip`   | `boolean`                | `true`                                    | Allow seeking forward via the progress bar                                       |
-| `allowRewind` | `boolean`                | `true`                                    | Allow seeking backward via the progress bar                                      |
-| `labels`      | `Record<string, string>` | —                                         | Override built-in UI label strings (e.g. `play`, `pause`, `fullscreen`, etc.)    |
-| `speed`       | `{ rates?: number[] }`   | `{ rates: [0.5, 0.75, 1, 1.25, 1.5, 2] }` | Playback speed options shown in the Settings menu                                |
-| `controls`    | `ControlsConfig`         | see below                                 | Layout of the built-in controls and auto-hide behaviour                          |
+| Option        | Type                     | Default                                   | Description                                                                            |
+| ------------- | ------------------------ | ----------------------------------------- | -------------------------------------------------------------------------------------- |
+| `width`       | `number \| string`       | —                                         | Force a specific player width (applied to the wrapper)                                 |
+| `height`      | `number \| string`       | —                                         | Force a specific player height (applied to the wrapper)                                |
+| `step`        | `number`                 | `0`                                       | Seek distance in seconds for keyboard shortcuts. `0` means use the default (5 s)       |
+| `allowSkip`   | `boolean`                | `true`                                    | Allow seeking forward via the progress bar, also with the keyboard while it has focus  |
+| `allowRewind` | `boolean`                | `true`                                    | Allow seeking backward via the progress bar, also with the keyboard while it has focus |
+| `labels`      | `Record<string, string>` | —                                         | Override built-in UI label strings (e.g. `play`, `pause`, `fullscreen`, etc.)          |
+| `speed`       | `{ rates?: number[] }`   | `{ rates: [0.5, 0.75, 1, 1.25, 1.5, 2] }` | Playback speed options shown in the Settings menu                                      |
+| `controls`    | `ControlsConfig`         | see below                                 | Layout of the built-in controls and auto-hide behaviour                                |
 
 > For engine/plugins, initial playback state, and resilience options — `plugins`, `startTime`, `startVolume`, `startPlaybackRate`, `duration`, and `sourceFallback` — see `@openplayerjs/core`.
 
@@ -500,27 +498,27 @@ Use these string IDs in `buildControls` to place the built-in controls:
 
 The built-in keyboard handling is active whenever the player wrapper has focus. You can override the `step` config option to change seek distances.
 
-| Key               | Action                                                                      |
-| ----------------- | --------------------------------------------------------------------------- |
-| `Space` / `Enter` | Play / Pause (when player has focus)                                        |
-| `K`               | Play / Pause                                                                |
-| `M`               | Mute / Unmute                                                               |
-| `F`               | Toggle fullscreen (on iPhone, only the video itself can go fullscreen)      |
-| `←` (Left arrow)  | Seek back 5 s (or the configured `step` value)                              |
-| `→` (Right arrow) | Seek forward 5 s (or the configured `step` value)                           |
-| `J`               | Seek back 10 s (or double the configured `step` value)                      |
-| `L`               | Seek forward 10 s (or double the configured `step` value)                   |
-| `↑` (Up arrow)    | Volume up                                                                   |
-| `↓` (Down arrow)  | Volume down                                                                 |
-| `Home`            | Seek to the beginning                                                       |
-| `End`             | Seek to the end of the media (no-op for live streams)                       |
-| `0`–`9`           | While the progress bar has focus: seek to 0%–90% of total duration          |
-| `,`               | While paused: step back one frame                                           |
-| `.`               | While paused: step forward one frame                                        |
-| `<`               | Slow down playback rate by `0.25`                                           |
-| `>`               | Speed up playback rate by `0.25`, up to `2` or the highest of `speed.rates` |
+| Key               | Action                                                                            |
+| ----------------- | --------------------------------------------------------------------------------- |
+| `Space` / `Enter` | Play / Pause (when player has focus)                                              |
+| `K`               | Play / Pause                                                                      |
+| `M`               | Mute / Unmute                                                                     |
+| `F`               | Toggle fullscreen (on iPhone, only the video itself can go fullscreen)            |
+| `←` (Left arrow)  | Seek back 5 s (or the configured `step` value); volume down on the volume slider  |
+| `→` (Right arrow) | Seek forward 5 s (or the configured `step` value); volume up on the volume slider |
+| `J`               | Seek back 10 s (or double the configured `step` value)                            |
+| `L`               | Seek forward 10 s (or double the configured `step` value)                         |
+| `↑` (Up arrow)    | Volume up                                                                         |
+| `↓` (Down arrow)  | Volume down                                                                       |
+| `Home`            | Seek to the beginning                                                             |
+| `End`             | Seek to the end of the media (no-op for live streams)                             |
+| `0`–`9`           | While the progress bar has focus: seek to 0%–90% of total duration                |
+| `,`               | While paused: step back one frame                                                 |
+| `.`               | While paused: step forward one frame                                              |
+| `<`               | Slow down playback rate by `0.25`                                                 |
+| `>`               | Speed up playback rate by `0.25`, up to `2` or the highest of `speed.rates`       |
 
-Combinations with `Ctrl`, `Cmd` or `Alt` are left to the browser, and so are keys typed in a text field, or `Enter` on a link, inside the player. Seek keys do nothing during an ad that cannot be seeked.
+Combinations with `Ctrl`, `Cmd` or `Alt` are left to the browser, and so are keys typed in a text field, or `Enter` on a link, inside the player. Seek keys do nothing during an ad that cannot be seeked, and neither do `<` and `>` during an ad. Holding a play/pause or mute key acts once.
 
 ---
 
@@ -1069,14 +1067,10 @@ Both add a custom control to the player, but they serve different purposes and h
 ```js
 // Example: a "Switch source" button that references a second player.
 // addControl is correct here because player2 only exists after player2.init().
-var player1 = new OpenPlayerJS('player1', {
-  /* … */
-});
+var player1 = new OpenPlayerJS('player1', {/* … */});
 player1.init();
 
-var player2 = new OpenPlayerJS('player2', {
-  /* … */
-});
+var player2 = new OpenPlayerJS('player2', {/* … */});
 player2.init();
 
 function makeSwitchControl(from, to) {

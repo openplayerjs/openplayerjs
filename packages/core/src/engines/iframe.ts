@@ -130,9 +130,9 @@ export class IframeMediaSurface implements MediaSurface {
     // Back in the content: what the provider plays from here on is not the replay it does by itself after the end.
     if (this._ended && !(value >= this._duration)) this._ended = false;
     this.internalBus.emit('seeking');
-    void Promise.resolve(this.adapter.seekTo(value)).then(() => {
-      this.internalBus.emit('seeked');
-    });
+    const done = () => this.internalBus.emit('seeked');
+    // A refused seek is over too.
+    void Promise.resolve(this.adapter.seekTo(value)).then(done, done);
   }
 
   get duration(): number {
@@ -191,7 +191,7 @@ export class IframeMediaSurface implements MediaSurface {
   }
 
   pause(): void {
-    void Promise.resolve(this.adapter.pause());
+    Promise.resolve(this.adapter.pause()).catch(() => undefined);
   }
 
   /**
@@ -291,13 +291,10 @@ export class IframeMediaSurface implements MediaSurface {
         if (Number.isFinite(this._duration) && position < this._duration - ENDED_TOLERANCE_S) break;
 
         this._currentTime = position;
-        this._paused = true;
-        this._ended = true;
-        this.stopPolling();
-        this.internalBus.emit('ended');
+        this.applyEnded();
         // Explicitly pause the adapter so it doesn't auto-replay (e.g. YouTube
         // restarts from 0 after firing ENDED when seeking near the end).
-        void Promise.resolve(this.adapter.pause());
+        this.pause();
         break;
       }
 
@@ -323,7 +320,7 @@ export class IframeMediaSurface implements MediaSurface {
     const { time } = this.pending;
     if (time === undefined) return;
     this.pending.time = undefined;
-    void Promise.resolve(this.adapter.seekTo(time));
+    Promise.resolve(this.adapter.seekTo(time)).catch(() => undefined);
   }
 
   private applyTime(t: number): void {
@@ -356,6 +353,8 @@ export class IframeMediaSurface implements MediaSurface {
   }
 
   private applyEnded(): void {
+    // Adapters may report the end both as a state and as an event.
+    if (this._ended) return;
     this._ended = true;
     this._paused = true;
     this.stopPolling();

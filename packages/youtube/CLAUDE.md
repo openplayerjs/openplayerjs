@@ -14,7 +14,7 @@ YouTube playback engine. Embeds the YouTube IFrame Player API, maps its state to
 - Bare 11-character video IDs (letters, digits, `-`, `_`)
 - Any `src` with `type="video/youtube"`
 
-YouTube URLs without a video ID (channels, playlists) are refused, so that the next source is tried.
+YouTube URLs without a video ID (channels, playlists, also `/embed/videoseries` and `/embed/live_stream`) are refused, so that the next source is tried. `extractVideoId()` returns nothing but valid IDs: `YT.Player` throws on others.
 
 ## Attach lifecycle
 1. Create `YouTubeIframeAdapter(videoId, options)` — defers YT API script load to first attach
@@ -40,14 +40,15 @@ YouTube URLs without a video ID (channels, playlists) are refused, so that the n
 - `core.isLive` is set on `playing` from `getVideoData()` (undocumented). YouTube reports it as `false` before that, and gives live streams a finite duration.
 - `destroy()` may run while the API loads: `mount()` checks `destroyed` after awaiting it.
 - The YT player has no playback methods before `onReady`; go through `readyPlayer`. `IframeMediaSurface` re-sends what was set earlier
-- `YT.Player` creation is deferred until `onYouTubeIframeAPIReady` fires
+- `YT.Player` creation is deferred until `onYouTubeIframeAPIReady` fires, or `YT.Player` is found: the page may replace that global callback
 - **Volume**: YT API uses 0–100; adapter normalises to/from 0–1 at all boundaries
 - **State mapping**: `YT.PlayerState.PLAYING → 'playing'`, `PAUSED → 'paused'`, `ENDED → 'ended'`, `BUFFERING → 'buffering'`, `CUED → 'idle'`
-- Captions: calls `setOption('captions', 'track', { languageCode })` when the `CaptionTrackProvider` registered by the engine gets `setTrack()`
-- YouTube lists the caption tracks only once playback starts, so the provider looks for them again on `playing`
+- Captions: calls `setOption('captions', 'track', <track>)` when the `CaptionTrackProvider` registered by the engine gets `setTrack()`
+- YouTube lists the caption tracks only once playback starts, so the engine looks for them on `ready` and again on `playing`. It does so without subscribers: the stored preference and the iframe height do not depend on a captions control
+- Caption track ids are the language code (stored preferences rely on it), or the `vss_id` for further tracks in the same language. `setOption` gets YouTube's whole track object: by language alone it takes the first match
 - YouTube's default caption track is listed first: the captions button turns on the first one when the viewer has chosen none
 - `play()` after the end seeks to 0 first, unless the position was changed. YouTube only pauses otherwise
-- Auto-generated captions (`kind: 'asr'`) are on by default but missing from `tracklist`; they are taken from the active `track`
+- Auto-generated captions (`kind: 'asr'`) may be on by default but are missing from `tracklist`, even next to other tracks; they are taken from the active `track`
 - `onAutoplayBlocked` is reported as `paused`. Otherwise the player stays in `waiting`, e.g. on iOS when loading outlasts the tap
 
 ## Testing patterns

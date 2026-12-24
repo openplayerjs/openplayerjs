@@ -2,6 +2,7 @@ import { DisposableStore, EVENT_OPTIONS } from '@openplayerjs/core';
 import { setA11yLabel } from '../a11y';
 import { resolveUIConfig } from '../configuration';
 import type { Control } from '../control';
+import { isAdActive } from '../playback';
 import { getSettingsRegistry, type SettingsSubmenu } from '../settings';
 import { BaseControl } from './base';
 
@@ -123,8 +124,7 @@ export class SettingsControl extends BaseControl {
       id: 'speed',
       label: labels.speed,
       getSubmenu: (core) => {
-        const ov = this.overlayMgr.active;
-        if (ov?.id === 'ads') return null;
+        if (isAdActive(core)) return null;
 
         const { speed, labels: resolvedLabels } = resolveUIConfig(this.core);
         const rates = speed.rates;
@@ -174,6 +174,8 @@ export class SettingsControl extends BaseControl {
     this.isOpen = false;
     this.activeSubmenuId = null;
     this.button.setAttribute('aria-expanded', 'false');
+    // Hiding the focused row would send focus to the page, away from the player's keys.
+    if (this.panel.contains(document.activeElement)) this.button.focus({ preventScroll: true });
     this.panel.style.display = 'none';
     this.core.events.emit('ui:menu:close');
   }

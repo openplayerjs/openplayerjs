@@ -21,6 +21,19 @@
         "dist/*.LICENSE.txt"
       ]
     },
+    "@openplayerjs/player#build:bundles": {
+      "dependsOn": [
+        "^build:bundles",
+        "@openplayerjs/core#build:bundles"
+      ],
+      "outputs": [
+        "dist/index.js",
+        "dist/index.js.map",
+        "dist/openplayer*.js",
+        "dist/openplayer*.js.map",
+        "dist/*.LICENSE.txt"
+      ]
+    },
     "build:css": {
       "dependsOn": [
         "build:bundles"

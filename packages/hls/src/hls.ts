@@ -237,6 +237,8 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
 
   /** The interstitial hls.js is playing, from its first asset until it hands the `<video>` back. */
   private playingInterstitial: InterstitialStartedData['event'] | null = null;
+  /** hls.js's player for the asset that started last. */
+  private assetPlayer: InterstitialAssetStartedData['player'] | null = null;
 
   /**
    * An asset that is not appended in place replaces the content in the `<video>`: its clock, duration and
@@ -248,15 +250,32 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
     shim.on = ((event: string, handler: (payload?: unknown) => void, options?: AddEventListenerOptions) =>
       on(
         event as Parameters<MediaSurface['on']>[0],
-        () => {
+        (payload?: unknown) => {
           const adOwnsVideo = this.playingInterstitial?.appendInPlace === false;
-          if (event === 'error' && !adOwnsVideo && this.recoverDecodeError(media)) return;
+          if (event === 'error' && (adOwnsVideo ? this.failAsset(media) : this.recoverDecodeError(media))) return;
           if (adOwnsVideo && (AD_CLOCK_EVENTS.has(event) || (event === 'pause' && media.ended))) return;
-          handler();
+          handler(payload);
         },
         options
       )) as MediaSurface['on'];
     return shim;
+  }
+
+  /**
+   * hls.js only logs a media error of the `<video>`, which would freeze the ad for good. Reported as a fatal error
+   * of the asset, it moves on to the next asset or back to the content.
+   */
+  private failAsset(media: HTMLMediaElement): boolean {
+    const hls = this.assetPlayer?.hls;
+    if (!hls) return false;
+    const { ErrorDetails, ErrorTypes, Events } = this.HlsClass;
+    hls.trigger(Events.ERROR, {
+      type: ErrorTypes.MEDIA_ERROR,
+      details: ErrorDetails.MEDIA_SOURCE_REQUIRES_RESET,
+      fatal: true,
+      error: new Error(`Media error ${media.error?.code}: ${media.error?.message}`),
+    });
+    return true;
   }
 
   /**
@@ -361,6 +380,7 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
     this.onAdapterEvent(Events.INTERSTITIAL_ASSET_STARTED, (_: unknown, data: InterstitialAssetStartedData) => {
       flushFailures();
       this.playingInterstitial = data.event;
+      this.assetPlayer = data.player;
       this.interstitialPlayed = true;
       // hls.js took the pause at the end of the content for the viewer's, and would leave the post-roll paused.
       if (this.endHeld) queueMicrotask(() => void media.play()?.catch(() => undefined));
@@ -404,6 +424,7 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
       // A live stream goes on after an interstitial at its edge.
       const last = !core.isLive && !schedule[scheduleIndex] && schedule.at(-1)?.event === event;
       this.playingInterstitial = null;
+      this.assetPlayer = null;
       send({ type: 'end', id: event.identifier, ...(this.seekingOut && { skipped: true }) });
       if (this.endHeld || (ownedVideo && last)) this.endContent(media, event);
     });
@@ -775,7 +796,8 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
    * Attach a separate hls.js instance to an arbitrary video element without
    * touching the main engine state. Intended for ad creatives that are HLS
    * streams — the caller owns the returned dispose function and must call it
-   * when the ad ends (or on any teardown path).
+   * when the ad ends (or on any teardown path). When hls.js gives up, the video
+   * fires `error`, as it would for a file it cannot play.
    */
   attachMedia(video: HTMLVideoElement, src: string): () => void {
     const hls = new this.HlsClass({
@@ -786,9 +808,20 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
       // An ad creative must not open ad breaks of its own.
       enableInterstitialPlayback: false,
     });
+    let done = false;
+    hls.on(this.HlsClass.Events.ERROR, (_, { fatal }) => {
+      if (!fatal) return;
+      // Deferred: the caller may dispose of hls.js, which must not happen while it is still dispatching.
+      queueMicrotask(() => {
+        if (done) return;
+        done = true;
+        video.dispatchEvent(new Event('error'));
+      });
+    });
     hls.loadSource(src);
     hls.attachMedia(video);
     return () => {
+      done = true;
       try {
         hls.stopLoad();
       } catch {
@@ -808,6 +841,7 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
     this.adapter = null;
     this.startedLoad = false;
     this.playingInterstitial = null;
+    this.assetPlayer = null;
     this.endHeld = false;
     this.core = null;
     this.seenCueIds.clear();
