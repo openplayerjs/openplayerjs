@@ -73,10 +73,16 @@ function toPoints(list: SsaiAvailList | null | undefined): BeaconPoint[] {
     const availId = avail.id ?? String(ai);
     const span = { start: avail.startTime, end: avail.startTime + avail.duration };
     points.push(...pointsFor(avail.trackingEvents, span, `${availId}/`, span));
+    const seen = new Map<string, number>();
     (Array.isArray(avail.ads) ? avail.ads : []).forEach((ad, i) => {
       if (!ad || !finite(ad.startTime) || !finite(ad.duration)) return;
       const adSpan = { start: ad.startTime, end: ad.startTime + ad.duration };
-      points.push(...pointsFor(ad.trackingEvents, adSpan, `${availId}/${ad.id ?? i}`, span, adSpan));
+      // One ad can run several times in an avail; each showing has its own beacons.
+      const adId = String(ad.id ?? i);
+      const nth = seen.get(adId) ?? 0;
+      seen.set(adId, nth + 1);
+      const key = nth ? `${availId}/${adId}#${nth + 1}` : `${availId}/${adId}`;
+      points.push(...pointsFor(ad.trackingEvents, adSpan, key, span, adSpan));
     });
   });
   return points.sort((a, b) => a.time - b.time);

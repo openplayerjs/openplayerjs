@@ -56,16 +56,17 @@ export function parseVmapTimeOffsetFn(timeOffset: unknown): {
   return { at: 'preroll' };
 }
 
+/** A break plays VAST: a VMAP document is a schedule of its own, and only works in the top-level `sources`. */
 export function getVastInputFromBreakFn(b: AdsBreakConfig): { input?: VastInput; sourceType?: AdsSourceType } {
   const isXml = (src: string) => src.trim().startsWith('<');
-  if (b.source && typeof b.source.src === 'string' && b.source.src.trim()) {
+  if (b.source && b.source.type !== 'VMAP' && typeof b.source.src === 'string' && b.source.src.trim()) {
     const src = b.source.src.trim();
     const t = b.source.type as AdsSourceType;
     return isXml(src)
       ? { input: { kind: 'xml', value: src }, sourceType: t }
       : { input: { kind: 'url', value: src }, sourceType: t };
   }
-  const firstSource = Array.isArray(b.sources) ? b.sources[0] : undefined;
+  const firstSource = Array.isArray(b.sources) ? b.sources.find((s) => s.type !== 'VMAP') : undefined;
   if (firstSource && typeof firstSource.src === 'string' && firstSource.src.trim()) {
     const src = firstSource.src.trim();
     const t = firstSource.type as AdsSourceType;
@@ -74,6 +75,27 @@ export function getVastInputFromBreakFn(b: AdsBreakConfig): { input?: VastInput;
       : { input: { kind: 'url', value: src }, sourceType: t };
   }
   return { input: undefined, sourceType: undefined };
+}
+
+/** Whether a VMAP `timeOffset` names an ad opportunity (`#1`, `#2`…), which only content with its own ad positions has. */
+function isPositionOffset(timeOffset: string): boolean {
+  return timeOffset.startsWith('#');
+}
+
+/**
+ * The source type for a VMAP `breakType`, which may list several (`linear,nonlinear`), preferred first.
+ * Undefined when none of them can be played here (`display`).
+ */
+function sourceTypeForBreakType(breakType: unknown): 'VAST' | 'NONLINEAR' | undefined {
+  const types = String(breakType || '')
+    .toLowerCase()
+    .split(',')
+    .map((t) => t.trim())
+    .filter(Boolean);
+  if (!types.length) return 'VAST';
+  const first = types.find((t) => t === 'linear' || t === 'nonlinear' || t === 'non-linear');
+  if (!first) return undefined;
+  return first === 'linear' ? 'VAST' : 'NONLINEAR';
 }
 
 /** Derives a break's id from an already-computed VAST input, skipping a redundant re-derivation. */
@@ -129,6 +151,9 @@ export class AdScheduler {
   // seen; the WeakMap keeps this from leaking should a break object ever be dropped.
   private breakMetaCache = new WeakMap<AdsBreakConfig, { input?: VastInput; sourceType?: AdsSourceType; id: string }>();
 
+  /** Inline VAST behind each derived id: breaks with different XML at one cue point are different breaks. */
+  private inlineXmlIds = new Map<string, string[]>();
+
   constructor(
     private cfg: Pick<
       Required<
@@ -180,9 +205,22 @@ export class AdScheduler {
     const cached = this.breakMetaCache.get(b);
     if (cached) return cached;
     const { input, sourceType } = this.getVastInputFromBreak(b);
-    const meta = { input, sourceType, id: breakIdFromInput(b, input, sourceType) };
+    if (b.source?.type === 'VMAP' || b.sources?.some((s) => s.type === 'VMAP'))
+      this.warn('VMAP sources only work in the top-level `sources`; skipped in break', b.id ?? b.at);
+    let id = breakIdFromInput(b, input, sourceType);
+    if (!b.id && input?.kind === 'xml') id = this.distinctXmlId(id, String(input.value));
+    const meta = { input, sourceType, id };
     this.breakMetaCache.set(b, meta);
     return meta;
+  }
+
+  /** The first inline document keeps the plain id; others with that id get a number. */
+  private distinctXmlId(id: string, xml: string): string {
+    const known = this.inlineXmlIds.get(id) ?? [];
+    this.inlineXmlIds.set(id, known);
+    let index = known.indexOf(xml);
+    if (index < 0) index = known.push(xml) - 1;
+    return index === 0 ? id : `${id}:${index + 1}`;
   }
 
   getBreakId(b: AdsBreakConfig): string {
@@ -335,6 +373,9 @@ export class AdScheduler {
       }
     }
 
+    // Before the VMAP: an inline document is merged before `loadVmapAndMerge` returns.
+    this.resolvedBreaks = combined;
+
     const vmap = this.getSource('VMAP');
     if (vmap?.src) {
       const media = this.ctx?.core?.media;
@@ -346,8 +387,6 @@ export class AdScheduler {
         this.vmapLoadPromise = this.loadVmapAndMerge(combined, vmap.src);
       }
     }
-
-    this.resolvedBreaks = combined;
   }
 
   normalizeVmapAdSource(adSource: unknown): VastParsed {
@@ -412,10 +451,11 @@ export class AdScheduler {
 
       for (let i = 0; i < breaks.length; i++) {
         const b = breaks[i];
-        const breakType = String(b?.breakType || '').toLowerCase();
-        if (breakType && breakType !== 'linear' && breakType !== 'nonlinear' && breakType !== 'non-linear') continue;
+        const type = sourceTypeForBreakType(b?.breakType);
+        if (!type) continue;
 
         const rawOffset = String(b?.timeOffset || '').trim();
+        if (isPositionOffset(rawOffset)) continue;
         const id = `${b?.breakId || 'vmap'}:${rawOffset || 'start'}:${i}`;
         const { at, pendingPercent } = this.parseVmapTimeOffset(rawOffset);
 
@@ -432,8 +472,7 @@ export class AdScheduler {
 
         if (!url && !xml) continue;
 
-        const isNonLinearBreak = breakType === 'nonlinear' || breakType === 'non-linear';
-        const source: AdsSource = { type: isNonLinearBreak ? 'NONLINEAR' : 'VAST', src: url ? url : xml! };
+        const source: AdsSource = { type, src: url ? url : xml! };
 
         if (pendingPercent != null) {
           this.pendingPercentBreaks.push({
@@ -493,10 +532,14 @@ export class AdScheduler {
     const adBreakEls = byTag(xmlDoc, 'AdBreak');
     for (let i = 0; i < adBreakEls.length; i++) {
       const el = adBreakEls[i];
-      const breakType = String(el.getAttribute('breakType') || '').toLowerCase();
-      if (breakType && breakType !== 'linear' && breakType !== 'nonlinear' && breakType !== 'non-linear') continue;
+      const type = sourceTypeForBreakType(el.getAttribute('breakType'));
+      if (!type) continue;
 
       const rawOffset = String(el.getAttribute('timeOffset') || '').trim();
+      if (isPositionOffset(rawOffset)) {
+        this.warn('VMAP position offsets are not supported; break skipped', rawOffset);
+        continue;
+      }
       const breakId = el.getAttribute('breakId') || el.getAttribute('id') || 'vmap-fb';
       const id = `${breakId}:${rawOffset || 'start'}:${i}`;
       const { at, pendingPercent } = this.parseVmapTimeOffset(rawOffset);
@@ -521,8 +564,7 @@ export class AdScheduler {
 
       if (!url && !xml) continue;
 
-      const isNonLinearBreak = breakType === 'nonlinear' || breakType === 'non-linear';
-      const source: AdsSource = { type: isNonLinearBreak ? 'NONLINEAR' : 'VAST', src: url ? url : xml! };
+      const source: AdsSource = { type, src: url ? url : xml! };
 
       if (pendingPercent != null) {
         this.pendingPercentBreaks.push({

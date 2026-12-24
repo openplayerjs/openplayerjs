@@ -137,7 +137,8 @@ describe('mediaLoadTimeout', () => {
     expect(tr.trackImpression).not.toHaveBeenCalled();
     expect(t.errors).toEqual([expect.objectContaining({ reason: 'media_timeout' })]);
     expect(adVideo()).toBeNull();
-    await expect(done).resolves.toBe(true);
+    // No ad played: a waterfall goes on to its next source.
+    await expect(done).resolves.toBe(false);
   });
 
   test('media that loads in time is not abandoned', async () => {

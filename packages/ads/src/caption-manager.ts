@@ -41,6 +41,11 @@ export class CaptionManager {
     if (active) this.prevActiveCaptionSig = this.captionsSignature(active);
   }
 
+  /** The captured track belongs to a source that is gone. */
+  forgetActiveCaptionTrack() {
+    this.prevActiveCaptionSig = null;
+  }
+
   restoreActiveTextTrack(media: HTMLMediaElement | undefined) {
     const sig = this.prevActiveCaptionSig;
     this.prevActiveCaptionSig = null;

@@ -433,8 +433,9 @@ export class PluginBus<E extends string> {
   }
 
   emit(event: E, payload?: unknown) {
-    this.bus.emit(event, payload);
+    // First: a listener may start another ad, which changes what `onEmit` would report this event under.
     this.onEmit?.(event, payload);
+    this.bus.emit(event, payload);
   }
 }
 
