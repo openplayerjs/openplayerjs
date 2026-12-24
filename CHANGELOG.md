@@ -1,5 +1,117 @@
 # Changelog
 
+## [3.7.1](https://github.com/openplayerjs/openplayerjs/releases/tag/v3.7.1) (2026-12-24)
+
+_December 24, 2026_
+
+### `@openplayerjs/core@3.7.1`
+
+#### Bug Fixes
+
+- **[core,hls]** fix source switching, playback state after seeks and errors, and readiness ([#783](https://github.com/openplayerjs/openplayerjs/pull/783)) @rafa8626
+  - Unload the native source when the player moves on. It kept playing behind an iframe engine, or when nothing could play the new source, and with preload="none" the same src was never loaded again.
+  - Go back to playing or paused after a seek, and ignore seeks while loading, which made whenReady() resolve early for iframe engines with a start time.
+  - Keep the error state when Chromium sends `pause` after the `error`.
+  - Settle whenReady() and play() for the current load: reject after a late error and on destroy(), and wait for the next source on fallback.
+  - Read sources again when there were none before, report an attach() that throws, and survive a detach() that throws.
+  - Settle determineAutoplaySupport() behind iframe engines, run one probe at a time, and do not pause playback requested meanwhile.
+  - Report one error for several unplayable sources set together, reset the duration with the source, and detect the type of relative URLs.
+  - Forward the MediaError of native media events, also through the HLS engine.
+  - Handle iframe adapters that reject a seek or a pause, or report the end twice.
+- **[core,hls]** end HLS ads that cannot go on, and keep the ad clock off the player ([#783](https://github.com/openplayerjs/openplayerjs/pull/783)) @rafa8626
+  - An HLS ad creative that hls.js gives up on fires `error` on its &lt;video>, so the ads plugin ends it instead of leaving the content paused for good.
+  - A media error during an interstitial fails that asset instead of freezing the ad and reporting the content as broken, which made source fallback drop it.
+  - volumechange and ratechange no longer overwrite the position and duration of the content with those of an interstitial.
+- **[core]** give ogg video and 3gp sources a type browsers accept ([#783](https://github.com/openplayerjs/openplayerjs/pull/783)) @rafa8626
+- **[core]** leave the media alone when destroyed during autoplay detection ([#783](https://github.com/openplayerjs/openplayerjs/pull/783)) @rafa8626
+
+### `@openplayerjs/player@3.7.1`
+
+#### Bug Fixes
+
+- **[player]** fix keyboard, captions, settings, progress and teardown bugs ([#783](https://github.com/openplayerjs/openplayerjs/pull/783)) @rafa8626
+  - Keyboard: stepping the volume down reaches 0 and mutes, volume down keeps a muted player muted, left and right on the volume slider change the volume, keys on the progress bar respect allowSkip and allowRewind, < and > are ignored during ads, and a held key plays, pauses or mutes once.
+  - Progress: ignore the slider until the duration is known, and show what is buffered again. Drop loading styles nothing could trigger.
+  - Settings and captions: closing the menu keeps focus in the player, and Off in the menu remembers the track.
+  - Teardown: destroy() restores the media element, and a control that throws does not stop the others from cleaning up.
+  - Styles: icons are visible in light high-contrast mode, and live streams have no stray time separator.
+  - UMD: register config.plugins along with the detected plugins.
+- **[player]** keep the speed during HLS interstitials and show the buffer before playback ([#783](https://github.com/openplayerjs/openplayerjs/pull/783)) @rafa8626
+
+#### Tests
+
+- **[ads,player,hls]** cover the review fixes in real browsers ([#783](https://github.com/openplayerjs/openplayerjs/pull/783)) @rafa8626
+
+### `@openplayerjs/hls@3.7.1`
+
+#### Bug Fixes
+
+- **[core,hls]** fix source switching, playback state after seeks and errors, and readiness ([#783](https://github.com/openplayerjs/openplayerjs/pull/783)) @rafa8626
+  - Unload the native source when the player moves on. It kept playing behind an iframe engine, or when nothing could play the new source, and with preload="none" the same src was never loaded again.
+  - Go back to playing or paused after a seek, and ignore seeks while loading, which made whenReady() resolve early for iframe engines with a start time.
+  - Keep the error state when Chromium sends `pause` after the `error`.
+  - Settle whenReady() and play() for the current load: reject after a late error and on destroy(), and wait for the next source on fallback.
+  - Read sources again when there were none before, report an attach() that throws, and survive a detach() that throws.
+  - Settle determineAutoplaySupport() behind iframe engines, run one probe at a time, and do not pause playback requested meanwhile.
+  - Report one error for several unplayable sources set together, reset the duration with the source, and detect the type of relative URLs.
+  - Forward the MediaError of native media events, also through the HLS engine.
+  - Handle iframe adapters that reject a seek or a pause, or report the end twice.
+- **[core,hls]** end HLS ads that cannot go on, and keep the ad clock off the player ([#783](https://github.com/openplayerjs/openplayerjs/pull/783)) @rafa8626
+  - An HLS ad creative that hls.js gives up on fires `error` on its &lt;video>, so the ads plugin ends it instead of leaving the content paused for good.
+  - A media error during an interstitial fails that asset instead of freezing the ad and reporting the content as broken, which made source fallback drop it.
+  - volumechange and ratechange no longer overwrite the position and duration of the content with those of an interstitial.
+
+#### Tests
+
+- **[hls]** expect the error of an undecodable ad only in Chromium ([#783](https://github.com/openplayerjs/openplayerjs/pull/783)) @rafa8626
+- **[hls]** accept both ways Firefox and WebKit treat an undecodable ad ([#783](https://github.com/openplayerjs/openplayerjs/pull/783)) @rafa8626
+- **[ads,player,hls]** cover the review fixes in real browsers ([#783](https://github.com/openplayerjs/openplayerjs/pull/783)) @rafa8626
+
+### `@openplayerjs/ads@3.7.1`
+
+#### Bug Fixes
+
+- **[ads]** fix lost VMAP breaks, overlapping ads, failed ads counted as played and event reporting ([#783](https://github.com/openplayerjs/openplayerjs/pull/783)) @rafa8626
+  - Keep the breaks of an inline VMAP document, accept `breakType` lists and skip `#n` offsets
+  - Resume the content when a blocked VMAP falls back to SSAI
+  - Leave a running ad alone when another ad request answers late or fails
+  - Do not count an ad whose media failed as played: the waterfall goes on, and an SCTE-35 cue no longer skips content
+  - Hold the content when an ad in the middle of a group has no fill
+  - Read `eventSink` and `labels` for interstitials from the mode's own config
+  - Play every inline-XML break at one cue point
+  - Keep the volume working after an ad fails to load
+  - Report errors under their own break, and no skip when no ad is on screen
+  - Implement `autoPlayOnReady`, and skip VMAP sources inside a break
+  - Announce linear ads to screen readers, with the configured labels
+  - Fix stale captions after a source change, beacons of repeated SSAI ads and the SIMID skip state
+- **[ads]** announce the end of non-linear ads ([#783](https://github.com/openplayerjs/openplayerjs/pull/783)) @rafa8626
+
+#### Documentation
+
+- **[ads]** say that the rule on importing the VAST libraries is about tests ([#783](https://github.com/openplayerjs/openplayerjs/pull/783)) @rafa8626
+
+#### Tests
+
+- **[ads,player,hls]** cover the review fixes in real browsers ([#783](https://github.com/openplayerjs/openplayerjs/pull/783)) @rafa8626
+
+### `@openplayerjs/youtube@3.7.1`
+
+#### Bug Fixes
+
+- **[youtube]** fix same-language captions, video IDs, API loading and captions without a control ([#783](https://github.com/openplayerjs/openplayerjs/pull/783)) @rafa8626
+  - Give each caption track its own id, and send YouTube the whole track. By language alone it takes the first one, so a second track in the same language could not be selected. Stored preferences stay valid.
+  - List auto-generated captions next to other tracks too.
+  - Apply the stored caption preference and the iframe height without a captions control, as the README says.
+  - Load the video when the page replaces `onYouTubeIframeAPIReady`, or when its own callback throws.
+  - Refuse playlist and channel embeds, and skip whatever is not a video ID, so that a bare ID plays on pages below e.g. /v/2/.
+  - Report a player that YouTube refuses to create once, and again on retry.
+
+### General
+
+#### Build System
+
+- **[repo]** build core's bundles before the player's ([#783](https://github.com/openplayerjs/openplayerjs/pull/783)) @rafa8626
+
 ## [3.7.0](https://github.com/openplayerjs/openplayerjs/releases/tag/v3.7.0) (2026-12-23)
 
 _December 23, 2026_
