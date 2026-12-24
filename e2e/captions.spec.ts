@@ -154,4 +154,41 @@ test.describe('Captions', () => {
       timeout: 3_000,
     });
   });
+
+  test('turning captions off from the menu and on again brings back the same track', async ({ page }) => {
+    // A second track, so that "the first one" and "the one that was showing" differ.
+    await page.route('**/examples/captions*', async (route) => {
+      if (route.request().resourceType() !== 'document') return route.fallback();
+      const response = await route.fetch();
+      const body = (await response.text()).replace(
+        '</video>',
+        '<track kind="subtitles" src="./captions/ad-captions-de.vtt" srclang="de" label="Deutsch" /></video>'
+      );
+      return route.fulfill({ response, body });
+    });
+    await loadExample(page, '/examples/captions.html');
+    await turnCaptionsOn(page);
+    const showing = () =>
+      page.evaluate(() =>
+        Array.from(document.querySelector<HTMLVideoElement>('#player')!.textTracks)
+          .filter((t) => t.mode === 'showing')
+          .map((t) => t.language)
+      );
+    // Chosen outside the player's controls, as from the browser's own menu.
+    await page.evaluate(() => {
+      for (const t of document.querySelector<HTMLVideoElement>('#player')!.textTracks) {
+        t.mode = t.language === 'de' ? 'showing' : 'disabled';
+      }
+    });
+    await expect.poll(showing).toEqual(['de']);
+
+    await openSettings(page);
+    await openSubmenu(page, /subtitles/i);
+    await page.locator(sel.settingsItems, { hasText: /off/i }).first().click();
+    await expect.poll(showing).toEqual([]);
+    await page.keyboard.press('Escape');
+
+    await page.click(sel.captions);
+    await expect.poll(showing).toEqual(['de']);
+  });
 });

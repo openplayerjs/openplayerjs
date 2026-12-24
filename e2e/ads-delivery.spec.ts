@@ -247,6 +247,25 @@ test.describe('Ads — blocked ad requests', () => {
     await waitForContent(page, 1);
   });
 
+  test('a blocked VMAP that falls back to "ssai" still plays the content the viewer asked for', async ({ page }) => {
+    await serveAds(page, { vmap: 'blocked' });
+    // Blocked only after the viewer has pressed play, which is then waiting for the schedule.
+    let block = () => {};
+    const held = new Promise<void>((resolve) => (block = resolve));
+    await page.context().route(`${ADS}/vmap`, async (route) => {
+      await held;
+      await route.fallback();
+    });
+    await openPlayer(page, { sources: [{ type: 'VMAP', src: `${ADS}/vmap` }], adBlockerFallback: { mode: 'ssai' } });
+
+    await page.click(sel.play);
+    await page.waitForTimeout(500);
+    block();
+
+    await waitForAdEvent(page, 'ads:adblocker:ssai_fallback');
+    await waitForContent(page, 1);
+  });
+
   test('a waterfall tries its backup before falling back', async ({ page }) => {
     const server = await serveAds(page, {
       first: 'blocked',

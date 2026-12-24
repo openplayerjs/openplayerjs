@@ -1,6 +1,7 @@
 // eslint-disable-next-line import/no-extraneous-dependencies
 import { expect, test, type Page } from '@playwright/test';
-import { clickPlay, loadExample } from './helpers/player';
+import { vast } from './helpers/ads';
+import { clickPlay, currentTime, loadExample, sel } from './helpers/player';
 
 /**
  * HLS Interstitials played by the real hls.js (`enableInterstitialPlayback: true`) and reported by the
@@ -166,6 +167,37 @@ test.describe('Ads — HLS Interstitials', () => {
     expect(await page.evaluate(() => (window as unknown as { contentErrors: number }).contentErrors)).toBe(0);
   });
 
+  test('changing the volume or speed during an interstitial leaves the content position and duration alone', async ({
+    page,
+  }) => {
+    await loadExample(page, PLAYER);
+    await clickPlay(page);
+    await expect
+      .poll(async () => (await log(page)).some((e) => e.name === 'ads:impression'), { timeout: 30_000 })
+      .toBe(true);
+
+    const seen = await page.evaluate(async () => {
+      const { core } = window as unknown as {
+        core: { currentTime: number; duration: number; volume: number; playbackRate: number };
+      };
+      const media = document.querySelector('video')!;
+      // Well into the ad, whose clock starts over, so that it cannot pass for the content's.
+      while (media.currentTime > 3 || media.currentTime < 0.5) await new Promise((done) => setTimeout(done, 50));
+      const changed = (type: string) => new Promise((done) => media.addEventListener(type, done, { once: true }));
+      const volumeChanged = changed('volumechange');
+      core.volume = 0.3;
+      await volumeChanged;
+      const rateChanged = changed('ratechange');
+      core.playbackRate = 1.25;
+      await rateChanged;
+      return { time: core.currentTime, duration: Math.round(core.duration) };
+    });
+
+    expect(seen.duration).toBe(12);
+    // The content stopped at the break, 4 s in, plus the segments' MPEG-TS start offset.
+    expect(seen.time).toBeGreaterThan(3.5);
+  });
+
   test('a failed X-ASSET-LIST neither replays the previous break nor rewinds the content', async ({ page }) => {
     await page.route('**/assets.json*', (r) => r.fulfill({ status: 404 }));
     const order = names(await playToEnd(page));
@@ -287,6 +319,42 @@ test.describe('Ads — HLS Interstitials', () => {
     });
     await expect.poll(async () => names(await log(page)), { timeout: 20_000 }).toEqual([...viewing, ...viewing]);
   });
+});
+
+test('a VAST ad whose HLS creative cannot load ends, and the content plays', async ({ page }) => {
+  // No interstitials of its own: only the VAST pre-roll.
+  await page.route('**/primary.m3u8*', async (r) => {
+    const response = await r.fetch();
+    await r.fulfill({ response, body: (await response.text()).replace(/^#EXT-X-DATERANGE.*\n/gm, '') });
+  });
+  const tracked: string[] = [];
+  await page.route('https://track.test/**', (r) => {
+    tracked.push(new URL(r.request().url()).pathname.slice(1));
+    return r.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*' }, body: '' });
+  });
+  await page.route('https://ads.test/**', (r) =>
+    r.fulfill({
+      contentType: 'text/xml',
+      headers: { 'access-control-allow-origin': '*' },
+      body: vast({
+        id: 'hls',
+        mediaFiles:
+          '<MediaFile delivery="streaming" type="application/x-mpegURL" width="160" height="90"><![CDATA[https://ads.test/gone.m3u8]]></MediaFile>',
+      }),
+    })
+  );
+  await page.route('https://ads.test/gone.m3u8', (r) =>
+    r.fulfill({ status: 404, headers: { 'access-control-allow-origin': '*' }, body: '' })
+  );
+  const ads = { breaks: [{ id: 'pre', at: 'preroll', source: { type: 'VAST', src: 'https://ads.test/pre.xml' } }] };
+  await loadExample(page, `${PLAYER}?ads=${encodeURIComponent(JSON.stringify(ads))}`);
+
+  await page.click(sel.play);
+
+  // 405 is the media failing. The load timeout, much later, would report 402.
+  await expect.poll(() => tracked, { timeout: 20_000 }).toContain('hls/error/405');
+  await expect.poll(() => currentTime(page), { timeout: 20_000 }).toBeGreaterThan(1);
+  expect(names(await log(page))).toContain('ads:error');
 });
 
 test('the interstitials example plays the ads of both breaks', async ({ page }) => {

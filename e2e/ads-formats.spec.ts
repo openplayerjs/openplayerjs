@@ -88,6 +88,22 @@ test.describe('Ads — linear formats', () => {
     expect(server.tracked).toContain('backup/complete');
   });
 
+  test('a waterfall moves on to the next source when the ad video fails', async ({ page }) => {
+    const server = await serveAds(page, {
+      broken: vast({ id: 'broken', media: `${ADS}/missing.webm` }),
+      backup: vast({ id: 'backup' }),
+    });
+    const sources = ['broken', 'backup'].map((tag) => ({ type: 'VAST', src: `${ADS}/${tag}` }));
+    await openPlayer(page, { adSourcesMode: 'waterfall', breaks: [{ at: 'preroll', sources }] });
+
+    await page.click(sel.play);
+    await waitForAdEvent(page, 'ads:break:end');
+    await waitForContent(page, 1);
+
+    expect(server.tracked).toEqual(expect.arrayContaining(['broken/error/405', 'backup/complete']));
+    expect(server.tracked).not.toContain('broken/complete');
+  });
+
   test('a tag that fails reports ads:error and content still plays', async ({ page }) => {
     await serveAds(page, {});
     await openPlayer(page, preroll('missing'));
@@ -203,4 +219,67 @@ test.describe('Ads — display formats', () => {
     await page.mouse.move((box?.x ?? 0) + 40, (box?.y ?? 0) + 40);
     await expect(player).not.toHaveClass(/op-controls--hidden/);
   });
+});
+
+test.describe('Ads — overlapping requests', () => {
+  for (const [how, second] of [
+    ['with an ad', vast({ id: 'second' })],
+    ['with a failure', undefined],
+  ] as const) {
+    test(`a request that answers late ${how} leaves the running ad alone`, async ({ page }) => {
+      const server = await serveAds(page, {
+        first: vast({ id: 'first', media: LONG_AD_CLIP }),
+        ...(second && { second }),
+      });
+      // The second answers once the first ad is on screen.
+      let answer = () => {};
+      const held = new Promise<void>((resolve) => (answer = resolve));
+      await page.context().route(`${ADS}/second`, async (route) => {
+        await held;
+        await route.fallback();
+      });
+      await openPlayer(page, {});
+      await page.click(sel.play);
+      await waitForContent(page, 0.5);
+
+      await page.evaluate((ads) => {
+        type Ads = { playAds(url: string): Promise<boolean> };
+        const w = window as unknown as { core: { getPlugin(name: string): Ads }; late: Promise<boolean> };
+        const plugin = w.core.getPlugin('ads');
+        void plugin.playAds(`${ads}/first`);
+        w.late = plugin.playAds(`${ads}/second`);
+      }, ADS);
+      await waitForAdEvent(page, 'ads:ad:start');
+      answer();
+
+      expect(await page.evaluate(() => (window as unknown as { late: Promise<boolean> }).late)).toBe(false);
+      // A manual request has no break events: the ad finishes, then the content goes on.
+      await expect.poll(() => server.tracked, { timeout: 15_000 }).toContain('first/complete');
+      await waitForContent(page, (await contentTime(page)) + 0.5);
+      expect(server.tracked).not.toContain('second/impression');
+    });
+  }
+});
+
+test.describe('Ads — screen reader announcements', () => {
+  for (const [how, labels, during, after] of [
+    ['by default', undefined, 'Advertisement', 'Advertisement ended'],
+    ['with the configured labels', { advertisement: 'Publicité', adEnded: 'Fin' }, 'Publicité', 'Fin'],
+  ] as const) {
+    test(`a linear ad is announced when it starts and ends, ${how}`, async ({ page }) => {
+      await serveAds(page, { pre: vast({ id: 'ad', media: LONG_AD_CLIP }) });
+      await openPlayer(page, { ...preroll('pre'), ...(labels && { labels }) });
+      const status = page.locator('.op-ads__sr-announcer');
+
+      await page.click(sel.play);
+      await expect(status).toHaveText(during);
+      await expect(status).toHaveAttribute('role', 'status');
+      await expect(status).toHaveAttribute('aria-live', 'polite');
+      // The overlay is emptied and hidden between ads, which screen readers would not hear from.
+      expect(await status.evaluate((el) => !el.closest('.op-ads'))).toBe(true);
+
+      await waitForAdEvent(page, 'ads:break:end');
+      await expect(status).toHaveText(after);
+    });
+  }
 });

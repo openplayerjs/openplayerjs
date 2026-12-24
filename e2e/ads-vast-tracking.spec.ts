@@ -38,6 +38,26 @@ test.describe('Ads — VAST errors', () => {
     expect(server.tracked).not.toContain('ad/complete');
   });
 
+  test('after an ad video fails, the next ad keeps its sound and follows the volume', async ({ page }) => {
+    await serveAds(page, {
+      pre: vast(
+        { id: 'broken', sequence: 1, media: `${ADS}/missing.webm` },
+        { id: 'ok', sequence: 2, media: LONG_AD_CLIP }
+      ),
+    });
+    await openPlayer(page, preroll('pre'));
+    const ad = page.locator('video.op-ads__media');
+    const sound = () => ad.evaluate((v: HTMLVideoElement) => ({ muted: v.muted, volume: v.volume }));
+
+    await page.click(sel.play);
+    await waitForAdEvent(page, 'ads:ad:start', 2);
+    await expect.poll(() => ad.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0.3);
+    expect(await sound()).toEqual({ muted: false, volume: 1 });
+
+    await page.evaluate(() => ((window as unknown as { core: { volume: number } }).core.volume = 0.5));
+    await expect.poll(sound).toEqual({ muted: false, volume: 0.5 });
+  });
+
   test('a VPAID-only ad reports error 403 and is passed over for the next ad of the pod', async ({ page }) => {
     const server = await serveAds(page, {
       pre: vast({ id: 'vpaid', sequence: 1, mediaFiles: VPAID }, { id: 'ok', sequence: 2 }),

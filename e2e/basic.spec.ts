@@ -124,6 +124,18 @@ test.describe('Basic — HLS + VAST preroll', () => {
     expect(rate).toBeCloseTo(1.5, 1);
   });
 
+  test('Escape in the settings menu keeps focus in the player, and its keys still work', async ({ page }) => {
+    await openSettings(page);
+    await page.locator(sel.settingsItems).first().focus();
+    await page.keyboard.press('Escape');
+
+    await expect(page.locator(sel.settings)).toBeFocused();
+    const muted = () => page.evaluate(() => document.querySelector('video')!.muted);
+    const before = await muted();
+    await page.keyboard.press('m');
+    await expect.poll(muted).toBe(!before);
+  });
+
   test('pressing Escape closes the settings panel', async ({ page }) => {
     await clickPlay(page);
     await waitForPlayback(page, 1);
