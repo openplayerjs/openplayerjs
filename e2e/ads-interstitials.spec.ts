@@ -137,7 +137,10 @@ test.describe('Ads — HLS Interstitials', () => {
     expect(order).not.toContain('ads:allAdsCompleted');
   });
 
-  test('an ad the browser cannot decode gives way to the content, which reports no error', async ({ page }) => {
+  test('an ad the browser cannot decode gives way to the content, which reports no error', async ({
+    page,
+    browserName,
+  }) => {
     await onlyInterstitial(
       page,
       'ID="bad",START-DATE="2026-01-01T00:00:04.000Z",DURATION=4.0,X-ASSET-URI="ad.m3u8",X-RESUME-OFFSET=0'
@@ -156,7 +159,9 @@ test.describe('Ads — HLS Interstitials', () => {
     });
     const order = names(await playToEnd(page));
     // It was on screen before it broke, so the break still counts as shown.
-    expect(order).toEqual(['ads:break:start bad', 'ads:error', 'ads:break:end bad', 'ads:allAdsCompleted', 'ended']);
+    // Firefox and WebKit play over the damage without an `error` on the <video>.
+    const error = browserName === 'chromium' ? ['ads:error'] : [];
+    expect(order).toEqual(['ads:break:start bad', ...error, 'ads:break:end bad', 'ads:allAdsCompleted', 'ended']);
     expect(await page.evaluate(() => (window as unknown as { contentErrors: number }).contentErrors)).toBe(0);
   });
 
