@@ -5,11 +5,17 @@ import type { PlayerEvent, PlayerEventPayloadMap } from './events';
 import { EventBus } from './events';
 import { Lease } from './lease';
 import type { MediaEngineContext, MediaEnginePlugin, MediaSource } from './media';
-import type { PlayerPlugin } from './plugin';
+import { takePlayResult } from './play-result';
+import type { PlayerPlugin, PluginContext } from './plugin';
 import { PluginRegistry } from './plugin';
 import { StateManager, type PlaybackState } from './state';
 import { HtmlMediaSurface, type MediaSurface } from './surface';
-import { predictMimeType, readMediaSources as readSources, resolveMediaEngine as resolveEngine } from './utils';
+import {
+  predictMimeType,
+  readMediaSources as readSources,
+  reportFailure,
+  resolveMediaEngine as resolveEngine,
+} from './utils';
 
 /** 0.1 s of silence as WAV, for browsers to decide on autoplay with sound. WebKit never settles play() on 1 ms. */
 const SILENT_AUDIO = `data:audio/wav;base64,UklGRkYDAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YSIDAACA${'gICA'.repeat(267)}`;
@@ -19,7 +25,7 @@ const clamp01 = (n: number) => Math.min(1, Math.max(0, n));
 export class Core {
   media: HTMLMediaElement;
   isLive = false;
-  events = new EventBus();
+  events = new EventBus((event, payload) => this.notifyPlugins(event, payload));
   leases = new Lease();
   state = new StateManager<PlaybackState>('idle');
   config: PlayerConfig;
@@ -107,14 +113,6 @@ export class Core {
 
   emit(event: PlayerEvent | string, payload?: unknown) {
     this.events.emit(event, payload);
-    if (this.destroyed) return;
-    // Single pass instead of filter().forEach(): this runs on every cmd:* emission
-    // (volume/mute/rate/seek drags fire it continuously), so avoid allocating a
-    // throwaway filtered array each call.
-    for (const p of this.plugins.all()) {
-      if (p.capabilities?.includes('media-engine')) continue;
-      p.onEvent?.(event as PlayerEvent, payload);
-    }
   }
 
   registerPlugin(plugin: PlayerPlugin) {
@@ -123,7 +121,7 @@ export class Core {
     const dispose = new DisposableStore();
     this.pluginDisposables.set(plugin, dispose);
 
-    plugin.setup?.({
+    const ctx: PluginContext = {
       core: this,
       media: this.media,
       events: this.events,
@@ -138,30 +136,37 @@ export class Core {
         handler: EventListenerOrEventListenerObject,
         options?: boolean | AddEventListenerOptions
       ) => dispose.addEventListener(target, type, handler, options),
-    });
+    };
+    try {
+      plugin.setup?.(ctx);
+    } catch (e) {
+      reportFailure(e);
+    }
   }
 
+  /** An empty value unloads the current source. */
   set src(value: string | undefined) {
     this._src = value;
-    if (value) {
-      this.detectedSources = [{ src: value, type: predictMimeType(this.media, value) }];
-      this.emit('source:set', value);
-      // Tear down any active engine so that load() can re-initialise cleanly
-      // with the new source, even when the player is already in a non-idle state.
-      this.releaseSource();
-      this.isLive = false;
-      this.state.transition('idle');
-      this._currentTime = 0;
-      this._duration = this.config.duration || NaN;
-      this.playRequested = false;
-      // A pending promise is kept, so that whoever awaits it is answered by the new source.
-      if (!this.readyResolve) this.readyPromise = undefined;
+    // Nothing to unload yet: the markup still loads, from its start position.
+    if (!value && !this.playerContext && !this.detectedSources) return;
 
-      queueMicrotask(() => {
-        // Another `src` set in the same task may have been loaded, or have failed, already.
-        if (this.state.current === 'idle') this.loadOrFail();
-      });
-    }
+    this.detectedSources = value ? [{ src: value, type: predictMimeType(this.media, value) }] : undefined;
+    this.emit('source:set', value ?? '');
+    // Tear down any active engine so that load() can re-initialise cleanly
+    // with the new source, even when the player is already in a non-idle state.
+    this.releaseSource();
+    this.isLive = false;
+    this.state.transition('idle');
+    this._currentTime = 0;
+    this._duration = this.config.duration || NaN;
+    this.playRequested = false;
+    // A pending promise is kept, so that whoever awaits it is answered by the new source.
+    if (!this.readyResolve) this.readyPromise = undefined;
+
+    queueMicrotask(() => {
+      // Another `src` set in the same task may have been loaded, have failed, or have been cleared already.
+      if (this._src && this.state.current === 'idle') this.loadOrFail();
+    });
   }
 
   get src() {
@@ -255,23 +260,15 @@ export class Core {
   }
 
   async whenReady(): Promise<void> {
-    if (
-      this.state.current === 'ready' ||
-      this.state.current === 'playing' ||
-      this.state.current === 'paused' ||
-      this.state.current === 'waiting' ||
-      this.state.current === 'seeking' ||
-      this.state.current === 'ended'
-    ) {
-      return;
-    }
+    if (this.isReady()) return;
 
     if (!this.activeEngine) this.load();
     this.createReadyPromise();
     return this.readyPromise ?? Promise.resolve();
   }
 
-  async play() {
+  /** Resolves once the media plays, and rejects when it cannot be played or the browser does not allow it. */
+  async play(): Promise<void> {
     if (!this.activeEngine) this.load();
 
     // Emit cmd:play synchronously while the user-gesture task is still active.
@@ -279,10 +276,11 @@ export class Core {
     // microtask/task as the user interaction; any await before this would cause
     // the autoplay policy to reject the play() call on unmuted media.
     // Emit on every call, even while loading: an earlier one may have been blocked.
+    takePlayResult(this); // of playback that core or a plugin asked for
     this.emit('cmd:play');
 
-    // Await readiness for state-machine consistency (does not re-emit cmd:play).
-    return this.whenReady();
+    // Together: a blocked play() may be all that happens, since with `preload="none"` nothing loads then.
+    await Promise.all([this.whenReady(), takePlayResult(this)]);
   }
 
   async determineAutoplaySupport(): Promise<{ autoplay: boolean; muted: boolean }> {
@@ -298,6 +296,7 @@ export class Core {
   }
 
   destroy() {
+    if (this.destroyed) return;
     this.destroyed = true;
     this.events.emit('player:destroy');
     this.detachEngine();
@@ -367,6 +366,23 @@ export class Core {
     return this;
   }
 
+  private notifyPlugins(event: PlayerEvent | string, payload?: unknown) {
+    if (this.destroyed) return;
+    // Runs on every event, `timeupdate` included, so nothing is allocated here.
+    for (const p of this.plugins.all()) {
+      if (!p.onEvent || p.capabilities?.includes('media-engine')) continue;
+      try {
+        p.onEvent(event as PlayerEvent, payload);
+      } catch (e) {
+        reportFailure(e);
+      }
+    }
+  }
+
+  private isReady(): boolean {
+    return !['idle', 'loading', 'error'].includes(this.state.current);
+  }
+
   /** For loads nobody awaits: a failure is reported as `error`, like any other source that cannot be played. */
   private loadOrFail() {
     try {
@@ -406,13 +422,15 @@ export class Core {
   }
 
   private async probeAutoplay(): Promise<{ autoplay: boolean; muted: boolean }> {
+    // With `preload="none"` nothing loads until playback starts, so there is nothing to wait for.
+    const unloaded = this.media.preload === 'none' && !this.isReady();
     // Gate on readiness, but don't fail detection if readiness never arrives.
-    await this.whenReady().catch(() => {});
+    if (!unloaded) await this.whenReady().catch(() => {});
     // destroy() ends the wait too, and leaves the element with its source.
     if (this.destroyed) return { autoplay: false, muted: false };
 
     // Without a source, as behind an iframe engine, play() on the native element would stay pending.
-    const native = this.activeSurface === this.nativeSurface && this.hasNativeSource();
+    const native = !unloaded && this.activeSurface === this.nativeSurface && this.hasNativeSource();
     const media = native ? this.media : document.createElement('video');
     if (!native) {
       media.setAttribute('playsinline', '');
@@ -564,9 +582,13 @@ export class Core {
     this.events.on('pause', () => {
       this.playRequested = false;
       // Chromium also sends it after the `error` of a source that play() was waiting for.
-      if (this.state.current !== 'error') this.state.transition('paused');
+      if (this.state.current !== 'error' && this.state.current !== 'loading') this.state.transition('paused');
     });
-    this.events.on('waiting', () => this.state.transition('waiting'));
+    // Browsers send `waiting` for a play() before the metadata, and `pause` when that is called off. Neither means
+    // that the media is ready.
+    this.events.on('waiting', () => {
+      if (this.state.current !== 'loading') this.state.transition('waiting');
+    });
     this.events.on('seeking', () => {
       const { current } = this.state;
       // A position set before the metadata is known says nothing about readiness.

@@ -87,6 +87,20 @@ describe('core basics', () => {
     Object.defineProperty(window.navigator, 'userAgent', { value: original, configurable: true });
   });
 
+  test.each([
+    [5, true],
+    [0, false],
+  ])('isMobile with the user agent of a Mac and %i touch points is %s', (maxTouchPoints, expected) => {
+    const original = window.navigator.userAgent;
+    // iPadOS asks for desktop websites by default.
+    const userAgent = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Safari';
+    Object.defineProperty(window.navigator, 'userAgent', { value: userAgent, configurable: true });
+    Object.defineProperty(window.navigator, 'maxTouchPoints', { value: maxTouchPoints, configurable: true });
+    expect(isMobile()).toBe(expected);
+    Object.defineProperty(window.navigator, 'userAgent', { value: original, configurable: true });
+    delete (window.navigator as { maxTouchPoints?: number }).maxTouchPoints;
+  });
+
   test('predictMimeType infers by extension and audio/video fallback', () => {
     const video = document.createElement('video');
     const audio = document.createElement('audio');

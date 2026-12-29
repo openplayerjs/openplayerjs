@@ -169,6 +169,13 @@ describe('core/utils', () => {
     expect(sources[1].type).toBe('video/webm');
   });
 
+  it('skips <source> elements without a URL', () => {
+    const media = document.createElement('video');
+    media.innerHTML =
+      '<source type="video/mp4"><source src="" type="video/mp4"><source src="https://cdn.example.com/video.mp4">';
+    expect(readMediaSources(media)).toEqual([{ src: 'https://cdn.example.com/video.mp4', type: 'video/mp4' }]);
+  });
+
   it('uses the type attribute from <source> when present', () => {
     const media = document.createElement('video');
     const s = document.createElement('source');

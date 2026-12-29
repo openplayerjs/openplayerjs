@@ -132,7 +132,7 @@ export class IframeMediaSurface implements MediaSurface {
     this.internalBus.emit('seeking');
     const done = () => this.internalBus.emit('seeked');
     // A refused seek is over too.
-    void Promise.resolve(this.adapter.seekTo(value)).then(done, done);
+    void this.attempt(() => this.adapter.seekTo(value)).then(done, done);
   }
 
   get duration(): number {
@@ -191,7 +191,7 @@ export class IframeMediaSurface implements MediaSurface {
   }
 
   pause(): void {
-    Promise.resolve(this.adapter.pause()).catch(() => undefined);
+    this.attempt(() => this.adapter.pause()).catch(() => undefined);
   }
 
   /**
@@ -275,6 +275,8 @@ export class IframeMediaSurface implements MediaSurface {
         break;
 
       case 'paused':
+        // The answer to the pause() sent at the end, below. The viewer paused nothing.
+        if (this._ended && !this._playIntentAfterEnd) break;
         this._paused = true;
         this.stopPolling();
         this.internalBus.emit('pause');
@@ -320,7 +322,16 @@ export class IframeMediaSurface implements MediaSurface {
     const { time } = this.pending;
     if (time === undefined) return;
     this.pending.time = undefined;
-    Promise.resolve(this.adapter.seekTo(time)).catch(() => undefined);
+    this.attempt(() => this.adapter.seekTo(time)).catch(() => undefined);
+  }
+
+  /** Calls the adapter at once. It may refuse by throwing as well as by rejecting. */
+  private attempt(call: () => Promise<void> | void): Promise<void> {
+    try {
+      return Promise.resolve(call());
+    } catch (e) {
+      return Promise.reject(e);
+    }
   }
 
   private applyTime(t: number): void {

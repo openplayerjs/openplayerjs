@@ -50,7 +50,7 @@ describe('Core loading', () => {
 
     const play = media.play as jest.Mock;
     play.mockRejectedValueOnce(new DOMException('blocked', 'NotAllowedError'));
-    void p.play();
+    p.play().catch(() => undefined);
     await Promise.resolve();
     void p.play();
     expect(play).toHaveBeenCalledTimes(2);

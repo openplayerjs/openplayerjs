@@ -24,7 +24,13 @@ The foundational runtime. No runtime dependencies. Every other package peer-depe
 - **`StateManager` has no guard rail** — all transition calls succeed. Do not add transitions that skip states (e.g. idle → ended).
 - **`IframeMediaSurface` polling** pauses automatically when the adapter reports `paused` or `ended` state, and resumes on `playing`. Do not start polling manually outside of `onAdapterReady`.
 - **`IframeMediaSurface` before `ready`**: volume, mute, rate and position set earlier are kept in `pending`, because adapters may drop them. The first three are re-sent on `ready` and not read back (providers answer with stale values). The position is sent on the first `playing`: YouTube starts playing when a cued video is sought.
+- **`IframeMediaSurface` pauses the adapter at the end.** A `paused` that follows is not forwarded, unless `play()` has been called since, or the player would go from `ended` to `paused`.
 - **`cmd:play` is emitted on every `play()`**, even while loading. Never dedupe it behind a pending promise: with `preload="none"`, a blocked first call would leave the player unable to start.
+- **`Core.play()` rejects when the browser blocks it.** The engine's `cmd:play` handler leaves the outcome in `src/core/play-result.ts`, which `play()` takes right after the emit. Only `NotAllowedError` and what the surface throws are passed on: native `play()` also rejects when a pause, a new source or a fallback interrupts it.
+- **`waiting` and `pause` while `loading` do not change the state**: browsers send them for a `play()` before the metadata, and `whenReady()` would resolve early.
+- **Plugin and listener errors are contained**: `EventBus.emit()`, `setup()` and `onEvent()` pass them to `reportFailure()`. Never rely on an exception leaving `emit()`.
+- **`onEvent()` hears everything on the bus**, through the `afterEmit` callback that `Core` gives its `EventBus`. Emitting with `core.emit()` or `events.emit()` makes no difference.
+- **An empty `src`** unloads the source and emits `source:set` with `''`. Before anything has been loaded or set it does nothing, so that the markup still loads.
 - **`pause()` is ignored only when `idle`.** While loading it must reach the engine, to call off a pending `play()`.
 - **`playRequested`** carries playback over to the next source in `tryNextSource()`. `cmd:play` sets it; a pause, `ended` or a new `src` clears it.
 - **`load()` throws** when no engine can play the sources. Call `loadOrFail()` where nobody awaits the result, so that it surfaces as `error`.
@@ -33,7 +39,7 @@ The foundational runtime. No runtime dependencies. Every other package peer-depe
 - **`readyPromise`** answers for the current load only. A pending one is kept across sources; a settled one is replaced by the next load, and by an `error` after a successful load. `destroy()` rejects it.
 - **`seeked`** restores the state from before `seeking`, unless something newer was reported meanwhile: WebKit and iframe engines send no `playing` after a seek. `seeking` while loading is ignored, or a start position would make `whenReady()` resolve early.
 - **A `pause` never replaces `error`**: Chromium sends it after the `error` of a source that `play()` was waiting for.
-- **`determineAutoplaySupport()`** probes a separate element with silent audio when the native one has no source. `play()` on it would stay pending.
+- **`determineAutoplaySupport()`** probes a separate element with silent audio when the native one has no source. `play()` on it would stay pending. The same goes for `preload="none"` before the metadata, which it must not wait for.
 - **`OverlayManager`** is stored in a `WeakMap` (`_overlayManagers`). Do not store it as a property on `Core`.
 
 ## Adding a new event

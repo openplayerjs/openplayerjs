@@ -671,6 +671,53 @@ describe('IframeMediaSurface lifecycle regressions', () => {
     expect(onSeeked).toHaveBeenCalledTimes(1);
   });
 
+  test('a seek the adapter throws on still ends', async () => {
+    const { adapter, surface } = makeSurface();
+    adapter.seekToFn.mockImplementationOnce(() => {
+      throw new Error('refused');
+    });
+    const onSeeked = jest.fn();
+    surface.on('seeked', onSeeked);
+
+    expect(() => (surface.currentTime = 30)).not.toThrow();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onSeeked).toHaveBeenCalledTimes(1);
+  });
+
+  test('an adapter that throws on the seek sent on playback, or on pause(), does not hide the state', () => {
+    const { adapter, surface } = makeSurface();
+    const refuse = () => {
+      throw new Error('refused');
+    };
+    const onPlaying = jest.fn();
+    surface.on('playing', onPlaying);
+    surface.currentTime = 30;
+    adapter.emit('ready');
+    adapter.seekToFn.mockImplementationOnce(refuse);
+    adapter.pauseFn.mockImplementation(refuse);
+
+    expect(() => adapter.emit('state', 'playing')).not.toThrow();
+    expect(onPlaying).toHaveBeenCalledTimes(1);
+    expect(() => surface.pause()).not.toThrow();
+  });
+
+  test('the pause sent at the end does not turn into a pause of the viewer', () => {
+    const { adapter, surface } = makeSurface();
+    const events: string[] = [];
+    surface.on('ended', () => events.push('ended'));
+    surface.on('pause', () => events.push('pause'));
+    adapter.emit('state', 'playing');
+    adapter.emit('state', 'ended');
+    adapter.emit('state', 'paused');
+    expect(events).toEqual(['ended']);
+
+    // Once a replay is asked for, a pause counts again, also before it starts.
+    void surface.play();
+    adapter.emit('state', 'paused');
+    expect(events).toEqual(['ended', 'pause']);
+  });
+
   test('rejections of pause() and of the seek sent on playback are handled', async () => {
     jest.useRealTimers();
     const { adapter, surface } = makeSurface();

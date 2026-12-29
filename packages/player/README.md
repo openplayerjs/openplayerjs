@@ -144,7 +144,7 @@ var core = player.getCore(); // access Core at any point after init()
 | ----------------------------------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `player.init()`                     | `Core`           | Build and start the player. Must be called once before any other method.                                                                           |
 | `player.getCore()`                  | `Core`           | Return the `Core` instance. Available after `init()`.                                                                                              |
-| `player.play()`                     | `Promise<void>`  | Start or resume playback.                                                                                                                          |
+| `player.play()`                     | `Promise<void>`  | Start or resume playback. Rejects with `NotAllowedError` when the browser blocks it.                                                               |
 | `player.pause()`                    | `void`           | Pause playback.                                                                                                                                    |
 | `player.load()`                     | `void`           | Reload the current source.                                                                                                                         |
 | `player.destroy()`                  | `void`           | Tear down the player UI and restore the original `<video>` element.                                                                                |

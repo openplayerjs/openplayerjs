@@ -1,5 +1,14 @@
 import type { MediaEnginePlugin, MediaSource } from './media';
 
+/** For errors of plugins and listeners: they reach `window.onerror` without interrupting the player. */
+export function reportFailure(error: unknown): void {
+  if (typeof reportError === 'function') reportError(error);
+  else
+    queueMicrotask(() => {
+      throw error;
+    });
+}
+
 export function formatTime(seconds: number, frameRate?: number): string {
   const f = Math.floor((seconds % 1) * (frameRate || 0));
   let s = Math.floor(seconds);
@@ -43,9 +52,12 @@ export function isAudio(element: HTMLMediaElement): boolean {
 }
 
 export function isMobile(): boolean {
+  const { userAgent, maxTouchPoints } = window.navigator;
   return (
-    (/ipad|iphone|ipod/i.test(window.navigator.userAgent) && !(window as { MSStream?: unknown }).MSStream) ||
-    /android/i.test(window.navigator.userAgent)
+    (/ipad|iphone|ipod/i.test(userAgent) && !(window as { MSStream?: unknown }).MSStream) ||
+    /android/i.test(userAgent) ||
+    // iPadOS passes for a Mac by default, but no Mac has a touch screen.
+    (/macintosh/i.test(userAgent) && maxTouchPoints > 1)
   );
 }
 
@@ -106,6 +118,8 @@ export function readMediaSources(media: HTMLMediaElement): MediaSource[] {
 
   try {
     media.querySelectorAll('source').forEach((el) => {
+      // Browsers go on to the next one too. `el.src` would be the address of the page if the attribute is empty.
+      if (!el.getAttribute('src')) return;
       sources.push({ src: el.src, type: el.type || predictMimeType(media, el.src) });
     });
   } catch {

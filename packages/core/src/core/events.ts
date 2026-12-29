@@ -1,3 +1,5 @@
+import { reportFailure } from './utils';
+
 export type Listener<T = unknown> = (payload?: T) => void;
 
 /**
@@ -70,6 +72,9 @@ export type PlayerEvent = keyof PlayerEventPayloadMap;
 export class EventBus {
   private listeners = new Map<string, Set<Listener>>();
 
+  /** @param afterEmit Called after the listeners of every event. */
+  constructor(private readonly afterEmit?: (event: PlayerEvent | string, payload?: unknown) => void) {}
+
   on<E extends PlayerEvent>(
     event: E,
     cb: (payload: PlayerEventPayloadMap[E] extends void ? undefined : PlayerEventPayloadMap[E]) => void
@@ -89,7 +94,14 @@ export class EventBus {
   emit<E extends PlayerEvent>(event: E, payload?: PlayerEventPayloadMap[E]): void;
   emit(event: PlayerEvent | string, payload?: unknown): void;
   emit(event: PlayerEvent | string, payload?: unknown) {
-    this.listeners.get(event)?.forEach((cb) => cb(payload));
+    this.listeners.get(event)?.forEach((cb) => {
+      try {
+        cb(payload);
+      } catch (e) {
+        reportFailure(e);
+      }
+    });
+    this.afterEmit?.(event, payload);
   }
 
   listenerCount(event: PlayerEvent | string): number {
