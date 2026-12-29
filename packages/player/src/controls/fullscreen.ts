@@ -20,6 +20,7 @@ export class FullscreenControl extends BaseControl {
   private readonly sizes = new Map<HTMLElement, InlineSize>();
 
   private button!: HTMLButtonElement;
+  private sync?: () => void;
 
   protected build(): HTMLElement {
     const core = this.core;
@@ -83,6 +84,8 @@ export class FullscreenControl extends BaseControl {
       this.isFullscreen = now;
     };
 
+    this.sync = sync;
+
     ['fullscreenchange', 'mozfullscreenchange', 'webkitfullscreenchange', 'msfullscreenchange'].forEach((evt) => {
       this.listen(document, evt, sync, EVENT_OPTIONS);
     });
@@ -140,12 +143,8 @@ export class FullscreenControl extends BaseControl {
 
   protected onOverlayChanged(): void {
     this.updateAvailability();
-    if (getFullscreenElement()) {
-      const el = getFullscreenElement();
-      if (el) {
-        document.dispatchEvent(new Event('fullscreenchange'));
-      }
-    }
+    // The ad's video has to fill the screen too.
+    if (getFullscreenElement()) this.sync?.();
   }
 }
 

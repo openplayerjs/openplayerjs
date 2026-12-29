@@ -42,6 +42,8 @@ export class CurrentTimeControl extends BaseControl {
     this.onPlayer('timeupdate', () => update());
     this.onPlayer('seeked', () => update());
     this.onPlayer('durationchange', () => update());
+    // Core resets its times right after this event. Nothing follows when the source was cleared.
+    this.onPlayer('source:set', () => queueMicrotask(update));
 
     this.dispose.add(this.overlayMgr.bus.on('overlay:changed', () => update()));
 

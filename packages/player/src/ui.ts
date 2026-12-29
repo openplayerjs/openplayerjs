@@ -1,5 +1,6 @@
 import type { Core } from '@openplayerjs/core';
 import { EVENT_OPTIONS, getOverlayManager, isAudio, isMobile } from '@openplayerjs/core';
+import { canAutoplayWithSound } from './autoplay';
 import { resolveUIConfig } from './configuration';
 import { createControlGrid, type AddControlPayload, type AddElementPayload, type Control } from './control';
 import { bindCenterOverlay } from './events';
@@ -30,11 +31,31 @@ function maybeAutoplayUnmute(core: Core, wrapper: HTMLDivElement) {
 
   queueMicrotask(async () => {
     try {
-      const restoreVolume = core.volume > 0 ? core.volume : 1;
+      const { muted, volume } = core;
+      const restoreVolume = volume > 0 ? volume : 1;
 
       core.muted = true;
       core.volume = 0;
-      await core.play();
+      const restoreSound = () => {
+        core.muted = muted;
+        core.volume = volume;
+      };
+      // Muted first, as finding out takes a while. A page that has found out already set `canAutoplayMuted`.
+      const soundAllowed = muted || core.canAutoplayMuted ? false : canAutoplayWithSound();
+      try {
+        await core.play();
+      } catch {
+        // Nothing plays: the viewer has to press play, and that comes with sound.
+        restoreSound();
+        return;
+      }
+      const withSound = await soundAllowed;
+      // Unmuted meanwhile by the viewer or the page.
+      if (!core.muted) return;
+      if (withSound) {
+        restoreSound();
+        return;
+      }
 
       const labels = resolveUIConfig(core).labels;
       const action = isMobile() ? labels.tap : labels.click;
@@ -84,6 +105,11 @@ function maybeAutoplayUnmute(core: Core, wrapper: HTMLDivElement) {
       // ignore autoplay failures
     }
   });
+}
+
+/** A CSS size; numbers are pixels, also as strings. */
+function cssSize(size: string | number): string {
+  return typeof size === 'number' || /^\d+(\.\d+)?$/.test(size) ? `${size}px` : size;
 }
 
 /** Each on its own: a control that throws must not leave the listeners of the others behind. */
@@ -144,12 +170,10 @@ export function createUI(
 
   let style = '';
   if (ui.width) {
-    const width = typeof ui.width === 'number' ? `${ui.width}px` : ui.width;
-    style += `width: ${width} !important;`;
+    style += `width: ${cssSize(ui.width)} !important;`;
   }
   if (ui.height) {
-    const height = typeof ui.height === 'number' ? `${ui.height}px` : ui.height;
-    style += `height: ${height} !important;`;
+    style += `height: ${cssSize(ui.height)} !important;`;
   }
 
   if (style) {
@@ -433,6 +457,8 @@ export function createUI(
   const offPlaying = core.events.on('playing', () => scheduleHide(POINTER_SHOW_MS));
   const offPause = core.events.on('pause', () => showControls());
   const offEnded = core.events.on('ended', () => showControls());
+  // The new source starts paused, without a `pause`.
+  const offSourceSet = core.events.on('source:set', () => showControls());
 
   const offMenuOpen = core.events.on('ui:menu:open', () => {
     menuOpen = true;
@@ -462,6 +488,7 @@ export function createUI(
       offPlaying?.();
       offPause?.();
       offEnded?.();
+      offSourceSet?.();
       offMenuOpen?.();
       offMenuClose?.();
       offAddElement?.();

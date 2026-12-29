@@ -23,11 +23,12 @@ function attempt(action: () => void | Promise<void>): void {
   }
 }
 
+/** What is in fullscreen, unless it is the page itself: a player in it keeps its size and can still go fullscreen. */
 export function getFullscreenElement(): Element | null {
   const d = document as VendorDocument;
-  return (
-    document.fullscreenElement || d.webkitFullscreenElement || d.mozFullScreenElement || d.msFullscreenElement || null
-  );
+  const el =
+    document.fullscreenElement || d.webkitFullscreenElement || d.mozFullScreenElement || d.msFullscreenElement || null;
+  return el === document.documentElement ? null : el;
 }
 
 /** Whether `requestFullscreen(el, video)` has anything to call. */

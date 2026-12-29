@@ -360,11 +360,11 @@ describe('FullscreenControl branch coverage', () => {
     delete (document as VendorDocument).webkitCancelFullScreen;
   });
 
-  test('onOverlayChanged dispatches fullscreenchange when fullscreen element exists', () => {
+  test('onOverlayChanged updates the control in fullscreen, without a fullscreenchange for the page', () => {
     const p = makeCore();
     const c = createFullscreenControl();
     const ch = c as unknown as FullscreenControlHandle;
-    ch.create(p);
+    const btn = ch.create(p);
 
     const container = nn(ch.resolveFullscreenContainer()) as HTMLElement;
 
@@ -379,6 +379,8 @@ describe('FullscreenControl branch coverage', () => {
     document.addEventListener('fullscreenchange', spy);
 
     ch.onOverlayChanged();
-    expect(spy).toHaveBeenCalled();
+    document.removeEventListener('fullscreenchange', spy);
+    expect(spy).not.toHaveBeenCalled();
+    expect(btn.classList.contains('op-controls__fullscreen--out')).toBe(true);
   });
 });

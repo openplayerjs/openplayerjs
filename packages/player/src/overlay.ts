@@ -79,7 +79,10 @@ export function createCenterOverlayDom(core: Core): CenterOverlayBindings {
       // Avoid aria-hidden on a focused element (Chrome warning).
       const active = document.activeElement;
       if (active && (active === button || button.contains(active))) {
-        (active as HTMLElement).blur?.();
+        // Not to the page, where keys no longer reach the player.
+        const wrapper = button.closest<HTMLElement>('.op-player');
+        if (wrapper) wrapper.focus({ preventScroll: true });
+        else (active as HTMLElement).blur?.();
       }
 
       button.classList.add('op-player__play--paused');

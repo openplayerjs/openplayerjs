@@ -404,7 +404,7 @@ const player = new OpenPlayerJS('video', {
 
 #### `alwaysVisible`
 
-By default the control bar auto-hides after 3 seconds of inactivity during playback (6.5 seconds after keyboard use), also during linear ads. It hides even when one of its controls has focus: focus moves to the player, and the next Tab or Shift+Tab shows the bar and moves on from the control that had focus. Set `alwaysVisible: true` to keep the controls permanently visible:
+By default the control bar auto-hides after 3 seconds of inactivity during playback (6.5 seconds after keyboard use on one of its controls), also during linear ads. After a key press with the focus on the player itself, it stays until the pointer moves or focus leaves the player. It hides even when one of its controls has focus: focus moves to the player, and the next Tab or Shift+Tab shows the bar and moves on from the control that had focus. Set `alwaysVisible: true` to keep the controls permanently visible:
 
 ```js
 const player = new OpenPlayerJS('video', {
@@ -509,9 +509,9 @@ The built-in keyboard handling is active whenever the player wrapper has focus. 
 | `J`               | Seek back 10 s (or double the configured `step` value)                            |
 | `L`               | Seek forward 10 s (or double the configured `step` value)                         |
 | `↑` (Up arrow)    | Volume up                                                                         |
-| `↓` (Down arrow)  | Volume down                                                                       |
-| `Home`            | Seek to the beginning                                                             |
-| `End`             | Seek to the end of the media (no-op for live streams)                             |
+| `↓` (Down arrow)  | Volume down; both move through the settings menu while it is open                 |
+| `Home`            | Seek to the beginning; mute on the volume slider                                  |
+| `End`             | Seek to the end of the media (no-op for live streams); full volume on the slider  |
 | `0`–`9`           | While the progress bar has focus: seek to 0%–90% of total duration                |
 | `,`               | While paused: step back one frame                                                 |
 | `.`               | While paused: step forward one frame                                              |

@@ -81,13 +81,16 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
   const seekBy = (delta: number, e: KeyboardEvent) =>
     seek(Math.max(0, Math.min(core.duration, core.currentTime + delta)), e);
 
+  const setVolume = (volume: number) => {
+    rememberVolume(core, volume);
+    applyVolume(core, volume);
+  };
+
   const stepVolume = (delta: number) => {
     // Turning the volume down must not bring the sound back.
     if (delta < 0 && core.muted) return;
     // Rounded: repeated steps would otherwise end just above 0, neither audible nor muted.
-    const volume = Math.round(Math.max(0, Math.min(1, core.volume + delta)) * 100) / 100;
-    rememberVolume(core, volume);
-    applyVolume(core, volume);
+    setVolume(Math.round(Math.max(0, Math.min(1, core.volume + delta)) * 100) / 100);
   };
 
   const onKeydown = async (e: KeyboardEvent) => {
@@ -98,6 +101,8 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
     // Browser and system shortcuts (Ctrl+F, Alt+Left, Cmd+M...) are not ours.
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (belongsToTarget(e)) return;
+    // A control has used it, such as the arrows in the settings menu.
+    if (e.defaultPrevented) return;
 
     const cancel = () => {
       e.preventDefault();
@@ -136,12 +141,22 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
       }
       // End key ends video
       case 'End':
+        if (isWithin(e, '.op-controls__volume')) {
+          setVolume(1);
+          cancel();
+          return;
+        }
         if (!seekable) return;
         seek(core.duration, e);
         cancel();
         break;
       // Home key resets progress
       case 'Home':
+        if (isWithin(e, '.op-controls__volume')) {
+          setVolume(0);
+          cancel();
+          return;
+        }
         seek(0, e);
         cancel();
         break;
@@ -259,6 +274,11 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
     bindings?.showLoader(false);
     bindings?.showButton(true);
   });
+  // The new source starts paused, without a `pause`.
+  const offSourceSet = core.events.on('source:set', () => {
+    bindings?.showLoader(false);
+    bindings?.showButton(true);
+  });
   const offError = core.events.on('error', () => {
     // Core handles `error` first: it only reaches this state when there's no source left to try.
     if (core.state.current === 'error') bindings?.showLoader(false);
@@ -283,6 +303,7 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
     offPause();
     offPlaying();
     offEnded();
+    offSourceSet();
     offError();
   };
 }

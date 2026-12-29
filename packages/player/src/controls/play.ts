@@ -2,7 +2,7 @@ import { EVENT_OPTIONS } from '@openplayerjs/core';
 import { getSharedAnnouncer, setA11yLabel } from '../a11y';
 import { resolveUIConfig } from '../configuration';
 import type { Control } from '../control';
-import { getActiveMedia, togglePlayback } from '../playback';
+import { getActiveMedia, isActivePlaying, togglePlayback } from '../playback';
 import { BaseControl } from './base';
 
 /** How close to the end, in seconds, still counts as the end. */
@@ -88,6 +88,9 @@ export class PlayControl extends BaseControl {
       isEnded = true;
       setPlaying(false);
     });
+
+    // Added, or the UI created, during playback.
+    if (isActivePlaying(core)) setPlaying(true);
 
     return btn;
   }
