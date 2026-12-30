@@ -14,10 +14,10 @@ with the fixes that came right after it.
 | Spec | Rules | Tested | Works | Broken | Not supported | Unknown |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | VMAP 1.0 | 19 | 17 | 0 | 0 | 2 | 0 |
-| VAST 4.3 | 74 | 59 | 0 | 0 | 15 | 0 |
+| VAST 4.3 | 76 | 65 | 0 | 0 | 11 | 0 |
 | HTML media (WHATWG) | 37 | 33 | 0 | 0 | 4 | 0 |
-| YouTube IFrame API and player parameters | 29 | 21 | 0 | 0 | 8 | 0 |
-| **Total** | 159 | 130 | 0 | 0 | 29 | 0 |
+| YouTube IFrame API and player parameters | 29 | 24 | 0 | 0 | 5 | 0 |
+| **Total** | 161 | 139 | 0 | 0 | 22 | 0 |
 
 Some rows group several related rules, so the counts are a guide, not a score. Rules for ad servers, for server-side ad
 insertion and for browsers themselves are left out.
@@ -92,7 +92,8 @@ Specs: [VMAP 1.0](https://iabtechlab.com/standards/video-multiple-ad-playlist-vm
 | `skip` and skip offsets | 3.8 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "a skip offset in percent unlocks the skip button there" |
 | `playerExpand`, `playerCollapse` | 3.14.1 | Tested | [ads-vast-tracking.spec.ts](../e2e/ads-vast-tracking.spec.ts): "entering and leaving fullscreen are tracked, in VAST 2/3 and VAST 4 terms" |
 | `rewind` | 3.14.1 | Not supported | The viewer cannot move within an ad, unless `allowNativeControls` is on. From the code |
-| `closeLinear`, `notUsed`, `otherAdInteraction` | 3.14.1 | Not supported | Never sent; the last two are optional |
+| `closeLinear`, when an end-card goes away | 3.14.1 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "one covers the player after the ad, and the content waits until the viewer closes it" |
+| `notUsed`, `otherAdInteraction` | 3.14.1 | Not supported | Never sent; both are optional |
 | Macros in tracking URLs | 6 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "are replaced in tracking URLs" |
 | Macros the player has no value for become `-1` | 6.1 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "a macro the player has no value for becomes -1" |
 | Macros in ad tag URLs | 6.1 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "what the player knows of itself is in the URL of the ad tag" |
@@ -112,21 +113,22 @@ Specs: [VMAP 1.0](https://iabtechlab.com/standards/video-multiple-ad-playlist-vm
 | `adExpand`, `adCollapse` | 3.14.1 | Tested | [ads-simid-nonlinear.spec.ts](../e2e/ads-simid-nonlinear.spec.ts): "expanding pauses the content and covers the video; collapsing resumes it" |
 | `overlayViewDuration` | 3.14.1 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "overlayViewDuration says how long an overlay was up" |
 | `acceptInvitation`, `minimize` | 3.14.1 | Not supported | Never sent |
-| Scaling and expanded sizes of non-linear ads | 3.12.1 | Not supported | `scalable`, `maintainAspectRatio`, `expandedWidth` and `expandedHeight` are not read |
+| Scaling of non-linear ads | 3.12.1 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "a scalable one follows the size of the player, in its proportions" |
+| Largest expanded size of non-linear ads | 3.12.1 | Tested | [ads-simid-nonlinear.spec.ts](../e2e/ads-simid-nonlinear.spec.ts): "expanding stops at the largest size the ad gives, in the middle of the video" |
 | Companions show with the ad, are tracked and clickable | 3.13 | Tested | [ads-formats.spec.ts](../e2e/ads-formats.spec.ts): "a companion banner shows beside a linear ad and tracks its click" |
 | Companions go with their ad | 3.13 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "a companion is taken down with its ad" |
 | `required="all"` and `"none"` | 3.13 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "required="all": an ad whose companion cannot be shown is an error, and does not play" |
 | Companion `AltText` | 3.13.2 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "the image of a companion has the AltText" |
 | Errors 601, 603, 604 of companions | 2.3.6.3 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "603: a companion that cannot be loaded, and the ad plays" |
-| `renderingMode="end-card"` | 3.13.1 | Not supported | Shown beside the ad like any other. VAST leaves supported modes to the player |
+| `renderingMode="end-card"` | 3.13.1 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "one covers the player after the ad, and the content waits until the viewer closes it" |
 | `adSlotId` | 3.13.1 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "companionSlots: each goes to its adSlotId, and 601 is one too wide for it" |
-| Best-fitting companion size | 3.13.1 | Not supported | All that fit are shown |
+| Best-fitting companion size | 3.13.1 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "required="any": the one that fits the page best is shown, alone" |
 | Verification scripts run through OMID | 3.17 | Tested | [ads-omid.spec.ts](../e2e/ads-omid.spec.ts): "an ad is reported to the SDK from session start to finish" |
 | Without OMID on the page, a script is reported as not run, reason 2, for the ad and its wrappers | 3.17.4 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "VAST — a verification script that is not run is reported, with reason 2" |
 | With OMID on the page, a script it cannot run is reported, reason 2 | 3.17.4 | Tested | [ads-omid.spec.ts](../e2e/ads-omid.spec.ts): "a verification is reported as not run (2) when ${what}" |
 | Reason 1 (refused) | 3.17.4 | Not supported | Never needed: the player refuses no vendor |
 | Reason 3 (failed to load) | 3.17.4 | Not supported | The OMID service loads the scripts, its client does not tell the player of a failure, and it is not given the address to report one to. From the source of the client |
-| OMID for non-linear ads | 3.17 | Not supported | Reported as not run: covered by `ads-iab.spec.ts` |
+| OMID for non-linear ads | 3.17 | Tested | [ads-omid.spec.ts](../e2e/ads-omid.spec.ts): "a non-linear ad is measured as a display ad until it is closed" |
 | `ViewableImpression` | 3.5 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "an ad on screen is reported as Viewable" |
 | `BlockedAdCategories`, error 205 | 3.19.2 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "an ad of a category its wrapper blocks does not play (205)" |
 
@@ -188,13 +190,13 @@ The tests use a stand-in for the API. Rows marked † were also checked on the r
 | `stopVideo` | Playback | Not supported | The player is destroyed when the source changes |
 | `setVolume` (0 to 100), `mute`, `unMute` | Volume | Tested | [youtube-api.spec.ts](../e2e/youtube-api.spec.ts): "mute and volume are separate, and reach YouTube on its 0 to 100 scale" |
 | `setPlaybackRate`, and the speed YouTube chose instead † | Speed | Tested | [youtube-api.spec.ts](../e2e/youtube-api.spec.ts): "a speed that is not available gives the one YouTube chose" |
-| `getAvailablePlaybackRates` | Speed | Not supported | The menu may offer speeds the video does not have; the real one is then shown |
+| `getAvailablePlaybackRates` | Speed | Tested | [youtube-api.spec.ts](../e2e/youtube-api.spec.ts): "has no speed that YouTube does not play at" |
 | `setSize` | Size | Not supported | The iframe fills the player by CSS |
 | A player of at least 200 by 200 px | Requirements | Not supported | Left to the page; not checked or warned about |
 | Playlists, `list`, `listType`, `playlist` | Lists | Tested | [youtube-api.spec.ts](../e2e/youtube-api.spec.ts): "its videos play one after the other, and the end comes after the last" |
 | Previous, next, a video by its place | Lists | Tested | [youtube-api.spec.ts](../e2e/youtube-api.spec.ts): "nextVideo() and previousVideo() go through them, from its start" |
-| Shuffle | Lists | Not supported | No option for it |
-| `getVideoLoadedFraction` | Status | Not supported | The progress bar shows no buffered part |
+| Shuffle | Lists | Tested | [youtube-api.spec.ts](../e2e/youtube-api.spec.ts): "shuffled, the video goes on, and the others follow in the new order" |
+| `getVideoLoadedFraction` | Status | Tested | [youtube-api.spec.ts](../e2e/youtube-api.spec.ts): "the buffered bar shows what YouTube has loaded" |
 | `onError` 2, 5, 100, 101, 150 | Events | Tested | [youtube-api.spec.ts](../e2e/youtube-api.spec.ts): "error ${code} is reported, and the player offers to play again" |
 | `onError` 153 | Events | Tested | [youtube-api.spec.ts](../e2e/youtube-api.spec.ts): "error 153, sent when YouTube cannot identify the page, is reported" |
 | `onAutoplayBlocked` † | Events | Tested | [youtube-api.spec.ts](../e2e/youtube-api.spec.ts): "play() is rejected when the browser blocks it, as with a file" |
