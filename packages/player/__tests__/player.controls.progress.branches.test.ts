@@ -572,3 +572,13 @@ test('pointermove reads the player root offset only once per event (no redundant
   expect(tooltip.classList.contains('op-controls__tooltip--visible')).toBe(false);
   expect(tooltip.style.left).toBe('270px'); // pos = (300 - 0) - 30 (half) = 270
 });
+
+test('the buffered bar is that of the surface, also where the media element buffers nothing', () => {
+  const p = makeCore();
+  setDuration(p.media, 100);
+  const buffered = { length: 1, start: () => 0, end: () => 40 };
+  Object.defineProperty(p.surface, 'buffered', { value: buffered, configurable: true });
+  const el = createProgressControl().create(p);
+  p.events.emit('timeupdate');
+  expect(nn(el.querySelector<HTMLProgressElement>('.op-controls__progress--buffer')).value).toBe(40);
+});

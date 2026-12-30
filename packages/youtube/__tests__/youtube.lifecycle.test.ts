@@ -1,11 +1,26 @@
 /** @jest-environment jsdom */
 
-import { Core, getCaptionTrackProvider } from '@openplayerjs/core';
+import { getCaptionTrackProvider, type Core } from '@openplayerjs/core';
 import type { YouTubeMediaEngine as Engine } from '../src/youtube';
 
 type Opts = {
   videoId: string;
-  events: { onReady: () => void; onStateChange: (e: { data: number }) => void; onAutoplayBlocked: () => void };
+  playerVars: {
+    origin?: string;
+    list?: string;
+    listType?: string;
+    playlist?: string;
+    start?: number;
+    end?: number;
+    hl?: string;
+    cc_lang_pref?: string;
+  };
+  events: {
+    onReady: () => void;
+    onError: (e: { data: number }) => void;
+    onStateChange: (e: { data: number }) => void;
+    onAutoplayBlocked: () => void;
+  };
 };
 type Track = { languageCode: string; displayName: string; vss_id?: string };
 
@@ -20,6 +35,15 @@ class FakePlayer {
   static rejectIds = false;
   tracks: Track[] = [];
   live = false;
+  loaded = 0;
+  /** Its playlist, and where it is there. */
+  list: string[] | null = null;
+  index = -1;
+  readonly playVideoAt = jest.fn();
+  readonly nextVideo = jest.fn();
+  readonly previousVideo = jest.fn();
+  readonly setShuffle = jest.fn();
+  rates = [0.25, 0.5, 1, 2];
   track: (Track & { kind: string }) | undefined;
   readonly iframe = document.createElement('iframe');
   readonly setOption = jest.fn();
@@ -55,8 +79,12 @@ class FakePlayer {
       isMuted: () => false,
       setPlaybackRate: jest.fn(),
       getPlaybackRate: () => 1,
+      getAvailablePlaybackRates: () => this.rates,
+      getVideoLoadedFraction: () => this.loaded,
       getCurrentTime: () => 0,
       getDuration: () => 300,
+      getPlaylist: () => this.list,
+      getPlaylistIndex: () => this.index,
       getVideoData: () => ({ isLive: this.live }),
       getOption: (_module: string, option: string) => (option === 'tracklist' ? this.tracks : this.track),
     });
@@ -81,11 +109,13 @@ const iframes = () => [...document.querySelectorAll<HTMLIFrameElement>('iframe')
 
 describe('YouTubeMediaEngine lifecycle', () => {
   let YouTubeMediaEngine: typeof Engine;
+  // The engine's own copy of core, with which it shares module state.
+  let IsolatedCore: typeof Core;
   let container: HTMLElement;
   let core: Core | undefined;
 
   const makeCore = (config: ConstructorParameters<typeof Core>[1] = {}) => {
-    core = new Core(container.querySelector('video')!, { plugins: [new YouTubeMediaEngine()], ...config });
+    core = new IsolatedCore(container.querySelector('video')!, { plugins: [new YouTubeMediaEngine()], ...config });
     return core;
   };
   const load = async (src: string) => {
@@ -108,6 +138,7 @@ describe('YouTubeMediaEngine lifecycle', () => {
     // The API promise is module state.
     await jest.isolateModulesAsync(async () => {
       ({ YouTubeMediaEngine } = await import('../src/youtube'));
+      ({ Core: IsolatedCore } = await import('@openplayerjs/core'));
     });
   });
 
@@ -125,6 +156,146 @@ describe('YouTubeMediaEngine lifecycle', () => {
 
     expect(iframes()).toEqual(['bbbbbbbbbbb']);
     expect(c.events.listenerCount('ui:controls:show')).toBe(1);
+  });
+
+  test.each([
+    ['https://youtu.be/aaaaaaaaaaa?t=90', 90],
+    ['https://youtu.be/aaaaaaaaaaa?si=x&t=90s', 90],
+    ['https://www.youtube.com/watch?v=aaaaaaaaaaa&t=1h2m3s', 3723],
+    ['https://www.youtube.com/watch?v=aaaaaaaaaaa&t=2m', 120],
+    ['https://www.youtube.com/embed/aaaaaaaaaaa?start=30', 30],
+    ['https://youtu.be/aaaaaaaaaaa?t=0', undefined],
+    ['https://youtu.be/aaaaaaaaaaa?t=soon', undefined],
+    [A, undefined],
+    ['aaaaaaaaaaa', undefined],
+  ])('%s starts at %s', async (src, start) => {
+    await load(src);
+    await apiLoaded();
+    expect(FakePlayer.all[0].opts.playerVars.start).toBe(start);
+  });
+
+  test.each([
+    ['https://www.youtube.com/embed/aaaaaaaaaaa?start=30&end=32', 32],
+    ['https://www.youtube.com/embed/aaaaaaaaaaa?start=30&end=20', undefined],
+    ['https://youtu.be/aaaaaaaaaaa?t=30', undefined],
+  ])('%s ends at %s', async (src, end) => {
+    win.YT = { Player: FakePlayer };
+    await load(src);
+    expect(FakePlayer.all[0].opts.playerVars.end).toBe(end);
+  });
+
+  test.each([
+    ['https://www.youtube.com/embed/aaaaaaaaaaa?hl=es&cc_lang_pref=fr', 'es', 'fr'],
+    ['https://www.youtube.com/embed/aaaaaaaaaaa', undefined, undefined],
+    ['aaaaaaaaaaa', undefined, undefined],
+  ])('%s asks for interface language %s and captions in %s', async (src, hl, captions) => {
+    win.YT = { Player: FakePlayer };
+    await load(src);
+    const { playerVars } = FakePlayer.all[0].opts;
+    expect([playerVars.hl, playerVars.cc_lang_pref]).toEqual([hl, captions]);
+  });
+
+  test('the end of the link ends the video, though it is long before its duration', async () => {
+    win.YT = { Player: FakePlayer };
+    const c = await load('https://www.youtube.com/embed/aaaaaaaaaaa?end=32');
+    const player = FakePlayer.all[0] as FakePlayer & { getCurrentTime: unknown };
+    player.ready();
+    player.playing();
+    player.getCurrentTime = () => 10;
+    player.opts.events.onStateChange({ data: 0 });
+    expect(c.state.current).toBe('playing');
+    player.getCurrentTime = () => 32;
+    player.opts.events.onStateChange({ data: 0 });
+    expect(c.state.current).toBe('ended');
+    expect(player.pauseVideo).toHaveBeenCalled();
+  });
+
+  describe('play()', () => {
+    const played = async () => {
+      win.YT = { Player: FakePlayer };
+      const c = await load(A);
+      const player = FakePlayer.all[0];
+      player.ready();
+      const outcome = jest.fn();
+      const play = () =>
+        void c.play().then(
+          () => outcome('resolved'),
+          (e: Error) => outcome(e.name)
+        );
+      play();
+      await flush();
+      expect(outcome).not.toHaveBeenCalled();
+      return { c, player, outcome, play, state: (data: number) => player.opts.events.onStateChange({ data }) };
+    };
+
+    test('is resolved once the video plays, and at once when it plays already', async () => {
+      const { player, outcome, play, state } = await played();
+      state(3);
+      await flush();
+      expect(outcome).not.toHaveBeenCalled();
+      player.playing();
+      await flush();
+      expect(outcome.mock.calls).toEqual([['resolved']]);
+      play();
+      await flush();
+      expect(outcome).toHaveBeenCalledTimes(2);
+    });
+
+    test('is rejected when the browser blocks it', async () => {
+      const { player, outcome } = await played();
+      player.opts.events.onAutoplayBlocked();
+      await flush();
+      expect(outcome.mock.calls).toEqual([['NotAllowedError']]);
+    });
+
+    test.each(['pause', 'error', 'destroy'])('does not wait forever after a %s', async (what) => {
+      const { c, player, outcome } = await played();
+      if (what === 'pause') c.pause();
+      else if (what === 'error') player.opts.events.onError({ data: 150 });
+      else c.destroy();
+      await flush();
+      expect(outcome).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  test('play() after the end is no pause, though YouTube says it paused before it plays', async () => {
+    win.YT = { Player: FakePlayer };
+    const c = await load(A);
+    const player = FakePlayer.all[0] as FakePlayer & { getCurrentTime: unknown };
+    const state = (data: number) => player.opts.events.onStateChange({ data });
+    player.ready();
+    player.playing();
+    player.getCurrentTime = () => 300;
+    state(0);
+    const onPause = jest.fn();
+    const onPlayed = jest.fn();
+    c.on('pause', onPause);
+    void c.play().then(onPlayed);
+    state(2);
+    state(3);
+    await flush();
+    expect([onPause, onPlayed].map((f) => f.mock.calls.length)).toEqual([0, 0]);
+    state(1);
+    await flush();
+    expect([onPause, onPlayed].map((f) => f.mock.calls.length)).toEqual([0, 1]);
+    // From here on a pause is one again.
+    state(2);
+    expect(onPause).toHaveBeenCalledTimes(1);
+  });
+
+  test('`loop` on the media element starts the video over', async () => {
+    const c = await load(A);
+    await apiLoaded();
+    const [player] = FakePlayer.all;
+    player.ready();
+    player.playing();
+    c.media.loop = true;
+    const ended = jest.fn();
+    c.on('ended', ended);
+    Object.assign(player, { getCurrentTime: () => 300 });
+    player.opts.events.onStateChange({ data: 0 });
+    expect(ended).not.toHaveBeenCalled();
+    expect((player as unknown as { seekTo: jest.Mock }).seekTo).toHaveBeenLastCalledWith(0, true);
   });
 
   test('mounts nothing when destroyed while the API loads', async () => {
@@ -268,7 +439,7 @@ describe('YouTubeMediaEngine lifecycle', () => {
     await flush();
     expect(c.state.current).toBe('error');
 
-    await expect(c.play()).resolves.toBeUndefined();
+    const playing = c.play();
     expect(c.state.current).toBe('waiting');
     if (!apiReady) await apiLoaded();
     await flush();
@@ -278,6 +449,8 @@ describe('YouTubeMediaEngine lifecycle', () => {
     expect(iframes()).toEqual(['aaaaaaaaaaa']);
     expect(container.childElementCount).toBe(apiReady ? children : children + 1);
     expect((player as unknown as { playVideo: jest.Mock }).playVideo).toHaveBeenCalledTimes(1);
+    player.playing();
+    await expect(playing).resolves.toBeUndefined();
   });
 
   test('reports the error again when loading fails once more, and does not retry by itself', async () => {
@@ -437,6 +610,12 @@ describe('YouTubeMediaEngine lifecycle', () => {
     expect(c.state.current).toBe('ready');
   });
 
+  test('tells YouTube the origin of the page', async () => {
+    win.YT = { Player: FakePlayer };
+    await load(A);
+    expect(FakePlayer.all[0].opts.playerVars.origin).toBe(window.location.origin);
+  });
+
   test.each([
     'https://www.youtube.com/embed/videoseries?list=PLabc',
     'https://www.youtube.com/embed/live_stream?channel=UCabc',
@@ -445,6 +624,202 @@ describe('YouTubeMediaEngine lifecycle', () => {
     'live_stream',
   ])('refuses %s, which names no video', (src) => {
     expect(new YouTubeMediaEngine().canPlay({ src })).toBe(false);
+  });
+
+  test('what has loaded, and the speeds there are, come from YouTube', async () => {
+    win.YT = { Player: FakePlayer };
+    const c = await load(A);
+    expect([c.surface.buffered, c.surface.playbackRates]).toEqual([null, []]);
+    FakePlayer.all[0].ready();
+    expect(c.surface.buffered).toBeNull();
+    FakePlayer.all[0].loaded = 0.5;
+    const buffered = c.surface.buffered!;
+    expect([buffered.length, buffered.start(0), buffered.end(0)]).toEqual([1, 0, 150]);
+    expect(c.surface.playbackRates).toEqual([0.25, 0.5, 1, 2]);
+  });
+
+  describe('playlists', () => {
+    const LIST = 'https://www.youtube.com/playlist?list=PLabc';
+    const state = (data: number) => FakePlayer.all[0].opts.events.onStateChange({ data });
+    const at = (index: number) => {
+      FakePlayer.all[0].index = index;
+      state(1);
+    };
+    const open = async (src: string, playlist = true) => {
+      win.YT = { Player: FakePlayer };
+      const engine = new YouTubeMediaEngine({ playlist });
+      const c = makeCore({ plugins: [engine] });
+      const seen: string[] = [];
+      for (const name of ['play', 'pause', 'ended'] as const) c.on(name, () => seen.push(name));
+      c.src = src;
+      await flush();
+      return { c, engine, seen, player: FakePlayer.all[0] };
+    };
+    const playing = async (src = LIST) => {
+      const t = await open(src);
+      Object.assign(t.player, { list: ['aaaaaaaaaaa', 'bbbbbbbbbbb', 'ccccccccccc'], index: 0 });
+      t.player.ready();
+      void t.c.play();
+      state(1);
+      t.seen.length = 0;
+      return t;
+    };
+
+    test.each([
+      [LIST, undefined, { listType: 'playlist', list: 'PLabc' }],
+      ['https://www.youtube.com/embed/videoseries?list=PLabc', undefined, { listType: 'playlist', list: 'PLabc' }],
+      [`${A}&list=PLabc`, 'aaaaaaaaaaa', { listType: 'playlist', list: 'PLabc' }],
+      [
+        'https://www.youtube.com/embed/aaaaaaaaaaa?playlist=bbbbbbbbbbb,nope,ccccccccccc',
+        'aaaaaaaaaaa',
+        { playlist: 'aaaaaaaaaaa,bbbbbbbbbbb,ccccccccccc' },
+      ],
+    ])('%s is one with the option', async (src, videoId, playerVars) => {
+      expect(new YouTubeMediaEngine({ playlist: true }).canPlay({ src })).toBe(true);
+      const { player } = await open(src);
+      expect(player.opts.videoId).toBe(videoId);
+      expect(player.opts.playerVars).toMatchObject(playerVars);
+    });
+
+    test('without the option only the video of the link plays', async () => {
+      expect(new YouTubeMediaEngine().canPlay({ src: LIST })).toBe(false);
+      const { player, engine } = await open(`${A}&list=PLabc`, false);
+      expect(player.opts.playerVars).not.toHaveProperty('list');
+      player.ready();
+      expect(engine.getPlaylist()).toEqual([]);
+      engine.nextVideo();
+      expect(player.playVideoAt).not.toHaveBeenCalled();
+    });
+
+    test('next, previous and any other video, without a pause nobody asked for', async () => {
+      const { engine, player, seen } = await playing();
+      expect(engine.getPlaylist()).toHaveLength(3);
+      engine.nextVideo();
+      expect(player.playVideoAt).toHaveBeenLastCalledWith(1);
+      state(2);
+      at(1);
+      expect(engine.getPlaylistIndex()).toBe(1);
+      engine.playVideoAt(2);
+      at(2);
+      engine.previousVideo();
+      expect(player.playVideoAt).toHaveBeenLastCalledWith(1);
+      expect(seen).toEqual([]);
+    });
+
+    test('there is nothing before the first and after the last, unless it loops', async () => {
+      const { c, engine, player } = await playing();
+      engine.previousVideo();
+      engine.playVideoAt(7);
+      expect(player.playVideoAt).not.toHaveBeenCalled();
+      c.media.loop = true;
+      engine.previousVideo();
+      expect(player.playVideoAt).toHaveBeenLastCalledWith(2);
+    });
+
+    test('the duration is that of the video it went on to by itself', async () => {
+      const { c, player } = await playing();
+      Object.assign(player, { getDuration: () => 60 });
+      at(1);
+      expect(c.duration).toBe(60);
+    });
+
+    test('the position is that of the next video at once, also from a paused one', async () => {
+      const { c, engine, player } = await playing();
+      Object.assign(player, { getCurrentTime: () => 42 });
+      jest.advanceTimersByTime(300);
+      expect(c.currentTime).toBe(42);
+      state(2);
+      engine.nextVideo();
+      Object.assign(player, { getCurrentTime: () => 0 });
+      at(1);
+      expect(c.currentTime).toBe(0);
+    });
+
+    test('it ends after the last video, and play() starts over with the first', async () => {
+      const { c, player, seen } = await playing();
+      at(2);
+      Object.assign(player, { getCurrentTime: () => 300 });
+      state(0);
+      expect(seen).toEqual(['ended']);
+      void c.play();
+      expect(player.playVideoAt).toHaveBeenLastCalledWith(0);
+      at(0);
+      expect(seen).toEqual(['ended', 'play']);
+    });
+
+    test('sent back to 0 at its end, as the replay button does, it starts over with the first too', async () => {
+      const { c, engine, player } = await playing();
+      at(2);
+      Object.assign(player, { getCurrentTime: () => 300 });
+      state(0);
+      c.currentTime = 0;
+      expect(player.playVideoAt).not.toHaveBeenCalled();
+      expect(engine.getPlaylistIndex()).toBe(0);
+      void c.play();
+      expect(player.playVideoAt).toHaveBeenLastCalledWith(0);
+    });
+
+    test('with the loop attribute it starts over by itself', async () => {
+      const { c, player, seen } = await playing();
+      c.media.loop = true;
+      at(2);
+      state(0);
+      expect(player.playVideoAt).toHaveBeenLastCalledWith(0);
+      expect(seen).toEqual([]);
+    });
+
+    test('shuffled before it is ready, it is once it can be, and so is the next one', async () => {
+      const { c, engine, player } = await open(LIST);
+      engine.setShuffle(true);
+      expect(player.setShuffle).not.toHaveBeenCalled();
+      player.ready();
+      expect(player.setShuffle.mock.calls).toEqual([[true]]);
+      c.src = 'https://www.youtube.com/playlist?list=PLother';
+      await flush();
+      FakePlayer.all[1].ready();
+      expect(FakePlayer.all[1].setShuffle.mock.calls).toEqual([[true]]);
+    });
+
+    test('until YouTube tells the shuffled order, next and previous are left to it', async () => {
+      const { engine, player } = await playing();
+      engine.setShuffle(true);
+      engine.previousVideo();
+      engine.nextVideo();
+      expect(player.previousVideo).toHaveBeenCalledTimes(1);
+      expect(player.nextVideo).toHaveBeenCalledTimes(1);
+      expect(player.playVideoAt).not.toHaveBeenCalled();
+      player.list = ['ccccccccccc', 'aaaaaaaaaaa', 'bbbbbbbbbbb'];
+      at(1);
+      engine.nextVideo();
+      expect(player.playVideoAt).toHaveBeenLastCalledWith(2);
+    });
+
+    test('a new place in the order is no new video', async () => {
+      const { c, engine, player } = await playing();
+      const times = jest.fn();
+      engine.setShuffle(true);
+      state(2);
+      c.on('timeupdate', times);
+      player.list = ['ccccccccccc', 'aaaaaaaaaaa', 'bbbbbbbbbbb'];
+      at(1);
+      expect(times).not.toHaveBeenCalled();
+      at(2);
+      expect(times).toHaveBeenCalledTimes(1);
+    });
+
+    test('without a playlist there is nothing to shuffle', async () => {
+      const { engine, player } = await open(A);
+      player.ready();
+      engine.setShuffle(true);
+      expect(player.setShuffle).not.toHaveBeenCalled();
+    });
+
+    test('an ad that has the playback is left alone', async () => {
+      const { c, engine, player } = await playing();
+      c.leases.acquire('playback', 'ads');
+      engine.nextVideo();
+      expect(player.playVideoAt).not.toHaveBeenCalled();
+    });
   });
 
   test.each([
@@ -491,7 +866,7 @@ describe('YouTubeMediaEngine lifecycle', () => {
   test('stops waiting when the browser blocks playback, and plays on the next play()', async () => {
     win.YT = { Player: FakePlayer };
     const c = await load(A);
-    void c.play();
+    void c.play().catch(() => undefined);
     const player = FakePlayer.all[0];
     player.ready();
     player.opts.events.onStateChange({ data: 3 });

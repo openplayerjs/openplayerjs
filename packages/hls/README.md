@@ -100,6 +100,8 @@ new HlsMediaEngine({
 ```
 
 `autoStartLoad` follows the element's `preload` and `autoplay` unless you set it. With `false`, loading starts on play.
+A start time in the address (`stream.m3u8#t=90`) works as with a file. `startPosition` wins over it.
+With an end too (`#t=90,120`), playback pauses there once.
 `autoStartLoad` and `startPosition` apply to the content only, not to HLS ad creatives.
 
 ---

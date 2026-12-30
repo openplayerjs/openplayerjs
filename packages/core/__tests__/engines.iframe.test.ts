@@ -23,6 +23,7 @@ class MockAdapter implements IframeMediaAdapter {
   readonly setPlaybackRateFn = jest.fn();
   getCurrentTimeFn = jest.fn(() => 0);
   getDurationFn = jest.fn(() => 0);
+  getPlaybackRate?: () => number;
 
   mount = this.mountFn;
   destroy = this.destroyFn;
@@ -619,14 +620,75 @@ describe('IframeMediaSurface lifecycle regressions', () => {
     const { adapter, surface } = makeSurface();
     surface.currentTime = 30;
     adapter.emit('ready');
-    surface.currentTime = 60;
     adapter.seekToFn.mockClear();
+    surface.currentTime = 60;
+    // The video is still only cued.
+    expect(adapter.seekToFn).not.toHaveBeenCalled();
+    expect(surface.currentTime).toBe(60);
 
     adapter.emit('state', 'playing');
-    expect(adapter.seekToFn).not.toHaveBeenCalled();
+    expect(adapter.seekToFn.mock.calls).toEqual([[60]]);
+
+    surface.currentTime = 90;
+    expect(adapter.seekToFn).toHaveBeenLastCalledWith(90);
   });
 
-  test('seeking back after the end leaves the ended state and accepts playing', () => {
+  test('a position past either end is that end', () => {
+    const { adapter, surface } = makeSurface();
+    surface.currentTime = 1000;
+    adapter.getDurationFn.mockReturnValue(100);
+    adapter.emit('ready');
+    adapter.emit('state', 'playing');
+    expect(adapter.seekToFn).toHaveBeenLastCalledWith(100);
+
+    surface.currentTime = -5;
+    expect(adapter.seekToFn).toHaveBeenLastCalledWith(0);
+    surface.currentTime = 1000;
+    expect(adapter.seekToFn).toHaveBeenLastCalledWith(100);
+    expect(surface.currentTime).toBe(100);
+  });
+
+  test('a seek reports the position it reached, also while paused', async () => {
+    const { surface } = makeSurface();
+    const seen: string[] = [];
+    for (const name of ['seeking', 'timeupdate', 'seeked'] as const) surface.on(name, () => seen.push(name));
+    surface.currentTime = 30;
+    await Promise.resolve();
+    expect(seen).toEqual(['seeking', 'timeupdate', 'seeked']);
+  });
+
+  test('playing on after buffering is not another `play`, but playing after a pause is', () => {
+    const { adapter, surface } = makeSurface();
+    const seen: string[] = [];
+    for (const name of ['play', 'playing', 'waiting', 'pause'] as const) surface.on(name, () => seen.push(name));
+    for (const state of ['playing', 'buffering', 'playing', 'paused', 'playing'] as const) adapter.emit('state', state);
+    expect(seen).toEqual(['play', 'playing', 'waiting', 'playing', 'pause', 'play', 'playing']);
+  });
+
+  test.each(['state', 'event'])('`loop` starts over at the end reported by %s, without `ended`', (how) => {
+    const adapter = new MockAdapter();
+    let loop = true;
+    const surface = new IframeMediaSurface(adapter, { loop: () => loop });
+    const ended = jest.fn();
+    surface.on('ended', ended);
+    const end = () => (how === 'state' ? adapter.emit('state', 'ended') : adapter.emit('ended'));
+    adapter.emit('durationchange', 100);
+    adapter.emit('state', 'playing');
+    adapter.emit('timeupdate', 100);
+    end();
+    expect(adapter.seekToFn).toHaveBeenLastCalledWith(0);
+    expect(adapter.playFn).toHaveBeenCalledTimes(1);
+    expect(adapter.pauseFn).not.toHaveBeenCalled();
+    expect([surface.paused, surface.ended, ended.mock.calls.length]).toEqual([false, false, 0]);
+
+    // Turned off while it plays.
+    loop = false;
+    adapter.emit('timeupdate', 100);
+    end();
+    expect(ended).toHaveBeenCalledTimes(1);
+  });
+
+  test('seeking back after the end leaves the ended state, and stays paused until play()', () => {
     const { adapter, surface } = makeSurface();
     adapter.emit('durationchange', 100);
     adapter.emit('state', 'playing');
@@ -642,9 +704,57 @@ describe('IframeMediaSurface lifecycle regressions', () => {
 
     surface.currentTime = 10;
     expect(surface.ended).toBe(false);
+    // What YouTube does on such a seek. Native media stays paused.
+    const events: string[] = [];
+    for (const e of ['play', 'playing', 'pause', 'waiting'] as const) surface.on(e, () => events.push(e));
+    adapter.pauseFn.mockClear();
+    adapter.emit('state', 'buffering');
+    adapter.emit('state', 'playing');
+    expect(adapter.pauseFn).toHaveBeenCalledTimes(1);
+    adapter.emit('state', 'paused');
+    expect(surface.paused).toBe(true);
+    expect(events).toEqual([]);
+
+    void surface.play();
     adapter.emit('state', 'playing');
     expect(surface.paused).toBe(false);
-    expect(onPlaying).toHaveBeenCalledTimes(1);
+    expect(events).toEqual(['play', 'playing']);
+  });
+
+  test('a seek while paused that buffers is no `waiting`, nor another `pause`', () => {
+    const { adapter, surface } = makeSurface();
+    const events: string[] = [];
+    for (const e of ['pause', 'waiting'] as const) surface.on(e, () => events.push(e));
+    adapter.emit('state', 'playing');
+    adapter.emit('state', 'paused');
+    surface.currentTime = 50;
+    adapter.emit('state', 'buffering');
+    adapter.emit('state', 'paused');
+    expect(events).toEqual(['pause']);
+
+    void surface.play();
+    adapter.emit('state', 'buffering');
+    adapter.emit('state', 'paused');
+    expect(events).toEqual(['pause', 'waiting', 'pause']);
+  });
+
+  test('a speed set while paused is read back, as the provider may have refused it', () => {
+    jest.useFakeTimers();
+    const { adapter, surface } = makeSurface();
+    adapter.getPlaybackRate = () => 2;
+    adapter.emit('ready');
+    adapter.emit('state', 'playing');
+    adapter.emit('state', 'paused');
+    surface.playbackRate = 5;
+    expect(surface.playbackRate).toBe(5);
+    jest.advanceTimersByTime(300);
+    expect(surface.playbackRate).toBe(2);
+
+    surface.playbackRate = 5;
+    surface.destroy();
+    jest.advanceTimersByTime(300);
+    expect(surface.playbackRate).toBe(5);
+    jest.useRealTimers();
   });
 
   test('ended is accepted when the last poll is stale but the adapter is at the end', () => {
@@ -797,5 +907,18 @@ describe('IframeMediaSurface – play and pause while the provider loads', () =>
     void surface.play();
     report(adapter);
     expect(surface.paused).toBe(true);
+  });
+});
+
+describe('IframeMediaSurface: what the provider may tell', () => {
+  test('its buffer and speeds are those of the adapter, or unknown', () => {
+    const adapter: IframeMediaAdapter = new MockAdapter();
+    const surface = new IframeMediaSurface(adapter);
+    expect([surface.buffered, surface.playbackRates]).toEqual([null, undefined]);
+    const buffered = { length: 1, start: () => 0, end: () => 5 };
+    adapter.getBuffered = () => buffered;
+    adapter.getAvailablePlaybackRates = () => [1, 2];
+    expect(surface.buffered).toBe(buffered);
+    expect(surface.playbackRates).toEqual([1, 2]);
   });
 });

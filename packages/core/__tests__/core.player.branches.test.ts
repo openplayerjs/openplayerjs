@@ -208,6 +208,64 @@ describe('core/player branches', () => {
     p.destroy();
   });
 
+  describe('pause() before anything has loaded', () => {
+    const autoplaying = () => {
+      const media = document.createElement('video');
+      media.src = 'https://example.com/v.mp4';
+      media.autoplay = true;
+      media.play = jest.fn(async () => undefined);
+      document.body.append(media);
+      return media;
+    };
+    const settle = async () => {
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+    };
+
+    test('calls autoplay off, until the player is destroyed', async () => {
+      const media = autoplaying();
+      const p = new Core(media);
+      const onPlay = jest.fn();
+      p.events.on('cmd:play', onPlay);
+      p.pause();
+      await settle();
+      expect(p.state.current).not.toBe('idle');
+      expect(media.autoplay).toBe(false);
+      expect(onPlay).not.toHaveBeenCalled();
+      p.destroy();
+      expect(media.autoplay).toBe(true);
+    });
+
+    test('without it, autoplay goes on, and the next player on the element gets it too', async () => {
+      const media = autoplaying();
+      for (let i = 0; i < 2; i++) {
+        const p = new Core(media);
+        const onPlay = jest.fn();
+        p.events.on('cmd:play', onPlay);
+        await settle();
+        expect(onPlay).toHaveBeenCalledTimes(1);
+        p.destroy();
+      }
+    });
+
+    test('pauses an element that the page was playing', async () => {
+      const media = autoplaying();
+      media.autoplay = false;
+      let paused = false;
+      Object.defineProperty(media, 'paused', { get: () => paused, configurable: true });
+      media.pause = jest.fn(() => {
+        paused = true;
+      });
+      const p = new Core(media);
+      const onPlay = jest.fn();
+      p.events.on('cmd:play', onPlay);
+      p.pause();
+      await settle();
+      expect(media.pause).toHaveBeenCalled();
+      expect(onPlay).not.toHaveBeenCalled();
+      p.destroy();
+    });
+  });
+
   test('addCaptions appends a track element with all optional properties set', () => {
     const media = document.createElement('video');
     document.body.appendChild(media);

@@ -248,7 +248,7 @@ describe('ad-blocker detection', () => {
     });
     t.ctx.events.emit('cmd:play');
     await flush(60);
-    expect(vastGetMock).toHaveBeenCalledWith(house);
+    expect(vastGetMock).toHaveBeenCalledWith(house, expect.anything());
     expect(t.errors).toEqual([]);
   });
 

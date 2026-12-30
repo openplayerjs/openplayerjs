@@ -27,6 +27,15 @@ export const NON_LINEAR_DISMISS_MAX_WAIT_S = 30;
 /** Longest (seconds) a SIMID creative can keep a linear ad up after its media ends (`simidMaxExtension`). */
 export const SIMID_MAX_EXTENSION_S = 30;
 
+/** How long (seconds) an end-card stays up unless the viewer closes it (`endCardDuration`). */
+export const END_CARD_DURATION_S = 10;
+
+// ─── Viewability ──────────────────────────────────────────────────────────────
+
+/** How long half of the ad must be on screen to count as viewable (MRC), for a video and for a banner. */
+export const VIEWABLE_VIDEO_MS = 2000;
+export const VIEWABLE_DISPLAY_MS = 1000;
+
 // ─── SIMID ────────────────────────────────────────────────────────────────────
 
 /** Default iframe width (px) used as fallback when DOM layout is unavailable. */
@@ -34,6 +43,13 @@ export const SIMID_DEFAULT_WIDTH_PX = 640;
 
 /** Default iframe height (px) used as fallback when DOM layout is unavailable. */
 export const SIMID_DEFAULT_HEIGHT_PX = 360;
+
+/** VAST's codes for a companion that is not shown. The ad plays on. */
+export const COMPANION_ERRORS = {
+  601: 'Companion is wider than its slot',
+  603: 'Companion failed to load',
+  604: 'No supported companion resource',
+} as const;
 
 /** How long a finished ad waits for its SIMID creative to acknowledge before unloading it. */
 export const SIMID_UNLOAD_TIMEOUT_MS = 500;

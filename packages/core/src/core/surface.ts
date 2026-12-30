@@ -16,6 +16,15 @@ export type MediaSurfaceEventMap = {
   pause: void;
   volumechange: void;
   ratechange: void;
+  progress: void;
+  suspend: void;
+  stalled: void;
+  abort: void;
+  emptied: void;
+  loadeddata: void;
+  canplay: void;
+  canplaythrough: void;
+  resize: void;
 };
 
 export type MediaSurfaceEvent = keyof MediaSurfaceEventMap;
@@ -33,6 +42,10 @@ export type MediaSurface = {
   volume: number;
   muted: boolean;
   playbackRate: number;
+  /** What has loaded, as on a media element. `null` when the provider does not tell. */
+  readonly buffered?: TimeRanges | null;
+  /** The speeds the media can play at, when they are limited. */
+  readonly playbackRates?: readonly number[];
   paused: boolean;
   ended: boolean;
   load?(source?: { src: string; type?: string }): void | Promise<void>;
@@ -95,6 +108,10 @@ export class HtmlMediaSurface implements MediaSurface {
     this.media.playbackRate = value;
   }
 
+  get buffered(): TimeRanges {
+    return this.media.buffered;
+  }
+
   get paused(): boolean {
     return this.media.paused;
   }
@@ -141,8 +158,22 @@ export class HtmlMediaSurface implements MediaSurface {
   }
 }
 
+/** How the loading of a media element goes. Nothing in the player depends on them. */
+const LOADING_EVENTS = [
+  'progress',
+  'suspend',
+  'stalled',
+  'abort',
+  'emptied',
+  'loadeddata',
+  'canplay',
+  'canplaythrough',
+  'resize',
+] as const;
+
 export function bridgeSurfaceEvents(surface: MediaSurface, events: EventBus): (() => void)[] {
   return [
+    ...LOADING_EVENTS.map((event) => surface.on(event, () => events.emit(event), EVENT_OPTIONS)),
     surface.on('loadstart', () => events.emit('loadstart'), EVENT_OPTIONS),
     surface.on('loadedmetadata', () => events.emit('loadedmetadata'), EVENT_OPTIONS),
     surface.on('durationchange', () => events.emit('durationchange'), EVENT_OPTIONS),

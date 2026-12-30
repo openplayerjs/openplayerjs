@@ -139,7 +139,12 @@ export class SettingsControl extends BaseControl {
         if (isAdActive(core)) return null;
 
         const { speed, labels: resolvedLabels } = resolveUIConfig(this.core);
-        const rates = speed.rates;
+        const available = core.surface?.playbackRates;
+        // By their range: YouTube also plays at speeds between those it lists.
+        const rates = available?.length
+          ? speed.rates.filter((r) => r >= Math.min(...available) && r <= Math.max(...available))
+          : speed.rates;
+        if (available?.length === 1) return null;
         const current = core.playbackRate || 1;
         const rateLabel = (r: number) => (r === 1 ? resolvedLabels.speedNormal : `${r}x`);
         const matched = rates.find((r) => Math.abs(current - r) < 1e-6);
@@ -164,6 +169,11 @@ export class SettingsControl extends BaseControl {
     // Re-render on readiness (tracks/rates may appear)
     this.onPlayer('loadedmetadata', () => {
       if (this.isOpen) this.render();
+      else this.listAvailable();
+    });
+    // The videos of a playlist can differ in speeds.
+    this.onPlayer('playing', () => {
+      if (!this.isOpen) this.listAvailable();
     });
 
     return this.root;

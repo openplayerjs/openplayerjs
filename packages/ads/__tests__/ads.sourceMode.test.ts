@@ -227,12 +227,12 @@ describe('AdsPlugin – adSourcesMode: waterfall', () => {
     const adVideo = await waitForAdVideo();
 
     // First source should have been called
-    expect(vastGetMock).toHaveBeenCalledWith('https://ad1.example.com/vast');
+    expect(vastGetMock).toHaveBeenCalledWith('https://ad1.example.com/vast', expect.anything());
     // Ad video should be mounted
     expect(adVideo).not.toBeNull();
 
     // Second source should NOT have been called (first succeeded)
-    expect(vastGetMock).not.toHaveBeenCalledWith('https://ad2.example.com/vast');
+    expect(vastGetMock).not.toHaveBeenCalledWith('https://ad2.example.com/vast', expect.anything());
   });
 
   test('falls back to second source when first returns no ads', async () => {
@@ -255,8 +255,8 @@ describe('AdsPlugin – adSourcesMode: waterfall', () => {
     const adVideo = await waitForAdVideo();
 
     // Both sources tried
-    expect(vastGetMock).toHaveBeenCalledWith('https://ad1.example.com/vast');
-    expect(vastGetMock).toHaveBeenCalledWith('https://ad2.example.com/vast');
+    expect(vastGetMock).toHaveBeenCalledWith('https://ad1.example.com/vast', expect.anything());
+    expect(vastGetMock).toHaveBeenCalledWith('https://ad2.example.com/vast', expect.anything());
 
     // Ad video from second source should be mounted
     expect(adVideo).not.toBeNull();
@@ -283,9 +283,9 @@ describe('AdsPlugin – adSourcesMode: waterfall', () => {
     // Flush all promises for 3 sources (each request is raced against adRequestTimeout)
     for (let i = 0; i < 15; i++) await Promise.resolve();
 
-    expect(vastGetMock).toHaveBeenCalledWith('https://ad1.example.com/vast');
-    expect(vastGetMock).toHaveBeenCalledWith('https://ad2.example.com/vast');
-    expect(vastGetMock).toHaveBeenCalledWith('https://ad3.example.com/vast');
+    expect(vastGetMock).toHaveBeenCalledWith('https://ad1.example.com/vast', expect.anything());
+    expect(vastGetMock).toHaveBeenCalledWith('https://ad2.example.com/vast', expect.anything());
+    expect(vastGetMock).toHaveBeenCalledWith('https://ad3.example.com/vast', expect.anything());
 
     // Plugin should not be in active state after all sources exhausted
     expect((plugin as unknown as AdsPluginInternals).active).toBe(false);
@@ -311,8 +311,8 @@ describe('AdsPlugin – adSourcesMode: waterfall', () => {
     ctx.events.emit('cmd:play');
     const adVideo = await waitForAdVideo();
 
-    expect(vastGetMock).toHaveBeenCalledWith('https://failing.example.com/vast');
-    expect(vastGetMock).toHaveBeenCalledWith('https://working.example.com/vast');
+    expect(vastGetMock).toHaveBeenCalledWith('https://failing.example.com/vast', expect.anything());
+    expect(vastGetMock).toHaveBeenCalledWith('https://working.example.com/vast', expect.anything());
     expect(adVideo).not.toBeNull();
   });
 
@@ -530,7 +530,7 @@ describe('AdsPlugin – adSourcesMode: playlist', () => {
     ctx.events.emit('cmd:play');
     const adVideo = await waitForAdVideo();
 
-    expect(vastGetMock).toHaveBeenCalledWith('https://ad1.example.com/vast');
+    expect(vastGetMock).toHaveBeenCalledWith('https://ad1.example.com/vast', expect.anything());
     expect(adVideo).not.toBeNull();
   });
 
@@ -579,7 +579,7 @@ describe('AdsPlugin – adSourcesMode: playlist', () => {
     // Allow first break to fail and second to be attempted
     for (let i = 0; i < 15; i++) await Promise.resolve();
 
-    expect(vastGetMock).toHaveBeenCalledWith('https://ad1.example.com/vast');
-    expect(vastGetMock).toHaveBeenCalledWith('https://ad2.example.com/vast');
+    expect(vastGetMock).toHaveBeenCalledWith('https://ad1.example.com/vast', expect.anything());
+    expect(vastGetMock).toHaveBeenCalledWith('https://ad2.example.com/vast', expect.anything());
   });
 });

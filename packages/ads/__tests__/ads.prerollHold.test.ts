@@ -93,6 +93,8 @@ test('a new source is not held for the pre-roll of the old one', async () => {
   t.bus.emit('source:set', 'next.mp4');
   t.plugin.resolvedBreaks = [];
   t.media.currentTime = 5;
+  Object.defineProperty(t.media, 'paused', { value: false, configurable: true });
+  t.bus.emit('playing');
   t.bus.emit('cmd:play');
   await flush();
   expect(t.contentPlays()).toBe(true);
@@ -128,6 +130,7 @@ describe('a non-linear ad over the content', () => {
     const t = setup({ breaks: [nonLinear(5)] });
     await t.contentAt(5);
     await t.plugin.playAds('https://ads.test/manual');
+    await flush();
     expect(t.payloads('ads:impression')).toHaveLength(2);
     expect(t.commands()).toEqual([]);
   });

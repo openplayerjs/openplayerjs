@@ -13,6 +13,25 @@ async function flushMicrotasks() {
 }
 
 describe('UI autoplay unmute affordance', () => {
+  test('a pause() right after the player is created calls autoplay off', async () => {
+    const v = document.createElement('video');
+    v.src = 'https://example.com/video.mp4';
+    v.autoplay = true;
+    v.play = jest.fn(async () => undefined);
+    document.body.appendChild(v);
+    const p = new Core(v, { plugins: [] });
+    createUI(p, p.media, []);
+    p.pause();
+    await flushMicrotasks();
+    p.events.emit('loadedmetadata');
+    await flushMicrotasks();
+
+    expect(v.play).not.toHaveBeenCalled();
+    expect(p.muted).toBe(false);
+    p.destroy();
+    document.body.innerHTML = '';
+  });
+
   test('renders unmute button when autoplay requires muted and custom UI is used', async () => {
     const v = document.createElement('video') as HTMLVideoElement & {
       play: jest.Mock<Promise<void>, []>;

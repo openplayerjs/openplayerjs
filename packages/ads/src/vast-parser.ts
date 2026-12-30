@@ -8,6 +8,7 @@ import type {
   VastParsed,
   XmlNonLinearItem,
 } from './types';
+import { applyRequestMacros } from './ad-tag';
 
 /** A namespace-aware DOM query root. `ParentNode` alone lacks `getElementsByTagName*` in the TS lib. */
 type DOMQuerier = ParentNode & {
@@ -38,7 +39,7 @@ export async function getVastXmlText(input: VastInput): Promise<string> {
       return String(input.value);
     }
   }
-  const res = await fetch(input.value);
+  const res = await fetch(applyRequestMacros(input.value));
   if (!res.ok) throw new Error(`VAST request failed: ${res.status}`);
   return res.text();
 }
@@ -280,6 +281,48 @@ export function extractSimidUrl(creative: VastParsed, rawDoc?: XMLDocument | nul
  * Extracts AdVerification entries from a parsed VAST response or raw XMLDocument.
  * Returns an array of verification resources usable by OmidSession.
  */
+const isOmid = (framework: unknown): boolean => !framework || /^omid$/i.test(String(framework).trim());
+
+/** The script of a parsed `<Verification>` that OMID can run in a browser. `docs`: the responses it may come from. */
+function omidScriptOf(verification: VastParsed, docs: XMLDocument[]): AdVerification | undefined {
+  const [parsed] = extractAdVerifications({ ads: [{ adVerifications: [verification] }] });
+  if (!parsed) return undefined;
+
+  // vast-client keeps the last resource only, and not of which kind it was.
+  const written = docs
+    .flatMap((doc) => Array.from(doc.getElementsByTagNameNS('*', 'Verification')))
+    .map((el) => Array.from(el.children))
+    .find((children) =>
+      children.some((c) => /Resource$/.test(c.localName) && (c.textContent || '').trim() === parsed.scriptUrl)
+    );
+  if (written) {
+    const scripts = written.filter(
+      (c) => c.localName === 'JavaScriptResource' && c.textContent?.trim() && isOmid(c.getAttribute('apiFramework'))
+    );
+    // In a browser, VAST prefers the one that was made for it.
+    const script = scripts.find((c) => c.getAttribute('browserOptional') === 'false') ?? scripts[0];
+    return script && { ...parsed, scriptUrl: script.textContent!.trim() };
+  }
+
+  // Only an `ExecutableResource` has a type.
+  return verification.type || !isOmid(verification.apiFramework) ? undefined : parsed;
+}
+
+/** The verifications of an ad that OMID can run, each with what it was made of, and the others. */
+export function sortAdVerifications(
+  ad: VastParsed,
+  docs: XMLDocument[]
+): { runnable: { script: AdVerification; verification: VastParsed }[]; others: VastParsed[] } {
+  const runnable: { script: AdVerification; verification: VastParsed }[] = [];
+  const others: VastParsed[] = [];
+  for (const verification of (ad?.adVerifications ?? []) as VastParsed[]) {
+    const script = omidScriptOf(verification, docs);
+    if (script) runnable.push({ script, verification });
+    else others.push(verification);
+  }
+  return { runnable, others };
+}
+
 export function extractAdVerifications(parsed: VastParsed, rawDoc?: XMLDocument | Element | null): AdVerification[] {
   const out: AdVerification[] = [];
 
@@ -389,8 +432,13 @@ export function collectUnplayableLinearAds(
 }
 
 /** Ads without a sequence come last. Equal ones keep the order they have in the document (the sort is stable). */
-function bySequence(a: PodAd, b: PodAd): number {
+export function bySequence(a: PodAd, b: PodAd): number {
   return (a.sequence ?? Number.MAX_SAFE_INTEGER) - (b.sequence ?? Number.MAX_SAFE_INTEGER);
+}
+
+export function sequenceOf(ad: VastParsed): number | undefined {
+  const sequence = Number(ad?.sequence || ad?.attributes?.sequence || undefined);
+  return Number.isFinite(sequence) ? sequence : undefined;
 }
 
 export function collectPodAds(parsed: VastParsed, preferredMediaTypes: string[], env?: MediaFileEnv): PodAd[] {
@@ -399,8 +447,7 @@ export function collectPodAds(parsed: VastParsed, preferredMediaTypes: string[],
 
   for (const ad of ads) {
     const creatives = ad?.creatives || ad?.Creatives || [];
-    const seqRaw = ad?.sequence || ad?.attributes?.sequence || undefined;
-    const seq = seqRaw != null ? Number(seqRaw) : undefined;
+    const sequence = sequenceOf(ad);
 
     for (let cidx = 0; cidx < creatives.length; cidx++) {
       const creative = creatives[cidx];
@@ -423,7 +470,7 @@ export function collectPodAds(parsed: VastParsed, preferredMediaTypes: string[],
         ad,
         creative,
         mediaFile: mf,
-        sequence: Number.isFinite(seq) ? seq : undefined,
+        sequence,
         creativeIndex: cidx,
         skipOffset,
         companions: Array.isArray(companions) ? companions : undefined,
@@ -499,7 +546,25 @@ export function extractSimidNonLinear(nl: VastParsed): { url: string; adParamete
   return { url, adParameters: String((typeof params === 'object' ? params?.value : params) ?? '') };
 }
 
-type NonLinearResource =
+const isTrue = (value: string | null): boolean => /^(true|1)$/i.test(value?.trim() ?? '');
+
+/**
+ * Whether a non-linear ad may lose its proportions when it is scaled: only if it says so. vast-client gives `false`
+ * for a `maintainAspectRatio` that is not there too, so the responses are asked.
+ */
+export function mayStretch(nl: VastParsed, responses: string[]): boolean {
+  const resource = displayResource(nl) ?? extractSimidNonLinear(nl);
+  if (nl?.maintainAspectRatio !== false || !resource) return false;
+  const content = 'url' in resource ? resource.url : resource.html;
+  return responses
+    .flatMap((xml) => Array.from(toXmlDocument(xml).getElementsByTagNameNS('*', 'NonLinear')))
+    .some(
+      (el) =>
+        el.textContent?.includes(content) && /^(false|0)$/i.test(el.getAttribute('maintainAspectRatio')?.trim() ?? '')
+    );
+}
+
+export type DisplayResource =
   { kind: 'image'; url: string } | { kind: 'iframe'; url: string } | { kind: 'html'; html: string };
 
 /** Script, Flash or HTML in a `<StaticResource>` (VPAID, mostly): an `<img>` cannot show it. */
@@ -511,18 +576,24 @@ function isImageResource(url: string, type: unknown): boolean {
   return !/\.(js|swf|html?)(?:[?#]|$)/i.test(url);
 }
 
-/** What a non-linear ad shows, its image first; undefined when it has nothing the player can display. */
-export function nonLinearResource(nl: VastParsed): NonLinearResource | undefined {
+/** What a non-linear ad, companion or icon shows, its image first; undefined when it has nothing the player can display. */
+export function displayResource(nl: VastParsed): DisplayResource | undefined {
   const first = (v: VastParsed) => (Array.isArray(v) ? v[0] : v);
   const urlOf = (v: VastParsed) => v?.url || v?.uri || v?.value || v;
 
-  const image = first(nl?.staticResource ?? nl?.StaticResource ?? nl?.staticResources ?? nl?.StaticResources);
-  if (image) {
+  const statics = nl?.staticResource ?? nl?.StaticResource ?? nl?.staticResources ?? nl?.StaticResources;
+  for (const image of Array.isArray(statics) ? statics : [statics]) {
+    if (!image) continue;
     const url = String(urlOf(image));
     if (isImageResource(url, image?.creativeType ?? nl?.type)) return { kind: 'image', url };
   }
   const iframe = first(
-    nl?.iframeResource ?? nl?.iFrameResource ?? nl?.IFrameResource ?? nl?.iFrameResources ?? nl?.IFrameResources
+    nl?.iframeResource ??
+      nl?.iFrameResource ??
+      nl?.IFrameResource ??
+      nl?.iframeResources ??
+      nl?.iFrameResources ??
+      nl?.IFrameResources
   );
   const url = iframe && frameUrl(urlOf(iframe));
   if (url) return { kind: 'iframe', url };
@@ -535,7 +606,7 @@ export function nonLinearResource(nl: VastParsed): NonLinearResource | undefined
  * supports (VAST 3.0, 2.3.4). Undefined when it supports none.
  */
 export function pickNonLinear(nonLinears: VastParsed[]): VastParsed | undefined {
-  return nonLinears.find((nl) => extractSimidNonLinear(nl) || nonLinearResource(nl));
+  return nonLinears.find((nl) => extractSimidNonLinear(nl) || displayResource(nl));
 }
 
 /** One item per creative: the alternative that `pickNonLinear` chooses. */
@@ -658,6 +729,10 @@ export function collectNonLinearFromXml(doc: XMLDocument): XmlNonLinearItem[] {
       width: w || undefined,
       height: h || undefined,
       minSuggestedDuration,
+      expandedWidth: Number(nl.getAttribute('expandedWidth')) || undefined,
+      expandedHeight: Number(nl.getAttribute('expandedHeight')) || undefined,
+      scalable: isTrue(nl.getAttribute('scalable')),
+      maintainAspectRatio: isTrue(nl.getAttribute('maintainAspectRatio')),
       staticResource: staticRes
         ? { value: staticRes, creativeType: byLocalName(nl, 'StaticResource')[0]?.getAttribute('creativeType') }
         : undefined,

@@ -19,11 +19,17 @@ The foundational runtime. No runtime dependencies. Every other package peer-depe
 ## Critical rules
 - **Never** add runtime dependencies to this package.
 - **Core is agnostic of every other package.** `PlayerEventPayloadMap` declares ONLY kernel events (lifecycle, commands, HTML5 media, tracks). Never add `hls:*`, `ads:*`, `ui:*`, or any package-specific keys here — those live in the owning package's `src/events.ts` augmentation (see "Adding a new event").
+- **`LOADING_EVENTS`** (`loadeddata`, `canplay`, `progress`, …) are passed on from media elements for the page to listen to. Nothing in the player may depend on them: iframe surfaces do not send them.
 - **`cmd:startLoad`** must stay in `PlayerEventPayloadMap` — it is emitted by `Core.load()` and handled by both `DefaultMediaEngine` and `HlsMediaEngine`.
 - **`cmd:play` is emitted synchronously** in `Core.play()` before any `await`. This preserves the browser user-gesture activation context for autoplay. Engines must call `surface.play()` in their `cmd:play` handler immediately.
 - **`StateManager` has no guard rail** — all transition calls succeed. Do not add transitions that skip states (e.g. idle → ended).
+- **`MediaSurface.buffered` and `playbackRates` are optional**: UI reads them from the surface, never from `core.media`, which has nothing behind an iframe engine. Missing `playbackRates` means any speed.
 - **`IframeMediaSurface` polling** pauses automatically when the adapter reports `paused` or `ended` state, and resumes on `playing`. Do not start polling manually outside of `onAdapterReady`.
-- **`IframeMediaSurface` before `ready`**: volume, mute, rate and position set earlier are kept in `pending`, because adapters may drop them. The first three are re-sent on `ready` and not read back (providers answer with stale values). The position is sent on the first `playing`: YouTube starts playing when a cued video is sought.
+- **`IframeMediaSurface` before `ready`**: volume, mute, rate and position set earlier are kept in `pending`, because adapters may drop them. The first three are re-sent on `ready` and not read back (providers answer with stale values). The position is sent on the first `playing`, also one set after `ready`: YouTube starts playing when a cued video is sought.
+- **`IframeMediaSurface` keeps seeks within the duration**: YouTube starts a video over that is sought past its end. **`play` is emitted only when it was paused**, not each time a provider reports `playing` after buffering.
+- **A `srcObject`** (stream) is played by `Core`'s own `DefaultMediaEngine`, without a `MediaSource`: it wins over markup, and a `src` set on the player clears it.
+- **Setters ignore values that are not numbers**, and `cmd:setRate` answers a speed the browser refuses with `ratechange`, so that `playbackRate` is what the media really has.
+- **`readMediaSources()` skips a `<source>` whose `media` query does not match**, as browsers do; once, when the sources are read.
 - **`IframeMediaSurface` pauses the adapter at the end.** A `paused` that follows is not forwarded, unless `play()` has been called since, or the player would go from `ended` to `paused`.
 - **`cmd:play` is emitted on every `play()`**, even while loading. Never dedupe it behind a pending promise: with `preload="none"`, a blocked first call would leave the player unable to start.
 - **`Core.play()` rejects when the browser blocks it.** The engine's `cmd:play` handler leaves the outcome in `src/core/play-result.ts`, which `play()` takes right after the emit. Only `NotAllowedError` and what the surface throws are passed on: native `play()` also rejects when a pause, a new source or a fallback interrupts it.
@@ -31,7 +37,8 @@ The foundational runtime. No runtime dependencies. Every other package peer-depe
 - **Plugin and listener errors are contained**: `EventBus.emit()`, `setup()` and `onEvent()` pass them to `reportFailure()`. Never rely on an exception leaving `emit()`.
 - **`onEvent()` hears everything on the bus**, through the `afterEmit` callback that `Core` gives its `EventBus`. Emitting with `core.emit()` or `events.emit()` makes no difference.
 - **An empty `src`** unloads the source and emits `source:set` with `''`. Before anything has been loaded or set it does nothing, so that the markup still loads.
-- **`pause()` is ignored only when `idle`.** While loading it must reach the engine, to call off a pending `play()`.
+- **`pause()` always counts.** While loading it must reach the engine, to call off a pending `play()`. When `idle` no engine is there yet, and it turns the element's `autoplay` off, as with native media.
+- **The page's `autoplay` attribute** is turned off (`takeAutoplay()`) when core starts playback itself, and `destroy()` puts it back for the next player on the element. It calls `media.pause()` first, or the browser would start the element by itself.
 - **The last `play()` or `pause()` before media has loaded decides whether it starts**, as HTML has it. `IframeMediaSurface.paused` therefore follows `play()` at once (`playPending`), before the provider plays. A plugin that keeps the media paused while it loads something (ads) says what will happen with `setPlaybackHold()` (`src/core/playback-hold.ts`).
 - **`playRequested`** carries playback over to the next source in `tryNextSource()`. `cmd:play` sets it; a pause, `ended` or a new `src` clears it.
 - **`load()` throws** when no engine can play the sources. Call `loadOrFail()` where nobody awaits the result, so that it surfaces as `error`.

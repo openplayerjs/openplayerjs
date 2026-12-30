@@ -5,7 +5,7 @@ import {
   IframeMediaSurface,
   setCaptionTrackProvider,
 } from '@openplayerjs/core';
-import { YouTubeIframeAdapter } from './youtubeAdapter';
+import { YouTubeIframeAdapter, type YouTubePlaylist } from './youtubeAdapter';
 
 export type YouTubeEngineConfig = {
   /**
@@ -17,6 +17,13 @@ export type YouTubeEngineConfig = {
    * @default false
    */
   noCookie?: boolean;
+  /**
+   * Plays the playlist a link names (`list`, or the video IDs in `playlist`), one video after the other, and accepts
+   * links to a playlist without a video. Otherwise only the video of the link plays.
+   *
+   * @default false
+   */
+  playlist?: boolean;
 };
 
 /** What `/embed/` URLs of playlists and channels have in place of an ID. Both are as long as one. */
@@ -29,6 +36,9 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
   public readonly priority = 100;
 
   private readonly noCookie: boolean;
+  private readonly playlist: boolean;
+  private shuffle = false;
+  private ctx: MediaEngineContext | null = null;
   private ytSurface: IframeMediaSurface | null = null;
   private ytAdapter: YouTubeIframeAdapter | null = null;
   private ytCleanups: (() => void)[] = [];
@@ -36,6 +46,7 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
   constructor(config: YouTubeEngineConfig = {}) {
     super();
     this.noCookie = config.noCookie ?? false;
+    this.playlist = config.playlist ?? false;
   }
 
   canPlay(source: MediaSource): boolean {
@@ -45,7 +56,60 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
     if (source.type === 'video/youtube') return true;
     if (this.looksLikeYouTubeId(url)) return true;
     // Channels, playlists, etc. are left to the next engine or source.
-    return this.isYouTubeUrl(url) && this.extractVideoId(url) !== null;
+    return this.isYouTubeUrl(url) && (this.extractVideoId(url) !== null || this.extractList(url) !== undefined);
+  }
+
+  // ─── Playlist ─────────────────────────────────────────────────────────────
+
+  /** The IDs of the videos of the playlist. Empty until YouTube has loaded it, and without the `playlist` option. */
+  getPlaylist(): string[] {
+    return this.ytAdapter?.getPlaylist() ?? [];
+  }
+
+  /** Where in the playlist it plays, from 0. */
+  getPlaylistIndex(): number {
+    return this.ytAdapter?.getPlaylistIndex() ?? 0;
+  }
+
+  /** Plays the video at that place of the playlist. Does nothing if there is none, or while an ad plays. */
+  playVideoAt(index: number): void {
+    if (!this.getPlaylist()[index]) return;
+    this.playSelected((adapter) => adapter.selectPlaylistItem(index));
+  }
+
+  private playSelected(select: (adapter: YouTubeIframeAdapter) => void): void {
+    if (!this.ctx || !this.ytAdapter || !this.canHandlePlayback(this.ctx)) return;
+    select(this.ytAdapter);
+    // Through the player, so that an ad before the content still comes first. Its outcome shows in the player's events.
+    this.ctx.core.play().catch(() => undefined);
+  }
+
+  /**
+   * Plays playlists in random order, or in their own again. It can be set at any time, and counts for later playlists
+   * too. The video that plays goes on, and `getPlaylist()` has the new order from the next video, pause or play on.
+   */
+  setShuffle(shuffle: boolean): void {
+    this.shuffle = shuffle;
+    this.ytAdapter?.setShuffle(shuffle);
+  }
+
+  /** After the last video, the first one follows only if the `loop` attribute is set. */
+  nextVideo(): void {
+    this.step(1);
+  }
+
+  previousVideo(): void {
+    this.step(-1);
+  }
+
+  private step(by: 1 | -1): void {
+    if (this.ytAdapter?.isOrderKnown() === false) this.playSelected((adapter) => adapter.selectPlaylistStep(by));
+    else this.playVideoAt(this.wrap(this.getPlaylistIndex() + by));
+  }
+
+  private wrap(index: number): number {
+    const { length } = this.getPlaylist();
+    return this.ctx?.media.loop && length ? (index + length) % length : index;
   }
 
   async attach(ctx: MediaEngineContext): Promise<void> {
@@ -53,14 +117,24 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
     if (!urlOrId) return this.fail(ctx, 'YouTubeMediaEngine: missing source URL');
 
     const videoId = this.extractVideoId(urlOrId, ctx.activeSource?.type);
-    if (!videoId) return this.fail(ctx, 'YouTubeMediaEngine: cannot parse videoId from source');
+    const playlist = this.extractPlaylist(urlOrId);
+    if (!videoId && !this.extractList(urlOrId))
+      return this.fail(ctx, 'YouTubeMediaEngine: cannot parse videoId from source');
 
-    const adapter = new YouTubeIframeAdapter({ videoId, noCookie: this.noCookie });
+    const adapter = new YouTubeIframeAdapter({
+      videoId: videoId ?? undefined,
+      playlist,
+      loop: () => ctx.media.loop,
+      shuffle: this.shuffle,
+      noCookie: this.noCookie,
+      ...this.extractRange(urlOrId),
+      ...this.extractLanguages(urlOrId),
+    });
     // Before the surface subscribes, so that `core.isLive` is right when `playing` is emitted.
     adapter.on('state', (state) => {
       if (state === 'playing') ctx.core.isLive = adapter.isLive();
     });
-    const surface = new IframeMediaSurface(adapter, { pollIntervalMs: 250 });
+    const surface = new IframeMediaSurface(adapter, { pollIntervalMs: 250, loop: () => ctx.media.loop });
 
     ctx.setSurface(surface);
     this.bindSurfaceEvents(surface, ctx.events);
@@ -207,6 +281,16 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
       timer = window.setTimeout(findTracks, POLL_INTERVAL_MS);
     };
     adapter.on('ready', startFinding);
+    // Each video of a playlist has its own tracks.
+    const currentItem = () => adapter.getPlaylist()[adapter.getPlaylistIndex()];
+    let item: string | undefined;
+    adapter.on('ready', () => (item = adapter.getPlaylist()[0]));
+    adapter.on('state', (state) => {
+      if (state !== 'playing' || currentItem() === item) return;
+      item = currentItem();
+      found = false;
+      activeTrackId = undefined;
+    });
     // YouTube loads its captions module when playback starts, which may be long after onReady.
     const offPlaying = ctx.events.on('playing', startFinding);
     this.ytCleanups.push(() => {
@@ -218,6 +302,7 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
 
     this.ytSurface = surface;
     this.ytAdapter = adapter;
+    this.ctx = ctx;
 
     const offShow = ctx.events.on('ui:controls:show', () => {
       controlsVisible = true;
@@ -237,6 +322,7 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
     this.ytCleanups.forEach((off) => off());
     this.ytCleanups = [];
     this.ytAdapter = null;
+    this.ctx = null;
 
     this.unbindCommands();
     this.unbindSurfaceEvents();
@@ -279,6 +365,50 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
 
   private looksLikeYouTubeId(s: string): boolean {
     return /^[a-zA-Z0-9_-]{11}$/.test(s) && !NOT_VIDEO_IDS.includes(s);
+  }
+
+  /** Languages of the interface (`hl`) and of the captions (`cc_lang_pref`) that a link asks for. */
+  private extractLanguages(urlOrId: string): { language?: string; captionsLanguage?: string } {
+    if (!this.isYouTubeUrl(urlOrId)) return {};
+    const { searchParams } = new URL(urlOrId, 'https://example.com');
+    return {
+      language: searchParams.get('hl') || undefined,
+      captionsLanguage: searchParams.get('cc_lang_pref') || undefined,
+    };
+  }
+
+  /**
+   * Seconds at which a link starts and ends: `t` in shared links (`90`, `90s`, `1m30s`), `start` and `end` in embed
+   * URLs. Both count from the beginning of the video.
+   */
+  private extractRange(urlOrId: string): { start?: number; end?: number } {
+    if (!this.isYouTubeUrl(urlOrId)) return {};
+    const { searchParams } = new URL(urlOrId, 'https://example.com');
+    const seconds = (value: string | null): number | undefined => {
+      const [, h = 0, m = 0, s = 0] = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/.exec(value ?? '') ?? [];
+      return Number(h) * 3600 + Number(m) * 60 + Number(s) || undefined;
+    };
+    const start = seconds(searchParams.get('t') ?? searchParams.get('start'));
+    const end = seconds(searchParams.get('end'));
+    return { start, end: end && end > (start ?? 0) ? end : undefined };
+  }
+
+  private extractPlaylist(urlOrId: string): YouTubePlaylist | undefined {
+    const list = this.extractList(urlOrId);
+    if (list) return list;
+    if (!this.playlist || !this.isYouTubeUrl(urlOrId)) return undefined;
+    const ids = new URL(urlOrId, 'https://example.com').searchParams.get('playlist')?.split(',') ?? [];
+    const following = ids.filter((id) => this.looksLikeYouTubeId(id));
+    // With the video of the link, which YouTube would otherwise play the others instead of, whatever its docs say.
+    return following.length ? { playlist: [this.extractVideoId(urlOrId), ...following].join(',') } : undefined;
+  }
+
+  /** The playlist of YouTube that a link names. It can play without a video in the link. */
+  private extractList(urlOrId: string): { list: string; listType: string } | undefined {
+    if (!this.playlist || !this.isYouTubeUrl(urlOrId)) return undefined;
+    const { searchParams } = new URL(urlOrId, 'https://example.com');
+    const list = searchParams.get('list');
+    return list ? { list, listType: searchParams.get('listType') || 'playlist' } : undefined;
   }
 
   private extractVideoId(urlOrId: string, type?: string): string | null {

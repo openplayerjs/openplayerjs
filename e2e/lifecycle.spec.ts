@@ -173,7 +173,7 @@ test.describe('A video that plays before there is a player', () => {
     await expect.poll(() => state(page)).toBe('playing');
     await expect(page.locator(sel.play)).toHaveClass(/op-controls__playpause--pause/);
     await clickPause(page);
-    expect(await state(page)).toBe('paused');
+    await expect.poll(() => state(page)).toBe('paused');
   });
 
   test('stays paused when it was paused', async ({ page }) => {

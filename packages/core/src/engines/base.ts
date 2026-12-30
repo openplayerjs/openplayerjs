@@ -146,7 +146,8 @@ export abstract class BaseMediaEngine {
         try {
           ctx.surface.playbackRate = r;
         } catch {
-          // ignore
+          // Refused, e.g. a speed out of the browser's range: whoever shows the speed reads it back.
+          events.emit('ratechange');
         }
       })
     );

@@ -1170,8 +1170,8 @@ describe('AdsPlugin gap coverage – rebuildSchedule, preload, bumper, postroll,
     const adVideo = await waitForAdVideo();
 
     // Both sources should have been tried
-    expect(vastGetMock).toHaveBeenCalledWith('https://ad1.example.com/vast');
-    expect(vastGetMock).toHaveBeenCalledWith('https://ad2.example.com/vast');
+    expect(vastGetMock).toHaveBeenCalledWith('https://ad1.example.com/vast', expect.anything());
+    expect(vastGetMock).toHaveBeenCalledWith('https://ad2.example.com/vast', expect.anything());
     expect(adVideo).not.toBeNull();
 
     // End the ad

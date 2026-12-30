@@ -29,7 +29,12 @@ function maybeAutoplayUnmute(core: Core, wrapper: HTMLDivElement) {
   if (!wantsAutoplay && !core.canAutoplay && !core.canAutoplayMuted) return;
   if (core.canAutoplay && !core.canAutoplayMuted) return;
 
+  let calledOff = false;
+  const offPause = core.events.on('cmd:pause', () => (calledOff = true));
   queueMicrotask(async () => {
+    offPause();
+    // The page paused the player right after creating it.
+    if (calledOff) return;
     try {
       const { muted, volume } = core;
       const restoreVolume = volume > 0 ? volume : 1;

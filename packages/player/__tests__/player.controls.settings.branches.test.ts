@@ -214,8 +214,7 @@ describe('SettingsControl – submenu navigation', () => {
 
     // Click "0.5x" item
     const halfSpeed = Array.from(items).find((btn) => btn.textContent?.includes('0.5')) as
-      | HTMLButtonElement
-      | undefined;
+      HTMLButtonElement | undefined;
     if (halfSpeed) {
       halfSpeed.click();
       expect(player.playbackRate).toBeCloseTo(0.5);
@@ -378,5 +377,50 @@ describe('SettingsControl – focusout handler', () => {
     expect(panel.style.display).toBe('none');
 
     control.destroy();
+  });
+});
+
+// ─── speeds of the media ─────────────────────────────────────────────────────
+
+describe('SettingsControl – speeds the media can play at', () => {
+  const speeds = (playbackRates: number[] | undefined) => {
+    const player = makeCore();
+    Object.defineProperty(player.surface, 'playbackRates', { value: playbackRates, configurable: true });
+    const control = new SettingsControl();
+    const el = control.create(player);
+    document.body.appendChild(el);
+    nn(el.querySelector<HTMLButtonElement>('button.op-controls__settings')).click();
+    el.querySelector<HTMLElement>('.op-menu [role^="menuitem"]')?.click();
+    const labels = [...el.querySelectorAll('.op-menu [role="menuitemradio"]')].map((i) => i.textContent?.trim());
+    const isShown = el.style.display !== 'none';
+    control.destroy();
+    return { labels, isShown };
+  };
+
+  test('only those between the slowest and the fastest are offered', () => {
+    const all = speeds(undefined).labels;
+    expect(speeds([]).labels).toEqual(all);
+    expect(all.length).toBeGreaterThan(3);
+    const some = speeds([0.9, 1, 1.5]).labels;
+    expect(some.length).toBeGreaterThan(0);
+    expect(some.length).toBeLessThan(all.length);
+    expect(all).toEqual(expect.arrayContaining(some));
+  });
+
+  test('the control goes and comes back as the media changes', () => {
+    const player = makeCore();
+    const el = new SettingsControl().create(player);
+    const setRates = (value?: number[]) =>
+      Object.defineProperty(player.surface, 'playbackRates', { value, configurable: true });
+    setRates([1]);
+    player.events.emit('loadedmetadata');
+    expect(el.style.display).toBe('none');
+    setRates();
+    player.events.emit('playing');
+    expect(el.style.display).toBe('');
+  });
+
+  test('with a single one there is no menu', () => {
+    expect(speeds([1]).isShown).toBe(false);
   });
 });

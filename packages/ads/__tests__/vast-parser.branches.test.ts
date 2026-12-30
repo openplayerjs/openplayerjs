@@ -10,6 +10,8 @@ import {
   collectPodAdsFromXml,
   computeSkipAtSeconds,
   extractAdVerifications,
+  mayStretch,
+  sortAdVerifications,
   extractAdsFromParsed,
   extractClosedCaptions,
   extractSimidUrl,
@@ -427,6 +429,55 @@ describe('extractAdVerifications', () => {
 
     const result = extractAdVerifications({}, mockDoc);
     expect(result).toEqual([]);
+  });
+});
+
+describe('mayStretch', () => {
+  const nl = { maintainAspectRatio: false, staticResource: 'https://a.test/1.png' };
+  const response = (attributes: string, file = '1.png') =>
+    `<VAST><NonLinear ${attributes}><StaticResource>https://a.test/${file}</StaticResource></NonLinear></VAST>`;
+
+  it.each([
+    [true, 'maintainAspectRatio="false"', '1.png'],
+    [false, '', '1.png'],
+    [false, 'maintainAspectRatio="false"', '2.png'],
+  ])('is %s for %j on the one with %s', (expected, attributes, file) => {
+    expect(mayStretch(nl, [response(attributes, file)])).toBe(expected);
+  });
+
+  it('is false for an ad that keeps its proportions, or shows nothing', () => {
+    const responses = [response('maintainAspectRatio="false"')];
+    expect(mayStretch({ ...nl, maintainAspectRatio: true }, responses)).toBe(false);
+    expect(mayStretch({ maintainAspectRatio: false }, responses)).toBe(false);
+  });
+});
+
+describe('sortAdVerifications', () => {
+  const js = (file: string, attributes = 'apiFramework="omid"') =>
+    `<JavaScriptResource ${attributes}><![CDATA[ https://v.test/${file} ]]></JavaScriptResource>`;
+  const exe = '<ExecutableResource apiFramework="omid" type="x">https://v.test/a.exe</ExecutableResource>';
+  /** What vast-client makes of it: the last resource. */
+  const sorted = (resources: string, last: string) => {
+    const doc = new DOMParser().parseFromString(`<VAST><Verification>${resources}</Verification></VAST>`, 'text/xml');
+    const verification = { vendor: 'v', resource: `https://v.test/${last}`, parameters: 'p' };
+    const { runnable, others } = sortAdVerifications({ adVerifications: [verification] }, [doc]);
+    return others.length ? null : runnable.map(({ script }) => script);
+  };
+  const run = (file: string) => [{ vendor: 'v', scriptUrl: `https://v.test/${file}`, params: 'p' }];
+
+  it('finds the script beside an executable, in either order', () => {
+    expect(sorted(js('a.js') + exe, 'a.exe')).toEqual(run('a.js'));
+    expect(sorted(exe + js('a.js'), 'a.js')).toEqual(run('a.js'));
+    expect(sorted(exe, 'a.exe')).toBeNull();
+  });
+
+  it('prefers a script made for browsers, and passes over other frameworks', () => {
+    const browser = js('b.js', 'apiFramework="omid" browserOptional="false"');
+    const other = js('c.js', 'apiFramework="own"');
+    expect(sorted(js('a.js', 'apiFramework="omid" browserOptional="true"') + browser + other, 'c.js')).toEqual(
+      run('b.js')
+    );
+    expect(sorted(other, 'c.js')).toBeNull();
   });
 });
 

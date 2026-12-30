@@ -5,7 +5,13 @@ import type { AdsPluginConfig } from '../../src/types';
 
 export const flush = async (times = 80) => {
   for (let i = 0; i < times; i++) await Promise.resolve();
+  if (imagesLoad) for (const img of adImages()) img.dispatchEvent(new Event('load'));
 };
+
+/** Images of non-linear ads load by the end of a `flush()`, unless a test sees to that itself. */
+let imagesLoad = true;
+export const holdImages = (held: boolean) => void (imagesLoad = !held);
+export const adImages = () => document.querySelectorAll<HTMLImageElement>('.op-ads__nonlinear-item > img');
 
 /** The linear ad on screen, if any. */
 export const adVideo = () => document.querySelector<HTMLVideoElement>('video.op-ads__media');

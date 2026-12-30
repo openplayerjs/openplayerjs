@@ -5,20 +5,27 @@ import { getOverlayManager, setPlaybackHold } from '@openplayerjs/core';
 import { AdDomManager } from '../ad-dom';
 import {
   AdRequestTimeoutError,
+  applyRequestMacros,
+  firePixel,
   hasAdTagHooks,
   isBlockedRequest,
   isNetworkError,
   resolveAdTagUrl,
   withTimeout,
 } from '../ad-tag';
+import type { RequestMacros } from '../ad-tag';
 import { CaptionManager } from '../caption-manager';
 import {
   AD_DURATION_TICK_MS,
+  END_CARD_DURATION_S,
   AD_REQUEST_TIMEOUT_MS,
   MEDIA_LOAD_TIMEOUT_MS,
   NON_LINEAR_DISMISS_MAX_WAIT_S,
   NON_LINEAR_POLL_INTERVAL_MS,
+  VIEWABLE_DISPLAY_MS,
+  VIEWABLE_VIDEO_MS,
   SIMID_MAX_EXTENSION_S,
+  COMPANION_ERRORS,
   SIMID_UNLOAD_TIMEOUT_MS,
 } from '../constants';
 import { OmidSession } from '../omid';
@@ -47,11 +54,15 @@ import { PluginBus } from '../types';
 import {
   collectNonLinearCreatives,
   collectNonLinearFromXml,
+  bySequence,
+  sequenceOf,
   collectPodAds,
   collectPodAdsFromXml,
   collectUnplayableLinearAds,
   computeSkipAtSeconds,
   extractAdVerifications,
+  mayStretch,
+  sortAdVerifications,
   extractSimidNonLinear,
   extractSimidUrl,
   findAdElement,
@@ -60,6 +71,7 @@ import {
   toXmlDocument,
   pickNonLinearItems,
 } from '../vast-parser';
+import { watchViewability } from '../viewability';
 
 /** How close to the end, in seconds, still counts as the end. */
 const END_TOLERANCE_S = 0.5;
@@ -97,6 +109,70 @@ class RawVastDoc {
   }
 }
 
+/** The limits a VMAP sets on the response to a break's tag. */
+/** What a VMAP `error` tracker gets: the VAST code of the ad that failed, or VMAP's own for a failed request. */
+const BREAK_ERROR_CODES: Record<string, number> = {
+  media_error: 405,
+  media_timeout: 402,
+  required_companion: 602,
+  timeout: 1007,
+};
+const VMAP_RETRIEVAL_ERROR = 1008;
+
+type ResponseLimits = { singleAd: boolean; noWrappers: boolean; nonLinearOnly: boolean };
+
+type PlayBreakOptions = {
+  suppressResumeOnError?: boolean;
+  suppressResumeOnSuccess?: boolean;
+  limits?: ResponseLimits;
+};
+
+/** What vast-client's parser reports of one request (`VAST-resolving` and `VAST-resolved`). */
+type VastRequestEvent = { wrapperDepth: number; wrapperChainId: number; rawXml?: string; wrapperAd?: VastParsed };
+
+/** Follows one request through vast-client, which keeps to itself what it knows until all of it has settled. */
+class VastRequest {
+  /** The response to the tag itself, for the raw-XML fallbacks. */
+  responseText?: string;
+  /** That one, and those of the wrappers after it. */
+  readonly responses: string[] = [];
+  /** Per chain of wrappers, those followed so far, while the last one's tag has not answered. */
+  private waiting = new Map<number, VastParsed[]>();
+  private chains = new Map<number, VastParsed[]>();
+
+  constructor(client: VastParsed, applyMacros: (url: string) => string) {
+    const parser = client.getParser();
+    client.addURLTemplateFilter(applyMacros);
+    parser.on('VAST-resolving', ({ wrapperAd, wrapperChainId }: VastRequestEvent) => {
+      if (!wrapperAd) return;
+      const chain = [...(this.chains.get(wrapperChainId) ?? []), wrapperAd];
+      this.chains.set(wrapperChainId, chain);
+      this.waiting.set(wrapperChainId, chain);
+    });
+    parser.on('VAST-resolved', ({ wrapperDepth, wrapperChainId, rawXml }: VastRequestEvent) => {
+      if (rawXml) this.responses.push(rawXml);
+      if (wrapperDepth === 0) this.responseText = rawXml;
+      else this.waiting.delete(wrapperChainId);
+    });
+  }
+
+  /** VAST 301, for the wrappers whose tag did not answer in time. */
+  timedOut(): void {
+    for (const ad of [...this.waiting.values()].flat()) {
+      // Emptied, or vast-client reports it again when the request fails in the end.
+      for (const url of (ad.errorURLTemplates as string[] | undefined)?.splice(0) ?? []) firePixel(url, 301);
+    }
+    this.waiting.clear();
+  }
+}
+
+class NoPlayableAdsError extends Error {
+  /** `reported`: the ads there were have each had their own error sent. */
+  constructor(readonly reported: boolean) {
+    super('No playable ads found in VAST response');
+  }
+}
+
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -130,6 +206,7 @@ export type NormalizedCsaiConfig = {
   nonLinearSelector?: string;
   companionContainer?: HTMLElement;
   companionSelector?: string;
+  companionSlots?: AdsPluginConfig['companionSlots'];
   requestInterceptor?: AdsPluginConfig['requestInterceptor'];
   eventSink?: AdsPluginConfig['eventSink'];
   scteSource?: ScteSource;
@@ -143,6 +220,7 @@ export type NormalizedCsaiConfig = {
   seekPastMidrolls: 'all' | 'last';
   nonLinearMaxDuration: number;
   simidMaxExtension: number;
+  endCardDuration: number;
 };
 
 /** Merge flat top-level fields with the `csai` and, for hybrid delivery, `hybrid` sub-configs (the later wins). */
@@ -178,6 +256,7 @@ function normalizeCsaiConfig(config: AdsPluginConfig): NormalizedCsaiConfig {
     nonLinearSelector: merged.nonLinearSelector,
     companionContainer: merged.companionContainer,
     companionSelector: merged.companionSelector,
+    companionSlots: merged.companionSlots,
     adSourcesMode: merged.adSourcesMode ?? 'waterfall',
     omid: merged.omid ?? {},
     labels: merged.labels ?? {},
@@ -194,6 +273,7 @@ function normalizeCsaiConfig(config: AdsPluginConfig): NormalizedCsaiConfig {
     mediaLoadTimeout: merged.mediaLoadTimeout ?? MEDIA_LOAD_TIMEOUT_MS,
     seekPastMidrolls: merged.seekPastMidrolls ?? 'all',
     nonLinearMaxDuration: merged.nonLinearMaxDuration ?? NON_LINEAR_DISMISS_MAX_WAIT_S,
+    endCardDuration: merged.endCardDuration ?? END_CARD_DURATION_S,
     simidMaxExtension: merged.simidMaxExtension ?? SIMID_MAX_EXTENSION_S,
   };
 }
@@ -213,9 +293,30 @@ function normalizeSources(cfg: AdsPluginConfig): AdsSource[] {
 
 // ─── CsaiAdStrategy ───────────────────────────────────────────────────────────
 
-/** VAST companions come as their own creative, beside the linear or non-linear one. */
+/** Whether a wrapper blocks a category of the ad (VAST 4.3 §3.19.2). */
+function hasBlockedCategory(ad: VastParsed): boolean {
+  type Category = { authority?: string | null; value?: string };
+  const codes = (c: Category) => (c.value ?? '').split(/[\s,]+/).filter(Boolean);
+  const blocked: Category[] = ad?.blockedAdCategories ?? [];
+  const categories: Category[] = ad?.categories ?? [];
+  return blocked.some((b) =>
+    categories.some(
+      (c) =>
+        (!b.authority || !c.authority || b.authority === c.authority) &&
+        codes(b).some((code) => codes(c).includes(code))
+    )
+  );
+}
+
+/**
+ * VAST companions come as their own creative, beside the linear or non-linear one. vast-client puts those of the
+ * wrappers first, the outermost before all; the closest to the ad wins (VAST 4.3 §2.3.5.2).
+ */
 function companionCreativeOf(ad: VastParsed): VastParsed | undefined {
-  return (ad?.creatives as VastParsed[] | undefined)?.find((c: VastParsed) => c?.type === 'companion');
+  const creatives: VastParsed[] = ad?.creatives ?? [];
+  const isCompanion = (c: VastParsed) => c?.type === 'companion' && !!c.variations?.length;
+  const own = creatives.slice(creatives.findIndex((c) => c?.type !== 'companion')).find(isCompanion);
+  return own ?? creatives.filter(isCompanion).pop();
 }
 
 /**
@@ -262,6 +363,10 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
   /** @internal */ globalUnsubs: (() => void)[] = [];
   /** @internal */ sessionUnsubs: (() => void)[] = [];
+  /** Settles when the non-linear ads of the break that is starting are gone. */
+  private nonLinearGone?: Promise<void>;
+  /** Per tracker of a non-linear ad on screen, what to do when it goes. */
+  private readonly overlayEnds = new Map<VastParsed, () => void>();
 
   /** @internal */ active = false;
   /** @internal */ resumeAfter = false;
@@ -293,11 +398,19 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   private adFailed = false;
   /** The content ended while a break was loading or playing: its post-rolls come after that break. */
   private endedDuringBreak = false;
+  /** The content of the current source has played, so that a pre-roll would come too late. */
+  private contentPlayed = false;
+  /** The break started last, whose VMAP hears of each error of its ads. */
+  private trackedBreak?: { config: AdsBreakConfig; id: string };
+  /** For the `ads:error` being sent, when its `reason` does not tell: a code, or `null` when VMAP knows already. */
+  private errorCode?: number | null;
   private contentEnded?: () => void;
   /** The source `autoPlayOnReady` already ran for. */
   private autoPlayedGeneration = -1;
   /** @internal */ forcedMuteUntilInteraction = false;
   private syncingVolume = false;
+  /** The ad that the player itself muted, until its `volumechange`: nobody muted that ad. */
+  private mutedByPlayer?: HTMLVideoElement;
 
   /**
    * @internal
@@ -316,7 +429,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   _dispatchPlayBreakFromVast!: (
     input: VastInput,
     meta: { kind: 'preroll' | 'midroll' | 'postroll' | 'auto' | 'manual'; id: string; sourceType?: AdsSourceType },
-    opts?: { suppressResumeOnError?: boolean; suppressResumeOnSuccess?: boolean }
+    opts?: PlayBreakOptions
   ) => Promise<boolean>;
   _dispatchGetVastXmlText!: (input: VastInput) => Promise<string>;
   _dispatchBuildParsedForNonLinear!: (xmlText: string) => XMLDocument | null;
@@ -355,6 +468,10 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   /** Set while a non-linear ad is expanded; collapses it, telling the creative. */
   private nonLinearExpanded?: () => void;
   private omidSession?: OmidSession;
+  /** The media of the ad played, to its end or as far as its creative wanted: it did not fail. */
+  private adPlayedOut = false;
+  /** Of the break that plays. */
+  private vastRequest?: VastRequest;
   /**
    * Whether playback (an ad or the content, whichever came first) started from the viewer, for OMID's
    * `isAutoPlay`. Mid-rolls inherit it; a new source clears it.
@@ -385,9 +502,13 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       () => this.requestSkip('button')
     );
 
+    const playsContent = () => !this.active && !(ctx.core.surface ?? ctx.core.media).paused;
+    this.contentPlayed = playsContent();
+
     this.globalUnsubs.push(
       ctx.events.on('source:set', (src) => {
         this.abandonWork();
+        this.contentPlayed = false;
         this.scheduler.reset();
         this.startingBreak = false;
         this.houseAdsActive = false;
@@ -412,6 +533,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         this.scheduler.rebuild(src === '');
       }),
       ctx.events.on('playing', () => {
+        if (playsContent()) this.contentPlayed = true;
         if (!this.active) this.playbackStartedByUser ??= !!ctx.core.userInteracted;
       })
     );
@@ -473,6 +595,11 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
   /** Maps the `ads:*` events of client-side breaks to `eventSink` entries. */
   private reportToSink(event: AdsEvent, payload: unknown): void {
+    if (event === 'ads:error') {
+      const { reason = '', message } = (payload ?? {}) as { reason?: string; message?: string };
+      const code = this.errorCode === undefined ? (BREAK_ERROR_CODES[reason] ?? 900) : this.errorCode;
+      if (code !== null) this.trackBreakError(code, message ?? reason);
+    }
     if (!this.cfg.eventSink) return;
     const p = (payload ?? {}) as {
       break?: { id: string } | null;
@@ -522,6 +649,12 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         break;
     }
     if (entry) this.sendToSink(entry);
+  }
+
+  private trackBreakError(code: number, message: string): void {
+    const { config, id } = this.trackedBreak ?? {};
+    // An ad started by the page is no part of the break before it.
+    if (config && this.sinkBreak?.id === id) this.scheduler.trackBreak(config, 'error', { code, message });
   }
 
   private sendToSink(entry: AdLifecycleEvent): void {
@@ -809,7 +942,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     const t = media?.currentTime ?? 0;
     // A `once: false` preroll plays again when ended content is replayed; `getPrerollBreak` holds it until then.
     const repeats = pre.once === false;
-    if (t > 0.25 && !(repeats && media.ended)) return false;
+    if (this.contentPlayed && t > 0.25 && !(repeats && media.ended)) return false;
     if (this.ctx.state.current === 'ended' && !repeats) return false;
     return true;
   }
@@ -907,12 +1040,13 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     let played = false;
     const generation = this.sourceGeneration;
 
+    const limits = this.scheduler.responseLimits(b);
     const waterfallSources = b.sources?.filter((s) => s.type !== 'VMAP');
     if (waterfallSources && waterfallSources.length > 1) {
       this.scheduler.markPlayed(b);
       this.startingBreak = true;
       this.startingBreakAt = b.at;
-      this.bus.emit('ads:break:start', { id, kind, at: b.at });
+      this.breakStarts(b, id, kind);
       try {
         for (let i = 0; i < waterfallSources.length; i++) {
           const src = waterfallSources[i];
@@ -929,7 +1063,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         }
       } finally {
         if (generation === this.sourceGeneration) this.startingBreak = false;
-        this.bus.emit('ads:break:end', { id, kind, at: b.at });
+        this.breakEnds(b, id, kind);
       }
       if (!opts?.suppressResume && !opts?.nested) this.playPostrollsLeft();
       return played;
@@ -940,19 +1074,35 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     this.scheduler.markPlayed(b);
     this.startingBreak = true;
     this.startingBreakAt = b.at;
-    this.bus.emit('ads:break:start', { id, kind, at: b.at });
+    this.breakStarts(b, id, kind);
     try {
       played = await this._dispatchPlayBreakFromVast(
         input,
         { kind, id, sourceType },
-        { suppressResumeOnSuccess: opts?.suppressResume }
+        { suppressResumeOnSuccess: opts?.suppressResume, ...(limits && { limits }) }
       );
     } finally {
       if (generation === this.sourceGeneration) this.startingBreak = false;
-      this.bus.emit('ads:break:end', { id, kind, at: b.at });
+      this.breakEnds(b, id, kind);
     }
     if (!opts?.suppressResume && !opts?.nested) this.playPostrollsLeft();
     return played;
+  }
+
+  private breakStarts(b: AdsBreakConfig, id: string, kind: 'preroll' | 'midroll' | 'postroll' | 'auto'): void {
+    this.trackedBreak = { config: b, id };
+    this.nonLinearGone = undefined;
+    this.scheduler.trackBreak(b, 'breakStart');
+    this.bus.emit('ads:break:start', { id, kind, at: b.at });
+  }
+
+  private breakEnds(b: AdsBreakConfig, id: string, kind: 'preroll' | 'midroll' | 'postroll' | 'auto'): void {
+    // A non-linear ad is still up; the content, and the breaks after this one, do not wait for it.
+    const gone = this.nonLinearGone;
+    this.nonLinearGone = undefined;
+    if (gone) void gone.then(() => this.scheduler.trackBreak(b, 'breakEnd'));
+    else this.scheduler.trackBreak(b, 'breakEnd');
+    this.bus.emit('ads:break:end', { id, kind, at: b.at });
   }
 
   /** @internal */ async startBreakGroup(breaks: AdsBreakConfig[], kind: 'preroll' | 'midroll' | 'postroll' | 'auto') {
@@ -996,7 +1146,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   /** @internal */ async playBreakFromVast(
     input: VastInput,
     meta: { kind: 'preroll' | 'midroll' | 'postroll' | 'auto' | 'manual'; id: string; sourceType?: AdsSourceType },
-    opts?: { suppressResumeOnError?: boolean; suppressResumeOnSuccess?: boolean }
+    opts?: PlayBreakOptions
   ): Promise<boolean> {
     if (this.active || this.clientAdsBlocked) return false;
 
@@ -1029,11 +1179,26 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     // The tag actually requested, once the hooks have rewritten it.
     let request = input;
     let blocked = false;
+    let unreachable = false;
+    // vast-client keeps the state of a request in the client: breaks that load at the same time must not share it.
+    const client = (this.vastClient = new VASTClient());
+    const macros = this.requestMacros(meta.kind);
+    const applyMacros = (url: string) => applyRequestMacros(url, macros);
+    const vastRequest = (this.vastRequest = new VastRequest(client, applyMacros));
+    const clientOptions = {
+      ...(opts?.limits?.noWrappers && { wrapperLimit: 1 }),
+      // `parseVAST()` would otherwise play the stand-alone ads after the pod.
+      resolveAll: false,
+      // A wrapper of a pod without an ad says whether a stand-alone ad may stand in (`fallbackOnNoAd`).
+      keepFailedAdPod: true,
+    };
     const raw = new RawVastDoc(
-      () =>
-        request.kind === 'url'
-          ? withTimeout(this._dispatchGetVastXmlText(request), this.cfg.adRequestTimeout)
-          : this._dispatchGetVastXmlText(request),
+      () => {
+        if (vastRequest.responseText !== undefined) return Promise.resolve(vastRequest.responseText);
+        if (request.kind !== 'url') return this._dispatchGetVastXmlText(request);
+        const text = this._dispatchGetVastXmlText({ ...request, value: applyMacros(request.value) });
+        return withTimeout(text, this.cfg.adRequestTimeout);
+      },
       (xmlText) => this._dispatchBuildParsedForNonLinear(xmlText)
     );
 
@@ -1061,7 +1226,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
           request = { kind: 'url', value: url };
         }
         try {
-          parsed = await withTimeout<VastParsed>(this.vastClient.get(url), this.cfg.adRequestTimeout);
+          parsed = await withTimeout<VastParsed>(client.get(url, { ...clientOptions }), this.cfg.adRequestTimeout);
         } catch (e) {
           // Fetching the same tag again for the raw-XML fallback would wait just as long.
           if (e instanceof AdRequestTimeoutError) throw e;
@@ -1069,14 +1234,15 @@ export class CsaiAdStrategy implements AdSessionStrategy {
           assertCurrent();
           if (!doc) {
             blocked = isNetworkError(e);
+            unreachable = true;
             throw e;
           }
-          parsed = await this.vastClient.parseVAST(doc);
+          parsed = await client.parseVAST(doc, { ...clientOptions });
         }
       } else {
         const doc = inlineVastToXmlDocument(input.value);
         raw.doc = doc;
-        parsed = await this.vastClient.parseVAST(doc);
+        parsed = await client.parseVAST(doc, { ...clientOptions });
       }
 
       assertCurrent();
@@ -1085,16 +1251,32 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       this.resumeAfter = resumeAfter;
       this.log('vast parsed', { ads: parsed?.ads?.length ?? 0, version: parsed?.version });
 
+      const { singleAd, nonLinearOnly } = opts?.limits ?? {};
+      const refused = this.refuseAds(parsed);
+      let reported = refused.blocked;
+      // vast-client drops a stand-alone ad without a creative, and has the next one to offer.
+      while (!refused.ofPod && client.hasRemainingAds() && !this.hasPlayableAd(parsed)) {
+        reported += this.reportUnplayableAds(parsed).length + this.reportUnsupportedNonLinears(parsed);
+        parsed = await withTimeout<VastParsed>(client.getNextAds(false), this.cfg.adRequestTimeout).catch(() => ({
+          ads: [],
+        }));
+        assertCurrent();
+        const { blocked } = this.refuseAds(parsed);
+        refused.blocked += blocked;
+        reported += blocked;
+      }
+      // The raw XML has the refused ads too.
+      const useRawXml = !refused.blocked && !refused.failed;
       // Every `await` below sits exactly where the pre-refactor inline code had it: the
       // waterfall walks sources on microtask timing, so helpers must not add hops.
       if (meta.sourceType === 'NONLINEAR') {
-        const nonLinear = this.playParsedNonLinear(parsed, meta);
+        const nonLinear = this.playParsedNonLinear(parsed, meta, singleAd);
         started = !!nonLinear;
         if (nonLinear) {
           await nonLinear;
           return true;
         }
-        const doc = await raw.load();
+        const doc = useRawXml ? await raw.load() : null;
         assertCurrent();
         const xmlNonLinear = doc && this.playXmlNonLinear(doc, meta);
         started = !!xmlNonLinear;
@@ -1104,18 +1286,30 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         }
       }
 
+      if (nonLinearOnly) {
+        reported += this.reportUnexpectedLinears(parsed) || this.reportUnsupportedNonLinears(parsed);
+        throw new NoPlayableAdsError(reported > 0);
+      }
+
       let pod = collectPodAds(parsed, this.cfg.preferredMediaTypes, this.mediaFileEnv());
       this.log('linear pod items', pod.length);
-      this.reportUnplayableAds(parsed);
+      const unplayable = this.reportUnplayableAds(parsed);
+      reported += unplayable.length;
+      for (const ad of [...refused.replaceable, ...unplayable.map((u) => u.ad)]) {
+        if (!client.hasRemainingAds()) break;
+        pod.push(...(await this.nextStandAloneAd(client, sequenceOf(ad))));
+        assertCurrent();
+        pod.sort(bySequence);
+      }
 
       if (!pod.length) {
-        const nonLinear = this.playParsedNonLinear(parsed, meta);
+        const nonLinear = this.playParsedNonLinear(parsed, meta, singleAd);
         started = !!nonLinear;
         if (nonLinear) {
           await nonLinear;
           return true;
         }
-        const doc = await raw.load();
+        const doc = useRawXml ? await raw.load() : null;
         assertCurrent();
         if (doc) {
           pod = collectPodAdsFromXml(doc, this.cfg.preferredMediaTypes, this.mediaFileEnv());
@@ -1130,10 +1324,12 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       }
 
       if (!pod.length) {
+        reported += this.reportUnsupportedNonLinears(parsed);
         this.warn('no playable ads found in VAST response');
-        throw new Error('No playable ads found in VAST response');
+        throw new NoPlayableAdsError(reported > 0);
       }
 
+      if (singleAd) pod = pod.slice(0, 1);
       this.emitLoaded(meta, pod.length);
       // The viewer started the content over while its post-roll loaded.
       if (meta.kind === 'postroll' && (!media.paused || !this.contentAtEnd()))
@@ -1156,6 +1352,11 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         this.bus.emit('ads:ad:end', { break: meta, index: i, sequence: pod[i].sequence });
         assertCurrent();
         if (!this.adFailed) played = true;
+        else if (client.hasRemainingAds()) {
+          const standIn = await this.nextStandAloneAd(client, pod[i].sequence);
+          assertCurrent();
+          pod.splice(i + 1, 0, ...standIn);
+        }
       }
       this.announce('adEnded');
 
@@ -1174,6 +1375,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       });
       return true;
     } catch (err) {
+      if (err instanceof AdRequestTimeoutError) vastRequest.timedOut();
       if (generation !== this.sourceGeneration) return false;
       // Cleaning up here would take down the ad that is playing.
       const reportOnly = () => {
@@ -1200,11 +1402,15 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       this.sinkBreak = sinkBreak;
       this.resumeAfter = resumeAfter;
       const message = errorMessage(err);
+      if (unreachable) this.errorCode = VMAP_RETRIEVAL_ERROR;
+      // 303: what vast-client reports of a response without ads.
+      else if (err instanceof NoPlayableAdsError) this.errorCode = err.reported ? null : 303;
       this.bus.emit('ads:error', {
         message,
         error: err,
         ...(err instanceof AdRequestTimeoutError && { reason: 'timeout' }),
       });
+      this.errorCode = undefined;
       this.finishUnplayed(meta, suppressResumeOnFailure);
       return false;
     } finally {
@@ -1314,15 +1520,63 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     return true;
   }
 
+  /** VAST 4.3 §3.3.1: an ad of the response that is in no pod takes the place of one that failed to play. */
+  private async nextStandAloneAd(client: VASTClient, sequence?: number): Promise<PodAd[]> {
+    while (client.hasRemainingAds()) {
+      try {
+        const parsed = await withTimeout<VastParsed>(client.getNextAds(false), this.cfg.adRequestTimeout);
+        this.refuseAds(parsed);
+        const ads = collectPodAds(parsed, this.cfg.preferredMediaTypes, this.mediaFileEnv());
+        this.reportUnplayableAds(parsed);
+        if (ads.length) return ads.map((ad) => ({ ...ad, sequence }));
+      } catch {
+        // The next one may do.
+      }
+    }
+    return [];
+  }
+
+  /** Reports each kind of companion error once for the current ad, which plays on. */
+  private companionErrorReporter(): (code: 601 | 603 | 604) => void {
+    const { tracker } = this;
+    const reported = new Set<number>();
+    return (code) => {
+      if (reported.has(code)) return;
+      reported.add(code);
+      this.trackBreakError(code, COMPANION_ERRORS[code]);
+      tracker?.error?.({ ERRORCODE: String(code) });
+    };
+  }
+
+  /** Reports an ad whose required companions cannot be shown, which must not play; `false` for any other. */
+  private lacksRequiredCompanions(companions: VastParsed, endCards = false): boolean {
+    if (this.dom.canShowRequiredCompanions(companions, endCards)) return false;
+    this.tracker?.error?.({ ERRORCODE: '602' });
+    this.bus.emit('ads:error', { reason: 'required_companion', message: 'Required companion cannot be displayed' });
+    return true;
+  }
+
+  /** VAST verification reason 2: the player has nothing to run the script with. */
+  private reportVerificationsNotRun(verifications: VastParsed[] | undefined, tracker: VASTTracker | undefined): void {
+    for (const v of verifications ?? []) {
+      const urls = v?.trackingEvents?.verificationNotExecuted;
+      if (Array.isArray(urls) && urls.length) tracker?.trackURLs(urls, { REASON: 2 });
+    }
+  }
+
   /** The non-linear ads to show: one per creative, and only what the player can display. */
   private nonLinearItems(parsed: VastParsed) {
     return pickNonLinearItems(collectNonLinearCreatives(parsed), (i) => i.creative);
   }
 
   /** Starts the break's non-linear creatives, if vast-client found any; `null` otherwise. */
-  private playParsedNonLinear(parsed: VastParsed, meta: BreakMeta): Promise<void> | null {
-    const items = this.nonLinearItems(parsed);
+  private playParsedNonLinear(parsed: VastParsed, meta: BreakMeta, singleAd?: boolean): Promise<void> | null {
+    let items = this.nonLinearItems(parsed);
     if (!items.length) return null;
+    if (singleAd) {
+      parsed = { ...parsed, ads: [items[0].ad] };
+      items = this.nonLinearItems(parsed);
+    }
     this.emitLoaded(meta, items.length);
     return this.playNonLinearOnlyBreak(parsed, meta);
   }
@@ -1337,17 +1591,9 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
   /** One OMID session per ad, with that ad's own verifications, measuring the ad video. */
   private startOmidSession(item: PodAd, rawDoc: XMLDocument | null) {
-    if (!this.adVideo || !OmidSession.isAvailable()) return;
-    const adDoc = rawDoc ? findAdElement(rawDoc, item.creative) : null;
-    const verifications = extractAdVerifications({ ads: [item.ad] }, adDoc);
-    if (!verifications.length) return;
-    const id = item.creative?.universalAdIds?.[0];
-    const session = new OmidSession(this.adVideo, verifications, this.cfg.omid?.accessMode, {
-      contentUrl: this.cfg.omid?.contentUrl,
-      universalAdId:
-        id?.value && id?.idRegistry ? { value: String(id.value), idRegistry: String(id.idRegistry) } : undefined,
-      creativeType: /^audio\//i.test(item.mediaFile?.type ?? '') ? 'audio' : 'video',
-    });
+    const type = /^audio\//i.test(item.mediaFile?.type ?? '') ? 'audio' : 'video';
+    const session = this.createOmidSession(item, rawDoc, this.adVideo, type);
+    if (!session) return;
     this.omidSession = session;
     this.sessionUnsubs.push(() => {
       session.destroy();
@@ -1355,19 +1601,136 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     });
   }
 
+  /** Undefined when there is nothing to run, or nothing to run it with, which is reported. */
+  private createOmidSession(
+    item: { ad: VastParsed; creative: VastParsed },
+    rawDoc: XMLDocument | null,
+    el: HTMLElement | null | undefined,
+    creativeType: 'video' | 'audio' | 'display'
+  ): OmidSession | undefined {
+    if (!OmidSession.isAvailable()) {
+      this.reportVerificationsNotRun(item.ad?.adVerifications, this.tracker);
+      return undefined;
+    }
+    if (!el) return undefined;
+    const docs = rawDoc ? [rawDoc] : (this.vastRequest?.responses ?? []).map(toXmlDocument);
+    const { runnable, others } = sortAdVerifications(item.ad, docs);
+    this.reportVerificationsNotRun(others, this.tracker);
+    const adDoc = rawDoc && !item.ad?.adVerifications?.length ? findAdElement(rawDoc, item.creative) : null;
+    const verifications = adDoc ? extractAdVerifications({}, adDoc) : runnable.map(({ script }) => script);
+    if (!verifications.length) return undefined;
+    const id = item.creative?.universalAdIds?.[0];
+    const session = new OmidSession(el, verifications, this.cfg.omid?.accessMode, {
+      contentUrl: this.cfg.omid?.contentUrl,
+      universalAdId:
+        id?.value && id?.idRegistry ? { value: String(id.value), idRegistry: String(id.idRegistry) } : undefined,
+      creativeType,
+    });
+    if (session.active) return session;
+    this.reportVerificationsNotRun(
+      runnable.map(({ verification }) => verification),
+      this.tracker
+    );
+    return undefined;
+  }
+
   /** VAST error 403 for each ad that lists media files but none the player can play. */
-  private reportUnplayableAds(parsed: VastParsed): void {
-    for (const { ad, creative } of collectUnplayableLinearAds(
-      parsed,
-      this.cfg.preferredMediaTypes,
-      this.mediaFileEnv()
-    )) {
+  private reportUnplayableAds(parsed: VastParsed) {
+    const unplayable = collectUnplayableLinearAds(parsed, this.cfg.preferredMediaTypes, this.mediaFileEnv());
+    for (const { ad, creative } of unplayable) {
+      this.trackBreakError(403, 'No supported media file');
       try {
         new VASTTracker(this.vastClient, ad, creative).error({ ERRORCODE: '403' });
       } catch {
         /* a malformed ad must not stop the break */
       }
     }
+    return unplayable;
+  }
+
+  /** What the player can tell an ad server in place of the macros of a tag, and of the wrappers after it. */
+  private requestMacros(kind: string): RequestMacros {
+    const { core } = this.ctx;
+    const media = core.media;
+    const src = media?.currentSrc || media?.src || '';
+    const box = (core.surface?.element ?? media)?.getBoundingClientRect?.();
+    const time = Number.isFinite(media?.currentTime) ? media.currentTime : 0;
+    const playhead = new Date(time * 1000).toISOString().slice(11, 23);
+    const { canPlay } = this.mediaFileEnv();
+    const position: Record<string, number> = { preroll: 1, midroll: 2, postroll: 3 };
+    return {
+      BREAKPOSITION: position[kind] ?? 0,
+      MEDIAPLAYHEAD: playhead,
+      CONTENTPLAYHEAD: playhead,
+      ...(/^https?:/i.test(src) && { CONTENTURI: src }),
+      ...(box?.width && { PLAYERSIZE: [Math.round(box.width), Math.round(box.height)] }),
+      MEDIAMIME: ['video/mp4', 'video/webm', 'application/x-mpegURL'].filter((type) => canPlay?.(type)),
+      // AdCOM's numbers: 7 is OMID 1.0, 8 and 9 are SIMID 1.0 and 1.1.
+      APIFRAMEWORKS: [...(OmidSession.isAvailable() ? [7] : []), 8, 9],
+      ...(OmidSession.isAvailable() && { OMIDPARTNER: OmidSession.partner }),
+      ADTYPE: 'video',
+      TRANSACTIONID: globalThis.crypto?.randomUUID?.(),
+    };
+  }
+
+  /**
+   * Takes out of the response the ads of a category that a wrapper blocks (205), and the wrappers of a pod that
+   * gave no ad, which vast-client has reported. `replaceable` are those a stand-alone ad may stand in for.
+   */
+  private refuseAds(parsed: VastParsed) {
+    const ads: VastParsed[] = Array.isArray(parsed?.ads) ? parsed.ads : [];
+    const failed = ads.filter((ad) => ad?.hasFailed);
+    const blocked = ads.filter((ad) => !ad?.hasFailed && hasBlockedCategory(ad));
+    if (failed.length || blocked.length) parsed.ads = ads.filter((ad) => !failed.includes(ad) && !blocked.includes(ad));
+    for (const ad of blocked) {
+      this.trackBreakError(205, 'Blocked ad category');
+      try {
+        new VASTTracker(this.vastClient, ad, ad.creatives?.[0] ?? {}).error({ ERRORCODE: '205' });
+      } catch {
+        /* a malformed ad must not stop the break */
+      }
+    }
+    return {
+      blocked: blocked.length,
+      failed: failed.length,
+      ofPod: ads.some((ad) => sequenceOf(ad) !== undefined),
+      replaceable: [...failed.filter((ad) => ad.fallbackOnNoAd !== false), ...blocked],
+    };
+  }
+
+  private hasPlayableAd(parsed: VastParsed): boolean {
+    return (
+      collectPodAds(parsed, this.cfg.preferredMediaTypes, this.mediaFileEnv()).length > 0 ||
+      this.nonLinearItems(parsed).length > 0
+    );
+  }
+
+  /** VAST error 201 for each linear ad of a break that only takes non-linear ones. */
+  private reportUnexpectedLinears(parsed: VastParsed): number {
+    const linears = collectPodAds(parsed, this.cfg.preferredMediaTypes, this.mediaFileEnv());
+    for (const { ad, creative } of linears) {
+      this.trackBreakError(201, 'Linear ad in a non-linear break');
+      try {
+        new VASTTracker(this.vastClient, ad, creative).error({ ERRORCODE: '201' });
+      } catch {
+        /* a malformed ad must not stop the break */
+      }
+    }
+    return linears.length;
+  }
+
+  /** VAST error 503 for each non-linear creative with nothing the player can display. */
+  private reportUnsupportedNonLinears(parsed: VastParsed): number {
+    const creatives = collectNonLinearCreatives(parsed);
+    for (const { ad, creative } of creatives) {
+      this.trackBreakError(503, 'No supported non-linear resource');
+      try {
+        new VASTTracker(this.vastClient, ad, creative).error({ ERRORCODE: '503' });
+      } catch {
+        /* a malformed ad must not stop the break */
+      }
+    }
+    return creatives.length;
   }
 
   /** Mounts and starts one ad of the pod; resolves when that ad ends. */
@@ -1382,10 +1745,19 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     this.clearSession();
     this.adStarted = false;
     this.adFailed = false;
+    this.adPlayedOut = false;
+    this.simidAdSkipped = false;
 
     this.tracker = new VASTTracker(this.vastClient, item.ad, item.creative);
     this._lastCreative = item.creative;
     this.adId = item.ad?.id || undefined;
+
+    const companions = companionCreativeOf(item.ad) ?? item.creative;
+    const endCards = this.cfg.endCardDuration > 0;
+    if (this.lacksRequiredCompanions(companions, endCards)) {
+      this.adFailed = true;
+      return Promise.resolve();
+    }
 
     this.log('mount ad video', {
       url: item.mediaFile?.fileURL,
@@ -1397,19 +1769,97 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
     this.dom.setupSkipUIForPodItem(item, this.log.bind(this));
     this.log('skip ui', { raw: this.dom.skipOffsetRaw, at: this.dom.skipAtSeconds });
-    this.dom.mountCompanions(companionCreativeOf(item.ad) ?? item.creative);
+    const onCompanionError = this.companionErrorReporter();
+    this.dom.mountCompanions(companions, onCompanionError, endCards);
     this.dom.mountNonLinear(item.creative);
+    this.dom.mountIcons(item.creative);
 
     this.startOmidSession(item, rawDoc);
 
     const simidUrl = extractSimidUrl(item.creative, rawDoc);
     const simid = simidUrl && this.adVideo ? this.mountSimidSession(simidUrl, this.adVideo, item, meta) : undefined;
+    if (simid) this.watchSimidStart(simid.session, this.adVideo!);
+    else if (!simidUrl && item.creative?.interactiveCreativeFile?.fileURL) this.reportInteractiveFailure();
 
     if (!this.cfg.allowNativeControls) this.bindAdSurfaceCommands();
 
     this.bindTrackerAndTelemetry({ kind: meta.kind, id: meta.id }, index);
     this._dispatchStartAdPlayback();
-    return simid ? endPromise.finally(() => this.closeSimidSession(simid.session, simid.iframe)) : endPromise;
+    const ended = simid ? endPromise.finally(() => this.closeSimidSession(simid.session, simid.iframe)) : endPromise;
+    const endCard = endCards ? this.dom.endCardOf(companions) : undefined;
+    if (!endCard) return ended;
+    const session = this.sessionGeneration;
+    return ended.then(() => {
+      // Who skips the ad wants the content, and gets it.
+      if (session === this.sessionGeneration && this.adPlayedOut && !this.simidAdSkipped)
+        return this.showEndCard(endCard, onCompanionError);
+    });
+  }
+
+  /** Resolves once the end-card is gone: closed, or its time is up. Playing the content closes it too. */
+  private showEndCard(companion: VastParsed, onError: (code: 603) => void): Promise<void> {
+    const { tracker } = this;
+    const limit = this.cfg.endCardDuration;
+    const from = Date.now();
+    return new Promise((resolve) => {
+      const cleanups: (() => void)[] = [];
+      const done = () => {
+        for (const cleanup of cleanups.splice(0)) cleanup();
+        resolve();
+      };
+      const close = () => {
+        if (!cleanups.length) return;
+        done();
+        // VAST wants it for an end-card however it goes away.
+        tracker?.close?.();
+      };
+      const failed = () => {
+        done();
+        onError(603);
+      };
+      const timed = Number.isFinite(limit);
+      const tick = () => {
+        const left = limit - (Date.now() - from) / 1000;
+        if (left <= 0) {
+          close();
+          return;
+        }
+        getOverlayManager(this.ctx.core).update(this.overlayId, {
+          mode: timed ? 'countdown' : 'normal',
+          duration: timed ? limit : 0,
+          value: timed ? left : 0,
+          playing: false,
+          fullscreenVideoEl: undefined,
+        });
+      };
+      const timer = timed ? setInterval(tick, AD_DURATION_TICK_MS) : undefined;
+      cleanups.push(
+        () => clearInterval(timer),
+        this.dom.mountEndCard(companion, close, failed),
+        this.ctx.events.on('cmd:play', close)
+      );
+      this.sessionUnsubs.push(done);
+      tick();
+    });
+  }
+
+  /** VAST 409: the interactive file of the ad cannot be run. Its video plays without it. */
+  private reportInteractiveFailure(): void {
+    this.trackBreakError(409, 'Interactive creative file cannot be run');
+    this.tracker?.error?.({ ERRORCODE: '409' });
+  }
+
+  /**
+   * A file that is missing loads like any other in an iframe: all there is to go by is that no creative answers. SIMID
+   * lets one that is late join in, so that is known only when the media has ended.
+   */
+  private watchSimidStart(session: SimidSession, v: HTMLVideoElement): void {
+    const check = () => {
+      if (!session.initialized && this.simidSession === session) this.reportInteractiveFailure();
+    };
+    // Captured, to come before the listener that ends the ad: browsers let promises settle in between.
+    v.addEventListener('ended', check, { capture: true, once: true });
+    this.sessionUnsubs.push(() => v.removeEventListener('ended', check, true));
   }
 
   /**
@@ -1544,18 +1994,90 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     return { session, iframe };
   }
 
+  /** From its impression until it is closed or taken down: viewability, and `overlayViewDuration`. */
+  private watchOverlay(shown: HTMLElement | null, tracker: VastParsed, omid?: OmidSession): void {
+    if (!tracker) return;
+    const from = Date.now();
+    const stopWatching = watchViewability(shown, tracker.ad, tracker, VIEWABLE_DISPLAY_MS);
+    const end = () => {
+      if (!this.overlayEnds.delete(tracker)) return;
+      stopWatching();
+      omid?.destroy();
+      const seconds = (Date.now() - from) / 1000;
+      tracker.overlayViewDuration?.(tracker.convertToTimecode?.(seconds));
+    };
+    this.overlayEnds.set(tracker, end);
+    this.sessionUnsubs.push(end);
+  }
+
+  /**
+   * The impression of a non-linear ad: once its image is there to see. One that does not load is VAST error 502,
+   * and is taken down.
+   */
+  private reportNonLinearShown(
+    shown: HTMLElement | null,
+    index: number,
+    meta: BreakMeta,
+    tracker?: VastParsed,
+    omid?: OmidSession
+  ): void {
+    const report = () => {
+      try {
+        tracker?.load?.();
+        tracker?.trackImpression?.();
+        omid?.displayLoaded();
+        omid?.impression();
+        this.watchOverlay(shown, tracker, omid);
+      } catch {
+        /* ignore */
+      }
+      this.bus.emit('ads:impression', { break: meta, index });
+    };
+    const img = shown?.querySelector<HTMLImageElement>(':scope > img');
+    if (!shown || !img || (img.complete && img.naturalWidth)) {
+      report();
+      return;
+    }
+    const session = this.sessionGeneration;
+    const settle = (then: () => void) => () => {
+      if (session === this.sessionGeneration) then();
+    };
+    img.addEventListener('load', settle(report), { once: true });
+    img.addEventListener(
+      'error',
+      settle(() => {
+        tracker?.error?.({ ERRORCODE: '502' });
+        omid?.destroy();
+        this.bus.emit('ads:error', { reason: 'media_error', message: 'Non-linear ad image failed' });
+        shown.remove();
+      }),
+      { once: true }
+    );
+  }
+
+  private mayStretch(nl: VastParsed): boolean {
+    return nl?.scalable === true && mayStretch(nl, this.vastRequest?.responses ?? []);
+  }
+
   /** One non-linear ad: its SIMID creative when it has one, else its static, HTML or iframe resource. */
-  private showNonLinear(nl: VastParsed, meta: BreakMeta, tracker?: VastParsed): void {
+  private showNonLinear(nl: VastParsed, meta: BreakMeta, tracker?: VastParsed): HTMLElement | null {
     const simid = extractSimidNonLinear(nl);
     if (simid) {
       const duration = Math.min(this.dom.nonLinearSuggestedDurationSeconds(nl), this.cfg.nonLinearMaxDuration);
-      this.mountSimidNonLinear(simid.url, simid.adParameters, nl, meta, duration);
-      return;
+      return this.mountSimidNonLinear(simid.url, simid.adParameters, nl, meta, duration);
     }
     this.dom.ensureNonLinearDom();
     // The viewer can close it: VAST `close` (a non-linear tracker never sends `closeLinear`).
-    const el = this.dom.renderNonLinear(nl, () => tracker?.close?.());
+    const el = this.dom.renderNonLinear(
+      nl,
+      () => {
+        tracker?.close?.();
+        this.overlayEnds.get(tracker)?.();
+      },
+      this.mayStretch(nl)
+    );
     if (el) this.dom.nonLinearWrap!.appendChild(el);
+    return el;
   }
 
   /**
@@ -1563,7 +2085,10 @@ export class CsaiAdStrategy implements AdSessionStrategy {
    * covers the player) and collapse (content resumes); resuming the content collapses it too.
    */
   private mountSimidNonLinear(url: string, adParameters: string, nl: VastParsed, meta: BreakMeta, duration: number) {
-    const view = this.dom.mountSimidNonLinear(url, nl);
+    const view = this.dom.mountSimidNonLinear(url, nl, this.mayStretch(nl), () => {
+      const { width, height } = dimensions();
+      session.resize(width, height).catch(() => undefined);
+    });
     const media = this.ctx.core.media as HTMLVideoElement;
     const tracker = this.tracker;
     let expanded = false;
@@ -1573,12 +2098,16 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       if (wasPlaying) this.ctx.events.emit('cmd:play');
     };
 
+    // VAST 4 renamed `expand` and `collapse`. vast-client's `setExpand()` sends `playerExpand`, about the player, instead.
+    const trackExpanded = (open: boolean) => {
+      for (const event of open ? ['expand', 'adExpand'] : ['collapse', 'adCollapse']) tracker?.track?.(event);
+    };
     const collapse = () => {
       if (!expanded) return;
       expanded = false;
       this.nonLinearExpanded = undefined;
       view.collapse();
-      tracker?.setExpand?.(false);
+      trackExpanded(false);
       resumeContent();
     };
     const remove = () => {
@@ -1642,7 +2171,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
             session.collapseNonlinear();
             collapse();
           };
-          tracker?.setExpand?.(true);
+          trackExpanded(true);
           return dimensions();
         },
         onCollapseNonlinear: collapse,
@@ -1664,6 +2193,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       this.nonLinearSimid = this.nonLinearSimid.filter((c) => c !== creative);
       this.nonLinearExpanded = undefined;
     });
+    return view.item;
   }
 
   private trackSimidClick(url: string, meta: BreakMeta) {
@@ -1702,21 +2232,19 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       this._lastCreative = item.creative;
       this.adId = item.ad?.id || undefined;
 
-      this.dom.mountCompanions(companionCreativeOf(item.ad) ?? item.creative);
-      this.showNonLinear(item.nonLinear, meta, this.tracker);
-
-      try {
-        this.tracker?.trackImpression?.();
-      } catch {
-        /* ignore */
-      }
-      this.bus.emit('ads:impression', { break: meta, index: i });
+      const companions = companionCreativeOf(item.ad) ?? item.creative;
+      if (this.lacksRequiredCompanions(companions)) continue;
+      this.dom.mountCompanions(companions, this.companionErrorReporter());
+      const shown = this.showNonLinear(item.nonLinear, meta, this.tracker);
+      const omid = this.createOmidSession(item, null, shown, 'display');
+      if (omid) this.sessionUnsubs.push(() => omid.destroy());
+      this.reportNonLinearShown(shown, i, meta, this.tracker, omid);
       this.bus.emit('ads:ad:start', { break: meta, index: i, sequence: item.sequence });
       maxDuration = Math.max(maxDuration, this.dom.nonLinearSuggestedDurationSeconds(item.nonLinear));
     }
 
     this.startContentUnderNonLinear(meta);
-    void this.dismissNonLinear(items, meta, maxDuration);
+    this.nonLinearGone = this.dismissNonLinear(items, meta, maxDuration);
   }
 
   private async playNonLinearOnlyBreakFromXml(
@@ -1734,14 +2262,13 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       const it = items[i];
       if (it.companions?.length)
         this.dom.mountCompanions({ companions: it.companions, companionAds: { companions: it.companions } });
-      this.showNonLinear(it.nonLinear, meta);
+      this.reportNonLinearShown(this.showNonLinear(it.nonLinear, meta), i, meta);
       maxDuration = Math.max(maxDuration, this.dom.nonLinearSuggestedDurationSeconds(it.nonLinear));
-      this.bus.emit('ads:impression', { break: meta, index: i });
       this.bus.emit('ads:ad:start', { break: meta, index: i });
     }
 
     this.startContentUnderNonLinear(meta);
-    void this.dismissNonLinear(items, meta, maxDuration);
+    this.nonLinearGone = this.dismissNonLinear(items, meta, maxDuration);
   }
 
   private startContentUnderNonLinear(meta: { kind: string }): void {
@@ -1865,6 +2392,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       const end = () => {
         if (done) return;
         done = true;
+        this.adPlayedOut = this.adStarted;
         this.cancelAdDurationChange();
         cleanup();
         this.reportAdStopped();
@@ -2016,6 +2544,13 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     this.sessionUnsubs.push(() => v.removeEventListener('timeupdate', updateOverlay));
   }
 
+  /** For browsers that only let an ad start without sound. */
+  private muteForPolicy(v: HTMLVideoElement): void {
+    if (!v.muted && v.volume > 0) this.mutedByPlayer = v;
+    v.muted = true;
+    v.volume = 0;
+  }
+
   // ─── Ad surface commands ──────────────────────────────────────────────────
 
   private bindAdSurfaceCommands(): void {
@@ -2030,10 +2565,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
           this.forcedMuteUntilInteraction = true;
           try {
             const el = v();
-            if (el) {
-              el.muted = true;
-              el.volume = 0;
-            }
+            if (el) this.muteForPolicy(el);
           } catch {
             /* ignore */
           }
@@ -2072,8 +2604,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         const el = v();
         if (!el || this.syncingVolume) return;
         if (this.forcedMuteUntilInteraction && !this.ctx.core.userInteracted) {
-          el.muted = true;
-          el.volume = 0;
+          this.muteForPolicy(el);
           return;
         }
         el.muted = Boolean(x);
@@ -2128,8 +2659,16 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       }
     };
 
+    let loaded = false;
+    const onLoaded = () => {
+      if (loaded || over()) return;
+      loaded = true;
+      this.tracker?.load?.();
+    };
+
     const onPlaying = () => {
       if (over()) return;
+      onLoaded();
       if (buffering) {
         buffering = false;
         this.omidSession?.bufferFinish();
@@ -2138,6 +2677,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         started = true;
         this.adStarted = true;
         this.tracker?.trackImpression?.();
+        this.sessionUnsubs.push(watchViewability(v, this.tracker?.ad, this.tracker, VIEWABLE_VIDEO_MS));
         this.bus.emit('ads:impression', { break: meta, index });
         this.ctx.events.emit('play');
         emitQuartile(0);
@@ -2220,13 +2760,17 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       if (muted !== lastMuted) {
         lastMuted = muted;
         if (muted) {
-          this.tracker?.track?.('mute');
-          this.bus.emit('ads:mute', { break: meta });
+          if (this.mutedByPlayer !== v) {
+            this.tracker?.track?.('mute');
+            this.bus.emit('ads:mute', { break: meta });
+          }
         } else {
           this.tracker?.track?.('unmute');
           this.bus.emit('ads:unmute', { break: meta });
         }
       }
+
+      this.mutedByPlayer = undefined;
 
       if (this.forcedMuteUntilInteraction && !this.ctx.core.userInteracted) return;
       if (this.syncingVolume) return;
@@ -2272,6 +2816,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       if (started) this.omidSession?.playerStateChange(next);
     };
 
+    v.addEventListener('loadeddata', onLoaded);
     v.addEventListener('playing', onPlaying);
     v.addEventListener('waiting', onWaiting);
     document.addEventListener('fullscreenchange', onFullscreenChange);
@@ -2281,6 +2826,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     v.addEventListener('click', onClick);
     v.addEventListener('loadedmetadata', emitDuration);
 
+    this.sessionUnsubs.push(() => v.removeEventListener('loadeddata', onLoaded));
     this.sessionUnsubs.push(() => v.removeEventListener('playing', onPlaying));
     this.sessionUnsubs.push(() => v.removeEventListener('waiting', onWaiting));
     this.sessionUnsubs.push(() => document.removeEventListener('fullscreenchange', onFullscreenChange));
@@ -2305,8 +2851,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     const tryPlay = (muted: boolean): Promise<void> | undefined => {
       try {
         if (muted) {
-          v.muted = true;
-          v.volume = 0;
+          this.muteForPolicy(v);
           this.forcedMuteUntilInteraction = true;
         }
         const p = v.play?.();

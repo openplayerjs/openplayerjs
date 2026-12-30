@@ -55,6 +55,61 @@ export async function resolveAdTagUrl(
   return url;
 }
 
+/** The macros VAST 4.3 allows in an ad request. Those the player has no value for become `-1`, unknown. */
+const REQUEST_MACROS = new Set(
+  `ADCATEGORIES ADCOUNT ADTYPE APIFRAMEWORKS APPBUNDLE BLOCKEDADCATEGORIES BREAKMAXADLENGTH BREAKMAXADS BREAKMAXDURATION
+  BREAKMINADLENGTH BREAKPOSITION CACHEBUSTING CLICKTYPE CLIENTUA CONTENTID CONTENTPLAYHEAD CONTENTURI DEVICEIP DEVICEUA DOMAIN
+  EXTENSIONS GDPRCONSENT IFA IFATYPE INVENTORYSTATE LATLONG LIMITADTRACKING MEDIAMIME MEDIAPLAYHEAD OMIDPARTNER PAGEURL
+  PLACEMENTTYPE PLAYERCAPABILITIES PLAYERSIZE REGULATIONS SERVERSIDE SERVERUA TIMESTAMP TRANSACTIONID VASTVERSIONS
+  VERIFICATIONVENDORS`.split(/\s+/)
+);
+
+export type RequestMacros = Partial<Record<string, string | number | (string | number)[]>>;
+
+/** The address of the top-level page, without its fragment. In an iframe of another site, what the browser tells of it. */
+function topPageUrl(): string {
+  try {
+    return window.top!.location.href.split('#')[0];
+  } catch {
+    return document.referrer;
+  }
+}
+
+/** What does not depend on the player. Creative subtypes are AdCOM's: VAST 2 to 4.3, with their wrappers. */
+const PAGE_MACROS: Partial<Record<string, () => string | number | (string | number)[]>> = {
+  CACHEBUSTING: () => String(Math.floor(Math.random() * 1e8)).padStart(8, '0'),
+  TIMESTAMP: () => new Date().toISOString(),
+  PAGEURL: topPageUrl,
+  DOMAIN: () => (topPageUrl() ? new URL(topPageUrl()).hostname : ''),
+  VASTVERSIONS: () => [2, 3, 5, 6, 7, 8, 11, 12, 13, 14, 15, 16],
+  EXTENSIONS: () => 'AdVerifications',
+  SERVERSIDE: () => 0,
+};
+
+/**
+ * Replaces the macros VAST allows in the URL of an ad request. vast-client only replaces those of tracking URLs.
+ * A tag built with `URLSearchParams` has its brackets encoded. Anything else in brackets is left alone.
+ */
+export function applyRequestMacros(url: string, values: RequestMacros = {}): string {
+  return url.replace(/(?:\[|%5B)([A-Z]+)(?:\]|%5D)/gi, (written, name: string) => {
+    const macro = /^(cachebusting|timestamp)$/i.test(name) ? name.toUpperCase() : name;
+    if (!REQUEST_MACROS.has(macro)) return written;
+    const value = values[macro] ?? PAGE_MACROS[macro]?.();
+    const encoded = [value ?? ''].flat().map(encodeURIComponent).join(',');
+    return encoded || '-1';
+  });
+}
+
+/** Requests a tracking URL that has no `VASTTracker` of its own. */
+export function firePixel(url: string, errorCode = 900, errorMessage = ''): void {
+  new Image().src = applyRequestMacros(
+    url
+      // `[ERRORCODE]` is VAST's name for it, the others are VMAP's.
+      .replace(/\[ERROR_?CODE\]/g, String(errorCode))
+      .replace(/\[ERROR_MESSAGE\]/g, () => encodeURIComponent(errorMessage))
+  );
+}
+
 /**
  * Whether a failed ad request never reached a server (ad blocker, DNS block, offline).
  * vast-client re-wraps fetch's `TypeError` in a plain `Error`, so the browser's message is all

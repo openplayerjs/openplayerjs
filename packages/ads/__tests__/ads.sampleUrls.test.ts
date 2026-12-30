@@ -327,7 +327,7 @@ describe('AdsPlugin - Google sample URLs are supported', () => {
       ads.startAdPlayback = () => undefined;
 
       await ads.playAds(sample.url);
-      expect(vastGetMock).toHaveBeenCalledWith(sample.url);
+      expect(vastGetMock).toHaveBeenCalledWith(sample.url, expect.anything());
     });
   });
 
@@ -345,7 +345,7 @@ describe('AdsPlugin - Google sample URLs are supported', () => {
     ads.setup(ctx);
 
     await ads.playAds(nlUrl);
-    expect(vastGetMock).toHaveBeenCalledWith(nlUrl);
+    expect(vastGetMock).toHaveBeenCalledWith(nlUrl, expect.anything());
   });
 
   test('VMAP sample URLs trigger VMAP parsing via fetch', async () => {
@@ -482,7 +482,7 @@ describe('AdsPlugin - Google sample URLs are supported', () => {
     skip2!.click();
 
     await run;
-    expect(vastGetMock).toHaveBeenCalledWith('https://example.com/pod-vast.xml');
+    expect(vastGetMock).toHaveBeenCalledWith('https://example.com/pod-vast.xml', expect.anything());
     fetchMock.mockRestore();
   });
 });

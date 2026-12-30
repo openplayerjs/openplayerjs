@@ -32,9 +32,25 @@ Ad delivery plugin supporting CSAI (client-side), SSAI (server-side), and Hybrid
 
 `adRequestTimeout` races the whole `vastClient.get()` (wrapper chain included) and the VMAP fetch through `withTimeout()`, not vast-client's own `timeout` option: that one throws an uncaught error from inside its timer. The race adds one microtask on the URL path (waterfall tests flush accordingly). A timed-out tag is not fetched again for the raw-XML fallback. The ad tag hooks get the same limit of their own, or a promise that never settles would hold the content for good. `mediaLoadTimeout` fires VAST 402 unless the ad video reaches `loadeddata`/`playing`; autoplay being refused is not a load failure, so such an ad waits for the viewer.
 
+On a timeout, `VastRequest.timedOut()` sends 301 to every wrapper of a chain that has not answered, and empties their `errorURLTemplates`: vast-client would report them again when the request fails in the end.
+
+### One vast-client per request
+
+vast-client keeps the state of a request in the client, so `playBreakFromVast` creates one for each, and `VastRequest` listens to its parser. The response text comes from there: the raw-XML fallbacks must not request a tag a second time (it is counted by the ad server). They still do when the request itself failed.
+
+`applyRequestMacros()` replaces the macros of VAST in every ad request (tag, wrapper, VMAP); vast-client only does so in tracking URLs. What depends on the player comes from `requestMacros()`; names VAST has and the player has no value for become `-1`, and anything else in brackets stays as written.
+
+### Which pre-rolls come too late
+
+A pre-roll plays before content that starts further in (a stored position). It is left out only when the content of this source has played (`contentPlayed`) and is past its start.
+
 ### Impression timing
 
-The linear VAST impression and `ads:impression` fire on the ad video's first `playing` (IAB/MRC: the first frame), inside `bindTrackerAndTelemetry`, not when the ad is mounted. An ad that errors, times out or never autoplays is not an impression.
+The linear VAST impression and `ads:impression` fire on the ad video's first `playing` (IAB/MRC: the first frame), inside `bindTrackerAndTelemetry`, not when the ad is mounted. An ad that errors, times out or never autoplays is not an impression. `loaded` is sent before it.
+
+A non-linear image is an impression once it has loaded (`reportNonLinearShown`). One that fails is 502 and is removed.
+
+`watchViewability()` starts at the impression and reports `<ViewableImpression>` once. It runs only for ads that have the element. SIMID overlays are not measured (`ViewUndetermined`).
 
 ### Media file choice
 
@@ -123,6 +139,13 @@ Waterfall mode walks sources on microtask timing, and tests flush a fixed number
 
 - `loadVmapAndMerge()` finishes before it returns for an inline document: assign `resolvedBreaks` before calling it, never after.
 - `breakType` may list several types, preferred first (VMAP 1.0): `sourceTypeForBreakType()` picks the first playable one.
+- A break whose `breakType` lists `nonlinear` without `linear` plays no linear ad (201, `nonLinearOnly` in `VmapRules`). `NONLINEAR` sources of the config still fall back to linear.
+- An offset of zero (`00:00:00`, `0%`) is a pre-roll. As a mid-roll it would start after the content's first frames.
+- The `error` tracker is sent for each error of a break, when it happens, also when other ads of the break play. `[ERROR_CODE]` is what the ad's own VAST `<Error>` got (403 and 503 have no `ads:error`), or VMAP's own when the response could not be had. A new `reason` of `ads:error` needs its code in `BREAK_ERROR_CODES` (`csai.ts`).
+- What a VMAP asks of a break besides its ads (`TrackingEvents`, `repeatAfter`, `allowMultipleAds`, `followRedirects`) is kept beside the break in `vmapRules`, not in `AdsBreakConfig`, which is public. A break object that is copied loses it.
+- `breakEnd` of a non-linear break waits for `nonLinearGone`: its ad is up long after `startBreak()` is done. `ads:break:end` does not wait.
+- A break without an ad source is in `emptyBreaks`: it sends `breakStart` and `breakEnd` when the content gets there, and emits no `ads:*` event. So is one the player cannot show (`display`: 1003, `CustomAdData`: 1005), with `error` between the two.
+- `repeatAfter` adds the next repeat when the break plays (`scheduleRepeat()`), after the playhead: a seek ahead must not make it catch up on all of them.
 - `#n` offsets (ad positions) are skipped. Other unrecognised offsets become pre-rolls.
 - A `VMAP` source inside a break is skipped with a warning; VMAP only works in the top-level `sources`.
 
@@ -144,11 +167,21 @@ One `role="status"` element (`announcer`) serves linear and non-linear ads. It s
 
 ### VAST `<Error>` codes the player owns
 
-vast-client fires 303 (no ads) and parsing/wrapper errors itself. The player fires 405 when the ad `<video>` errors, 402 when it does not load within `mediaLoadTimeout`, and 403 (`collectUnplayableLinearAds`, on a throwaway tracker per ad) when an ad's linear media files are all unplayable. `pickBestMediaFile` drops VPAID, JavaScript and Flash files, which a `<video>` cannot play. Both are locked by `e2e/ads-vast-tracking.spec.ts`.
+vast-client fires 303 (no ads) and parsing/wrapper errors itself. The player fires 405 when the ad `<video>` errors, 402 when it does not load within `mediaLoadTimeout`, 403 (`collectUnplayableLinearAds`, on a throwaway tracker per ad) when an ad's linear media files are all unplayable, 301 for a wrapper that timed out, 502 for a non-linear image that does not load, and 503 when a break has only non-linear ads that the player cannot display. `verificationNotExecuted` gets reason 2 when the page has no OMID service. `pickBestMediaFile` drops VPAID, JavaScript and Flash files, which a `<video>` cannot play. Both are locked by `e2e/ads-vast-tracking.spec.ts`.
 
 ### VASTTracker API (vast-client 6.x)
 
-Tracker calls use optional chaining, so a misspelled or non-existent method is a silent no-op and the pixel never fires. Use only the real API: `trackImpression()`, `setDuration()`/`setProgress()` (these fire `start` and the quartiles), `complete()`, `click()` (ClickTracking from the InLine and every Wrapper), `skip()`, `track('pause'|'resume'|'mute'|'unmute'|'playerExpand'|'playerCollapse')`, `setFullscreen()`, `setExpand()`, `close()` (fires `close` for a non-linear creative, `closeLinear` for a linear one), `error({ ERRORCODE })` (never the deprecated `errorWithCode()`), `trackURLs()`. There is no `trackClick`/`trackComplete`/`trackSkip`/`trackMute`/etc. The active tracker belongs to the linear creative, so companion/non-linear clicks pass their own `*ClickTrackingURLTemplates` to `trackURLs()`, and a companion's `creativeView` passes `companion.trackingEvents.creativeView` (a non-linear ad's `creativeView` comes from its own tracker's `trackImpression()`). `__tests__/mocks/vast-client.ts` must mirror the real surface; never add methods the library doesn't have.
+An ad of a pod that fails before its first frame, or has no supported media (403), is replaced in its place by a stand-alone ad of the same response, if there is one (`nextStandAloneAd()`). vast-client leaves those out of the response and resolves them one at a time; `parseVAST()` only does so with `resolveAll: false`.
+
+A response without a pod whose first ad gives none goes on to its next stand-alone ad. vast-client drops failed ads, except those of a pod (`keepFailedAdPod`, marked `hasFailed`): a stand-alone ad stands in unless `fallbackOnNoAd` is `false`. `refuseAds()` takes them out, along with ads of a blocked category (205). After it refused any, the raw-XML fallback must not run: it would play them, or a stand-alone ad, without trackers.
+
+vast-client puts the companions of wrappers before the ad's own, outermost first: `companionCreativeOf()` takes the ad's, then the closest wrapper's.
+
+The player mutes an ad itself when the browser only lets it start that way (`muteForPolicy()`). That is no `mute`: nobody muted the ad. `userInteracted` does not tell, since a browser can refuse sound after a click too.
+
+Icons are requested when they are first due, and moved sideways past others that show at the same place.
+
+Tracker calls use optional chaining, so a misspelled or non-existent method is a silent no-op and the pixel never fires. Use only the real API: `load()`, `trackImpression()`, `setDuration()`/`setProgress()` (these fire `start` and the quartiles), `complete()`, `click()` (ClickTracking from the InLine and every Wrapper), `skip()`, `track('pause'|'resume'|'mute'|'unmute'|'playerExpand'|'playerCollapse')`, `setFullscreen()`, `setExpand()`, `close()` (fires `close` for a non-linear creative, `closeLinear` for a linear one), `error({ ERRORCODE })` (never the deprecated `errorWithCode()`), `trackURLs()`. There is no `trackClick`/`trackComplete`/`trackSkip`/`trackMute`/etc. The active tracker belongs to the linear creative, so companion/non-linear clicks pass their own `*ClickTrackingURLTemplates` to `trackURLs()`, and a companion's `creativeView` passes `companion.trackingEvents.creativeView` (a non-linear ad's `creativeView` comes from its own tracker's `trackImpression()`). `__tests__/mocks/vast-client.ts` must mirror the real surface; never add methods the library doesn't have.
 
 ### PluginBus
 
@@ -226,7 +259,7 @@ Check behaviour against the IAB sources, not against existing fakes: the SIMID s
 
 - The OMID client is `OmidSessionClient.default` (or a version key), never flat. `MediaEvents` carries playback events; `AdEvents` carries `loaded`/`impression`. Events sent before `sessionStart` throw, so `OmidSession` queues them.
 - Access mode is the 4th argument of `VerificationScriptResource` (SDK default: full). Never inject verification scripts into the page. The player defaults to `limited`; `full` is passed only when the integrator sets `omid.accessMode: 'full'`. Never make it a default.
-- One `OmidSession` per ad, on the ad video (not content), torn down with that ad's session.
+- One `OmidSession` per ad, on the ad video (not content), torn down with that ad's session. A non-linear ad gets one of `creativeType: 'display'` on its element (`setSlotElement`, no `MediaEvents`), ended by `watchOverlay()` when the ad goes away.
 - `SimidRpcChannel` accepts messages only from the creative iframe's `contentWindow`. Keep it that way: any frame can `postMessage` the page.
 - Creative requests get `resolve`/`reject`. An ad with an initialized creative waits up to `SIMID_UNLOAD_TIMEOUT_MS` for the reply to `adStopped`/`adSkipped` before unloading.
 - An iframe URL from an ad tag goes through `frameUrl()` (http/https only): the SIMID sandbox needs `allow-same-origin`, so a `javascript:` URL would run as the page.
@@ -238,10 +271,11 @@ Check behaviour against the IAB sources, not against existing fakes: the SIMID s
 - `adStopped` carries the spec stop `code` (`SIMID_STOP_CODE`): 2 ad ran its course, 3 `simidMaxExtension` reached, 4 `requestStop`, 5 non-linear time up, 0 media error.
 - `e2e/ads-simid-duration.spec.ts` runs IAB's sample extender creative (vendored in `e2e/fixtures/ads/simid`; its README lists the two edits to the protocol script). It asks for the media's duration + 5 s 1.5 s into the ad and never sends `requestStop`, so the player must end the ad itself.
 - `e2e/ads-omid.spec.ts` runs IAB's real Session Client (vendored, unmodified, in `e2e/fixtures/ads/omid`) against a stand-in service, so a call the real client rejects fails the test. The real service script is not available; the stand-in cannot prove verification scripts receive the events.
-- SIMID non-linear ads (`<NonLinear apiFramework="SIMID">` + `<IFrameResource>`) get a `SimidSession` on the content media, mounted by `AdDom.mountSimidNonLinear()`. Expanded, the wrap sets `bottom: 0 !important` inline: the player stylesheet lifts `.op-ads__nonlinear` over the controls with `!important`, which otherwise cuts the creative short and changes its size when the controls hide. `dismissNonLinear` restarts the clock while an ad is expanded, and awaits only when it has SIMID creatives to unload (no extra microtask for other non-linears). `requestStop` sends `adStopped` before removing the iframe. Non-linear clicks fire `nonlinearClickTrackingURLTemplates` through `trackURLs()`; `tracker.click()` fires the linear ad's trackers.
+- 409: a missing SIMID file loads like any other in its iframe, so `watchSimidStart()` goes by a creative that never answers. It listens to `ended` in the capture phase: browsers settle promises between two listeners, and the session would be gone.
+- SIMID non-linear ads (`<NonLinear apiFramework="SIMID">` + `<IFrameResource>`) get a `SimidSession` on the content media, mounted by `AdDom.mountSimidNonLinear()`. Expanded, the wrap sets `bottom: 0 !important` inline: the player stylesheet lifts `.op-ads__nonlinear` over the controls with `!important`, which otherwise cuts the creative short and changes its size when the controls hide. `dismissNonLinear` restarts the clock while an ad is expanded, and awaits only when it has SIMID creatives to unload (no extra microtask for other non-linears). `requestStop` sends `adStopped` before removing the iframe. Non-linear clicks fire `nonlinearClickTrackingURLTemplates` through `trackURLs()`; `tracker.click()` fires the linear ad's trackers. `adExpand`/`adCollapse` are tracked by name, never with vast-client's `setExpand()`, which sends `playerExpand`.
 - vast-client names a non-linear's iframe `iframeResource` (lower-case f); the XML fallback uses `iFrameResource`. Read both.
 - `SIMID:Player:resize` carries `videoDimensions`, `creativeDimensions` and `fullscreen` (spec), plus `width`/`height` for older creatives.
-- OMID: no session when `adSession.isSupported()` is false (the client found no service script).
+- OMID: no session when `adSession.isSupported()` is false (the client found no service script). Every verification that does not run is reported (reason 2): `sortAdVerifications()` picks those OMID can run, and `OmidSession.active` tells whether there is a session. vast-client keeps only the last resource of a `<Verification>`, without its kind, so the responses are read for the rest.
 - OMID reports `bufferStart`/`bufferFinish`, `playerStateChange`, `adUserInteraction` and `error` from `bindTrackerAndTelemetry`/`trackSimidClick`.
 - The web Session Client has no friendly-obstruction API. Keeping the control bar off a playing ad is the player UI's job: `ui.ts` checks the active media (the ad video) when hiding, not the paused content.
 - The partner version comes from `__PACKAGE_VERSION__`, which `packageVersion()` in `rollup.shared.cjs` replaces with `package.json`'s version at build time (Jest sees `dev`). Never hard-code it.
@@ -252,4 +286,8 @@ Check behaviour against the IAB sources, not against existing fakes: the SIMID s
 
 `e2e/ads-*.spec.ts` run the built packages with the real `vast-client`; the unit tests use a mock of it, which has hidden shape mismatches before. Add a browser test for any new ad format or tracking path. Ad tags, tracking and creatives are served from `e2e/helpers/ads.ts` and `e2e/fixtures/ads/`.
 
-VAST companions are their own creative beside the linear one, and render only when `companionContainer` or `companionSelector` is set.
+VAST companions are their own creative beside the linear one, and render only when `companionContainer`, `companionSelector` or a slot in `companionSlots` for its `adSlotId` is set. An ad with `<CompanionAds required="all">` or `"any"` whose companions cannot be shown, also for want of a container, does not play (602): VAST asks for that, so do not relax it. With `required="any"`, one that cannot be shown is no error if another is, and only the best fitting one is shown (`bestFirst()`); the next takes over if its image fails.
+
+End-cards (`renderingMode="end-card"`) are left out of `mountCompanions()` unless `endCardDuration` is `0`. `showEndCard()` runs after the promise of the ad's media, still inside the ad, so the break ends and the content resumes only once the card is gone. It needs `adPlayedOut` (no card after a failure) and no skip. `closeLinear` is sent however it goes, except on a new source or a failed image.
+
+`scalable` non-linear ads are sized by a `ResizeObserver` on the player (`scaleWithPlayer()`), never inside a `nonLinearContainer`. vast-client gives `false` for a missing `maintainAspectRatio` too, so `mayStretch()` looks in the response before an ad loses its proportions.

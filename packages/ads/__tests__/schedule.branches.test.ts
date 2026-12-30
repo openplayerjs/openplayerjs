@@ -98,7 +98,7 @@ describe('parseVmapTimeOffsetFn', () => {
 
   it('parses percentage', () => {
     expect(parseVmapTimeOffsetFn('50%')).toEqual({ at: 0, pendingPercent: 0.5 });
-    expect(parseVmapTimeOffsetFn('0%')).toEqual({ at: 0, pendingPercent: 0 });
+    expect(parseVmapTimeOffsetFn('0%')).toEqual({ at: 'preroll' });
     expect(parseVmapTimeOffsetFn('100%')).toEqual({ at: 0, pendingPercent: 1 });
   });
 
@@ -111,7 +111,7 @@ describe('parseVmapTimeOffsetFn', () => {
 
   it('parses plain seconds number string', () => {
     expect(parseVmapTimeOffsetFn('15')).toEqual({ at: 15 });
-    expect(parseVmapTimeOffsetFn('0')).toEqual({ at: 0 });
+    expect(parseVmapTimeOffsetFn('0')).toEqual({ at: 'preroll' });
     expect(parseVmapTimeOffsetFn('300')).toEqual({ at: 300 });
   });
 
@@ -478,7 +478,7 @@ describe('AdScheduler.parseVmapTimeOffset: numeric seconds via class method', ()
   it('parses plain numeric string as seconds', () => {
     const sched = makeScheduler([]);
     expect(sched.parseVmapTimeOffset('30')).toEqual({ at: 30 });
-    expect(sched.parseVmapTimeOffset('0')).toEqual({ at: 0 });
+    expect(sched.parseVmapTimeOffset('0')).toEqual({ at: 'preroll' });
   });
 
   it('falls back to preroll for unrecognised offset', () => {
@@ -538,8 +538,8 @@ describe('parseVmapTimeOffsetFn – HH:MM:SS timecode edge cases', () => {
     expect(parseVmapTimeOffsetFn('  00:01:30  ')).toEqual({ at: 90 });
   });
 
-  it('a zero timecode is a valid offset of 0 (not preroll)', () => {
-    expect(parseVmapTimeOffsetFn('00:00:00')).toEqual({ at: 0 });
+  it('a zero timecode is a pre-roll, which starts before the content', () => {
+    expect(parseVmapTimeOffsetFn('00:00:00')).toEqual({ at: 'preroll' });
   });
 
   it('colon strings that are not HH:MM:SS fall back to preroll', () => {

@@ -47,7 +47,7 @@ overrides:
   svgo: 4.1.0
   terser: 5.51.3
   undici: 7.30.2
-  ws: 8.23.0
+  'ws@>=8.0.0 <8.23.2': 8.23.2
 
 peerDependencyRules:
   allowedVersions:
