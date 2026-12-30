@@ -178,7 +178,10 @@ new OpenPlayerJS('my-video', { youtube: { noCookie: true } });
 | Live URL            | `https://www.youtube.com/live/<id>`           |
 | Legacy embed URL    | `https://www.youtube.com/v/<id>`              |
 | No-cookie embed URL | `https://www.youtube-nocookie.com/embed/<id>` |
-| Bare video ID       | `dQw4w9WgXcQ` (11 characters)                 |
+
+A start time in the link is kept: `?t=90`, `?t=90s`, `?t=1m30s`, or `?start=90` in embed URLs. The `loop` attribute of the
+`<video>` element works too.
+| Bare video ID | `dQw4w9WgXcQ` (11 characters) |
 
 ---
 

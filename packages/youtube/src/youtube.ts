@@ -55,12 +55,16 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
     const videoId = this.extractVideoId(urlOrId, ctx.activeSource?.type);
     if (!videoId) return this.fail(ctx, 'YouTubeMediaEngine: cannot parse videoId from source');
 
-    const adapter = new YouTubeIframeAdapter({ videoId, noCookie: this.noCookie });
+    const adapter = new YouTubeIframeAdapter({
+      videoId,
+      noCookie: this.noCookie,
+      start: this.extractStart(urlOrId),
+    });
     // Before the surface subscribes, so that `core.isLive` is right when `playing` is emitted.
     adapter.on('state', (state) => {
       if (state === 'playing') ctx.core.isLive = adapter.isLive();
     });
-    const surface = new IframeMediaSurface(adapter, { pollIntervalMs: 250 });
+    const surface = new IframeMediaSurface(adapter, { pollIntervalMs: 250, loop: () => ctx.media.loop });
 
     ctx.setSurface(surface);
     this.bindSurfaceEvents(surface, ctx.events);
@@ -279,6 +283,15 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
 
   private looksLikeYouTubeId(s: string): boolean {
     return /^[a-zA-Z0-9_-]{11}$/.test(s) && !NOT_VIDEO_IDS.includes(s);
+  }
+
+  /** Seconds at which a link starts: `t` in shared links (`90`, `90s`, `1m30s`), `start` in embed URLs. */
+  private extractStart(urlOrId: string): number | undefined {
+    if (!this.isYouTubeUrl(urlOrId)) return undefined;
+    const { searchParams } = new URL(urlOrId, 'https://example.com');
+    const value = searchParams.get('t') ?? searchParams.get('start') ?? '';
+    const [, h = 0, m = 0, s = 0] = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/.exec(value) ?? [];
+    return Number(h) * 3600 + Number(m) * 60 + Number(s) || undefined;
   }
 
   private extractVideoId(urlOrId: string, type?: string): string | null {

@@ -149,6 +149,7 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
   private player: YTPlayer | null = null;
   private readonly videoId: string;
   private readonly noCookie: boolean;
+  private readonly start?: number;
   private readonly handlers: HandlerSets = {};
   private iframeEl: HTMLIFrameElement | null = null;
   private mountEl: HTMLElement | null = null;
@@ -167,9 +168,10 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
     return this._ready ? this.player : null;
   }
 
-  constructor(options: { videoId: string; noCookie?: boolean }) {
+  constructor(options: { videoId: string; noCookie?: boolean; start?: number }) {
     this.videoId = options.videoId;
     this.noCookie = options.noCookie ?? false;
+    this.start = options.start;
   }
 
   // ─── Event emitter ──────────────────────────────────────────────────────
@@ -231,6 +233,7 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
           rel: 0,
           playsinline: 1,
           cc_load_policy: 1,
+          ...(this.start && { start: this.start }),
         },
         events: {
           onReady: () => {

@@ -5,6 +5,7 @@ import type { YouTubeMediaEngine as Engine } from '../src/youtube';
 
 type Opts = {
   videoId: string;
+  playerVars: { start?: number };
   events: { onReady: () => void; onStateChange: (e: { data: number }) => void; onAutoplayBlocked: () => void };
 };
 type Track = { languageCode: string; displayName: string; vss_id?: string };
@@ -125,6 +126,37 @@ describe('YouTubeMediaEngine lifecycle', () => {
 
     expect(iframes()).toEqual(['bbbbbbbbbbb']);
     expect(c.events.listenerCount('ui:controls:show')).toBe(1);
+  });
+
+  test.each([
+    ['https://youtu.be/aaaaaaaaaaa?t=90', 90],
+    ['https://youtu.be/aaaaaaaaaaa?si=x&t=90s', 90],
+    ['https://www.youtube.com/watch?v=aaaaaaaaaaa&t=1h2m3s', 3723],
+    ['https://www.youtube.com/watch?v=aaaaaaaaaaa&t=2m', 120],
+    ['https://www.youtube.com/embed/aaaaaaaaaaa?start=30', 30],
+    ['https://youtu.be/aaaaaaaaaaa?t=0', undefined],
+    ['https://youtu.be/aaaaaaaaaaa?t=soon', undefined],
+    [A, undefined],
+    ['aaaaaaaaaaa', undefined],
+  ])('%s starts at %s', async (src, start) => {
+    await load(src);
+    await apiLoaded();
+    expect(FakePlayer.all[0].opts.playerVars.start).toBe(start);
+  });
+
+  test('`loop` on the media element starts the video over', async () => {
+    const c = await load(A);
+    await apiLoaded();
+    const [player] = FakePlayer.all;
+    player.ready();
+    player.playing();
+    c.media.loop = true;
+    const ended = jest.fn();
+    c.on('ended', ended);
+    Object.assign(player, { getCurrentTime: () => 300 });
+    player.opts.events.onStateChange({ data: 0 });
+    expect(ended).not.toHaveBeenCalled();
+    expect((player as unknown as { seekTo: jest.Mock }).seekTo).toHaveBeenLastCalledWith(0, true);
   });
 
   test('mounts nothing when destroyed while the API loads', async () => {

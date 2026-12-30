@@ -16,6 +16,8 @@ YouTube playback engine. Embeds the YouTube IFrame Player API, maps its state to
 
 YouTube URLs without a video ID (channels, playlists, also `/embed/videoseries` and `/embed/live_stream`) are refused, so that the next source is tried. `extractVideoId()` returns nothing but valid IDs: `YT.Player` throws on others.
 
+`extractStart()` reads where the link starts (`t`, or `start` in embed URLs) into `playerVars.start`. A position set on the player replaces it.
+
 ## Attach lifecycle
 1. Create `YouTubeIframeAdapter(videoId, options)` — defers YT API script load to first attach
 2. Wrap in `new IframeMediaSurface(adapter)`
@@ -47,6 +49,7 @@ YouTube URLs without a video ID (channels, playlists, also `/embed/videoseries` 
 - YouTube lists the caption tracks only once playback starts, so the engine looks for them on `ready` and again on `playing`. It does so without subscribers: the stored preference and the iframe height do not depend on a captions control
 - Caption track ids are the language code (stored preferences rely on it), or the `vss_id` for further tracks in the same language. `setOption` gets YouTube's whole track object: by language alone it takes the first match
 - YouTube's default caption track is listed first: the captions button turns on the first one when the viewer has chosen none
+- `loop` on the `<video>` is read at each end: the surface then starts over without `ended`. `playerVars.loop` only works with a playlist
 - `play()` after the end seeks to 0 first, unless the position was changed. YouTube only pauses otherwise
 - Auto-generated captions (`kind: 'asr'`) may be on by default but are missing from `tracklist`, even next to other tracks; they are taken from the active `track`
 - `onAutoplayBlocked` is reported as `paused`. Otherwise the player stays in `waiting`, e.g. on iOS when loading outlasts the tap
