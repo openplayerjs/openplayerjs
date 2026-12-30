@@ -52,6 +52,7 @@ type MockInstance = {
   config: Record<string, unknown>;
   emit(event: string, data?: unknown): void;
   startLoad: jest.Mock;
+  loadSource: jest.Mock;
   stopLoad: jest.Mock;
   recoverMediaError: jest.Mock;
   swapAudioCodec: jest.Mock;
@@ -335,9 +336,24 @@ describe('HlsMediaEngine: loading', () => {
     });
   });
 
+  test('preload="none": seek events left over from before the load are ignored', () => {
+    const t = setup({ preload: 'none' });
+    const heard = jest.fn();
+    for (const type of ['seeking', 'seeked', 'timeupdate']) t.media.addEventListener(type, heard);
+    t.dom('seeking');
+    t.dom('seeked');
+    t.dom('timeupdate');
+    expect(t.hls.startLoad).not.toHaveBeenCalled();
+    expect(heard).not.toHaveBeenCalled();
+
+    t.dom('play', { paused: false, readyState: 1 });
+    t.dom('seeking');
+    expect(heard).toHaveBeenCalledTimes(1);
+  });
+
   test('preload="none": a seek out of the buffer while paused loads until its frame is there', () => {
     const t = setup({ preload: 'none' });
-    t.dom('play', { paused: false });
+    t.dom('play', { paused: false, readyState: 4 });
     t.dom('pause', { paused: true });
     t.hls.startLoad.mockClear();
     t.hls.stopLoad.mockClear();
@@ -388,5 +404,58 @@ describe('HlsMediaEngine: HLS types', () => {
   );
   test('does not take other audio types', () => {
     expect(new HlsMediaEngine().canPlay({ src: 'https://example.com/a', type: 'audio/mpeg' })).toBe(false);
+  });
+});
+
+describe('HlsMediaEngine: going on after a fatal network error', () => {
+  const lose = async (t: ReturnType<typeof setup>, levels: unknown[] = [{}]) => {
+    Object.assign(t.hls, { levels });
+    t.hls.emit('ERROR', { fatal: true, type: 'NETWORK_ERROR' });
+    await flush();
+    t.hls.startLoad.mockClear();
+    t.hls.loadSource.mockClear();
+  };
+
+  test('play() loads again, once per failure', async () => {
+    const t = setup();
+    const waiting = jest.fn();
+    t.events.on('waiting', waiting);
+    await lose(t);
+    expect(t.errors).toHaveBeenCalledTimes(1);
+    t.events.emit('cmd:play');
+    t.events.emit('cmd:play');
+    expect(t.hls.startLoad).toHaveBeenCalledTimes(1);
+    expect(t.hls.loadSource).not.toHaveBeenCalled();
+    expect(waiting).toHaveBeenCalledTimes(1);
+  });
+
+  test('so does running out of what was buffered', async () => {
+    const t = setup();
+    await lose(t);
+    t.dom('waiting');
+    expect(t.hls.startLoad).toHaveBeenCalledTimes(1);
+  });
+
+  test('a manifest that never arrived is requested again', async () => {
+    const t = setup();
+    await lose(t, []);
+    t.events.emit('cmd:play');
+    expect(t.hls.loadSource).toHaveBeenCalledWith('https://example.com/a.m3u8');
+    expect(t.hls.startLoad).toHaveBeenCalledTimes(1);
+  });
+
+  test('not while something else, such as an ad, has the playback', async () => {
+    const t = setup();
+    await lose(t);
+    t.core.leases.acquire('playback', 'ads');
+    t.events.emit('cmd:play');
+    expect(t.hls.startLoad).not.toHaveBeenCalled();
+  });
+
+  test('without a failure, play() loads nothing extra', () => {
+    const t = setup();
+    t.events.emit('cmd:play');
+    t.dom('waiting');
+    expect(t.hls.startLoad).not.toHaveBeenCalled();
   });
 });

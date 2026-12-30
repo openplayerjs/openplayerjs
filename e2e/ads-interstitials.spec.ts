@@ -303,6 +303,16 @@ test.describe('Ads — HLS Interstitials', () => {
     ]);
   });
 
+  test('a `seeking` left over from before the load does not stop interstitials with preload="none"', async ({
+    page,
+  }) => {
+    await loadExample(page, `${PLAYER}?preload=none`);
+    // WebKit's own HLS player opens the source before hls.js, and sends one in some of the loads.
+    await page.locator('#player').dispatchEvent('seeking');
+    await clickPlay(page);
+    await expect.poll(async () => names(await log(page)), { timeout: 20_000 }).toContain('ads:break:start break-uri');
+  });
+
   test('the content ends once, after a post-roll interstitial', async ({ page }) => {
     await onlyInterstitial(
       page,

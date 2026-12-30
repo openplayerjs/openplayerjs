@@ -164,7 +164,8 @@ Beyond forwarding the raw hls.js events, the engine drives the player only throu
 When hls.js can't recover (network retries exhausted, or a media error that survives both recovery
 attempts, decode errors of the `<video>` included), the player emits its `error` event, so source fallback moves on to the next `<source>`.
 The raw hls.js details arrive on `hlsError`. After a network error the hls.js instance stays
-attached, so you can still retry it with `getAdapter()?.startLoad()` when no fallback source exists.
+attached: the next `play()` loads again from where it stopped, and so does the player by itself, once, when it runs out
+of buffered content. You can also retry with `getAdapter()?.startLoad()`.
 
 ## HLS Interstitials
 
