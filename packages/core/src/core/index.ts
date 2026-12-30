@@ -222,6 +222,9 @@ export class Core {
     // A settled promise is about an earlier load. A pending one is kept for whoever awaits it.
     if (!this.readyResolve) this.readyPromise = undefined;
 
+    // The page was playing the element before there was a player. Attaching an engine stops it.
+    const wasPlaying = !this._src && !this.playerContext && !this.media.paused && !this.media.ended;
+
     this.isLive = false;
     this.emit('cmd:startLoad');
     this.createReadyPromise();
@@ -236,6 +239,7 @@ export class Core {
     this.activeEngine?.detach?.(ctx);
     this.activeEngine = engine;
 
+    if (retry) this.state.transition('idle');
     this.emit('loadstart');
 
     this.emit('cmd:load');
@@ -257,6 +261,7 @@ export class Core {
     this.emit('cmd:setMuted', muted);
     this.emit('cmd:setRate', rate);
     if (time !== 0) this.emit('cmd:seek', time);
+    if (wasPlaying) this.playUnlessAsked(ctx);
   }
 
   async whenReady(): Promise<void> {
@@ -269,6 +274,8 @@ export class Core {
 
   /** Resolves once the media plays, and rejects when it cannot be played or the browser does not allow it. */
   async play(): Promise<void> {
+    // The element is done with a source that failed, but the server or the network may be back by now.
+    if (this.state.current === 'error' && this.media.error) this.releaseSource();
     if (!this.activeEngine) this.load();
 
     // Emit cmd:play synchronously while the user-gesture task is still active.
@@ -300,6 +307,7 @@ export class Core {
     this.destroyed = true;
     this.events.emit('player:destroy');
     this.detachEngine();
+    this.restoreMarkupSources();
 
     this.createReadyPromise();
     this.readyReject?.(new Error('OpenPlayer: the player was destroyed'));
@@ -392,6 +400,16 @@ export class Core {
     }
   }
 
+  /** Goes on playing, unless whoever called load() asks for something else right after it. */
+  private playUnlessAsked(ctx: MediaEngineContext) {
+    let asked = false;
+    const offs = (['cmd:play', 'cmd:pause'] as const).map((cmd) => this.events.on(cmd, () => (asked = true)));
+    queueMicrotask(() => {
+      offs.forEach((off) => off());
+      if (!asked && this.playerContext === ctx && this.state.current !== 'error') this.emit('cmd:play');
+    });
+  }
+
   private detachEngine() {
     if (!this.playerContext) return;
     try {
@@ -419,6 +437,17 @@ export class Core {
   private clearMarkupSources() {
     this.media.querySelectorAll('source').forEach((s) => s.remove());
     this.media.removeAttribute('src');
+  }
+
+  /** Engines that feed the element themselves (HLS, iframes) leave it empty, and a new player would find no source. */
+  private restoreMarkupSources() {
+    if (this.hasNativeSource()) return;
+    for (const { src, type } of this.detectedSources ?? []) {
+      const source = document.createElement('source');
+      source.src = src;
+      if (type) source.type = type;
+      this.media.append(source);
+    }
   }
 
   private async probeAutoplay(): Promise<{ autoplay: boolean; muted: boolean }> {
@@ -565,7 +594,10 @@ export class Core {
 
   private bindStateTransitions() {
     // Load lifecycle
-    this.events.on('loadstart', () => this.state.transition('loading'));
+    this.events.on('loadstart', () => {
+      // The one of the media element can arrive after its source has failed. A load() that retries is `idle` by now.
+      if (this.state.current !== 'error') this.state.transition('loading');
+    });
 
     // Resolve "ready" when metadata is available (closest HTML5 analogue to previous playback:ready).
     this.events.on('loadedmetadata', () => {
@@ -601,6 +633,17 @@ export class Core {
       if (this.state.current !== 'seeking') return;
       const leftEnd = this.stateBeforeSeek === 'ended' && !this.activeSurface.ended;
       this.state.transition(leftEnd ? 'paused' : this.stateBeforeSeek);
+    });
+    // WebKit sometimes sends no `seeked` when `loop` takes the media back to the start. It plays on, so the clock tells.
+    let clockAfterSeek: number | undefined;
+    this.events.on('seeking', () => (clockAfterSeek = undefined));
+    this.events.on('timeupdate', () => {
+      if (this.state.current !== 'seeking' || this.activeSurface !== this.nativeSurface) return;
+      if (this.media.seeking || this.media.paused) return;
+      const { currentTime } = this.media;
+      // The first one can come right before `seeked`.
+      if (clockAfterSeek !== undefined && currentTime > clockAfterSeek) this.emit('seeked');
+      else clockAfterSeek = currentTime;
     });
     this.events.on('ended', () => {
       this.playRequested = false;
@@ -703,13 +746,15 @@ export class Core {
   }
 
   private bindLeaseSync() {
-    this.leases.onChange((cap) => {
+    this.leases.onChange((cap, owner) => {
       if (cap !== 'playback') return;
 
       queueMicrotask(() => {
         this.emit('cmd:setVolume', this._volume);
         this.emit('cmd:setMuted', this._muted);
         this.emit('cmd:setRate', this._playbackRate);
+        // Given back where it was left: a seek there would make ended content end again.
+        if (!owner && Math.abs(this.activeSurface.currentTime - this._currentTime) < 0.01) return;
         if (this._currentTime !== 0) this.emit('cmd:seek', this._currentTime);
       });
     });
@@ -744,6 +789,7 @@ export class Core {
 
     // Capture autoplay intent before we clear the src attribute.
     const wantsAutoplay = this.media.autoplay;
+    const goesOn = !this._src && !this.media.paused && !this.media.ended;
 
     try {
       this.clearMarkupSources();
@@ -760,7 +806,8 @@ export class Core {
       // propagate the play intent through Core's event system so plugins (e.g. AdsPlugin)
       // can intercept the preroll before content begins.
       this.media.autoplay = false;
-      queueMicrotask(() => this.emit('cmd:play'));
+      // Otherwise load() sees to it.
+      if (!goesOn) queueMicrotask(() => this.emit('cmd:play'));
     }
   }
 }

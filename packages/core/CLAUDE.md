@@ -35,9 +35,14 @@ The foundational runtime. No runtime dependencies. Every other package peer-depe
 - **`playRequested`** carries playback over to the next source in `tryNextSource()`. `cmd:play` sets it; a pause, `ended` or a new `src` clears it.
 - **`load()` throws** when no engine can play the sources. Call `loadOrFail()` where nobody awaits the result, so that it surfaces as `error`.
 - **An `attach()` that throws or rejects** is reported as `error` by `Core.load()`, unless the source has changed since.
-- **Leaving a source** (`src` setter, `tryNextSource()`) goes through `releaseSource()`, which also unloads the native element. Never `pause()` it instead: the `pause` event arrives later and would reach the new engine. `destroy()` leaves the element's source alone.
+- **Leaving a source** (`src` setter, `tryNextSource()`) goes through `releaseSource()`, which also unloads the native element. Never `pause()` it instead: the `pause` event arrives later and would reach the new engine. `destroy()` leaves the element's source alone, and puts the player's sources back as `<source>` when the engine left the element empty (HLS, iframes): the page may create a player on it again.
+- **Giving back the playback lease** syncs volume, mute, rate and position to the surface, but does not seek when it is already there: Firefox would report the end of ended content a second time.
 - **`readyPromise`** answers for the current load only. A pending one is kept across sources; a settled one is replaced by the next load, and by an `error` after a successful load. `destroy()` rejects it.
 - **`seeked`** restores the state from before `seeking`, unless something newer was reported meanwhile: WebKit and iframe engines send no `playing` after a seek. `seeking` while loading is ignored, or a start position would make `whenReady()` resolve early.
+- **WebKit sometimes sends no `seeked` when `loop` starts the media over.** The clock moving on ends the seek then; without that, the loader stays over the playing video.
+- **A `loadstart` never replaces `error`**: the one of the media element can arrive after an engine has failed. `load()` goes through `idle` when it retries.
+- **`play()` after a media error loads the source again** when `media.error` is set, in the same task (user gesture). HLS network failures leave `media.error` empty and are the engine's to retry.
+- **Media that plays when the player is created goes on playing**: attaching an engine reloads the element, so `load()` emits `cmd:play` afterwards, unless the caller has asked for something else or another source was set.
 - **A `pause` never replaces `error`**: Chromium sends it after the `error` of a source that `play()` was waiting for.
 - **`determineAutoplaySupport()`** probes a separate element with silent audio when the native one has no source. `play()` on it would stay pending. The same goes for `preload="none"` before the metadata, which it must not wait for.
 - **`OverlayManager`** is stored in a `WeakMap` (`_overlayManagers`). Do not store it as a property on `Core`.
