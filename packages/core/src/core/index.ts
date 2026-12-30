@@ -53,6 +53,8 @@ export class Core {
   /** Playback was asked for and not paused since. Carries over to the next source on fallback. */
   private playRequested = false;
   private stateBeforeSeek: PlaybackState = 'ready';
+  /** Also plays what has no address: a stream in `srcObject`. */
+  private readonly nativeEngine: PlayerPlugin = new DefaultMediaEngine();
   private destroyed = false;
 
   constructor(media: HTMLMediaElement | string, config: PlayerConfig = {}) {
@@ -68,7 +70,7 @@ export class Core {
 
     this.nativeSurface = new HtmlMediaSurface(this.media);
     this.activeSurface = this.nativeSurface;
-    this.registerPlugin(new DefaultMediaEngine());
+    this.registerPlugin(this.nativeEngine);
     this.config = { ...defaultConfiguration, ...config };
 
     this.media.currentTime = this.config.startTime || this.media.currentTime;
@@ -155,6 +157,8 @@ export class Core {
     // Tear down any active engine so that load() can re-initialise cleanly
     // with the new source, even when the player is already in a non-idle state.
     this.releaseSource();
+    // It would win over any `src`.
+    if (this.media.srcObject) this.media.srcObject = null;
     this.isLive = false;
     this.state.transition('idle');
     this._currentTime = 0;
@@ -178,6 +182,7 @@ export class Core {
   }
 
   set volume(v: number) {
+    if (Number.isNaN(Number(v))) return;
     const next = clamp01(v);
     this._volume = next;
     this.emit('cmd:setVolume', next);
@@ -193,6 +198,7 @@ export class Core {
   }
 
   set playbackRate(rate: number) {
+    if (!Number.isFinite(Number(rate))) return;
     this._playbackRate = rate;
     this.emit('cmd:setRate', rate);
   }
@@ -202,6 +208,7 @@ export class Core {
   }
 
   set currentTime(time: number) {
+    if (!Number.isFinite(Number(time))) return;
     this._currentTime = time;
     this.emit('cmd:seek', time);
   }
@@ -229,9 +236,14 @@ export class Core {
     this.emit('cmd:startLoad');
     this.createReadyPromise();
 
-    const sources = this.detectedSources?.length ? this.detectedSources : this.readMediaSources(this.media);
-    this.detectedSources = sources;
-    const { engine, source: activeSource } = this.resolveMediaEngine(sources);
+    let engine = this.nativeEngine as MediaEnginePlugin;
+    let activeSource: MediaSource | undefined;
+    // As in HTML, a stream wins over the addresses. Read here, since pages often set it after creating the player.
+    if (this._src || !this.media.srcObject) {
+      const sources = this.detectedSources?.length ? this.detectedSources : this.readMediaSources(this.media);
+      this.detectedSources = sources;
+      ({ engine, source: activeSource } = this.resolveMediaEngine(sources));
+    }
 
     const ctx = this.createPlayerContext(activeSource);
     this.playerContext = ctx;
@@ -782,17 +794,18 @@ export class Core {
     const hasEngines = this.plugins.all().some((p) => p.capabilities?.includes('media-engine'));
     if (!hasEngines) return;
 
+    const stream = !this._src && !!this.media.srcObject;
     const sources = this.readMediaSources(this.media);
-    if (sources.length === 0) return;
+    if (sources.length === 0 && !stream) return;
     // A `src` set since construction wins over the markup.
-    if (!this._src) this.detectedSources = sources;
+    if (!this._src && !stream) this.detectedSources = sources;
 
     // Capture autoplay intent before we clear the src attribute.
     const wantsAutoplay = this.media.autoplay;
     const goesOn = !this._src && !this.media.paused && !this.media.ended;
 
     try {
-      this.clearMarkupSources();
+      if (!stream) this.clearMarkupSources();
     } catch {
       // best effort; don't block attach
     }

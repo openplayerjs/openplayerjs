@@ -61,6 +61,8 @@ export type IframeMediaAdapter = {
 export type IframeSurfaceOptions = {
   /** Polling interval (ms) for providers that don't emit timeupdate. Default: 250 */
   pollIntervalMs?: number;
+  /** Whether to start over at the end, asked each time it is reached. As with native media, no `ended` follows then. */
+  loop?: () => boolean;
 };
 
 // ─── IframeMediaSurface ───────────────────────────────────────────────────────
@@ -83,6 +85,7 @@ export class IframeMediaSurface implements MediaSurface {
   private readonly internalBus = new EventBus();
   private readonly adapter: IframeMediaAdapter;
   private readonly pollIntervalMs: number;
+  private readonly loop: () => boolean;
   private pollTimer: number | null = null;
 
   // Normalized state — updated by adapter events and polling
@@ -99,11 +102,14 @@ export class IframeMediaSurface implements MediaSurface {
 
   // Set before the adapter was ready, when it may drop them. Applied once it can take them.
   private ready = false;
+  /** The provider has played. Until then the video is only cued, and some providers start it when it is sought. */
+  private started = false;
   private pending: { time?: number; volume?: number; muted?: boolean; rate?: number } = {};
 
   constructor(adapter: IframeMediaAdapter, options: IframeSurfaceOptions = {}) {
     this.adapter = adapter;
     this.pollIntervalMs = options.pollIntervalMs ?? 250;
+    this.loop = options.loop ?? (() => false);
 
     this.onAdapterReady = this.onAdapterReady.bind(this);
     this.onAdapterState = this.onAdapterState.bind(this);
@@ -127,14 +133,21 @@ export class IframeMediaSurface implements MediaSurface {
     return this._currentTime;
   }
   set currentTime(value: number) {
-    this._currentTime = value;
-    this.pending.time = this.ready ? undefined : value;
+    const time = this.withinDuration(value);
+    this._currentTime = time;
+    this.pending.time = this.started ? undefined : time;
     // Back in the content: what the provider plays from here on is not the replay it does by itself after the end.
-    if (this._ended && !(value >= this._duration)) this._ended = false;
+    if (this._ended && !(time >= this._duration)) this._ended = false;
     this.internalBus.emit('seeking');
-    const done = () => this.internalBus.emit('seeked');
+    // Native media sends both. The first tells where it went, which may not be where it was asked to go.
+    const done = () => {
+      this.internalBus.emit('timeupdate');
+      this.internalBus.emit('seeked');
+    };
     // A refused seek is over too.
-    void this.attempt(() => this.adapter.seekTo(value)).then(done, done);
+    void this.attempt(() => {
+      if (this.started || !this.ready) return this.adapter.seekTo(time);
+    }).then(done, done);
   }
 
   get duration(): number {
@@ -266,19 +279,23 @@ export class IframeMediaSurface implements MediaSurface {
         if (!this._ended || this._playIntentAfterEnd) this.internalBus.emit('waiting');
         break;
 
-      case 'playing':
+      case 'playing': {
         // Some iframe providers fires a spurious PLAYING state immediately after ENDED.
         // Suppress it unless the user explicitly called play() after the video ended.
         if (this._ended && !this._playIntentAfterEnd) break;
+        // It also plays on after buffering, which is no `play`.
+        const wasPaused = this._paused;
         this._paused = false;
+        this.started = true;
         this.playPending = false;
         this._ended = false;
         this._playIntentAfterEnd = false;
         this.applyPendingTime();
         this.startPolling();
-        this.internalBus.emit('play');
+        if (wasPaused) this.internalBus.emit('play');
         this.internalBus.emit('playing');
         break;
+      }
 
       case 'paused':
         // The answer to the pause() sent at the end, below. The viewer paused nothing.
@@ -303,7 +320,7 @@ export class IframeMediaSurface implements MediaSurface {
         this.applyEnded();
         // Explicitly pause the adapter so it doesn't auto-replay (e.g. YouTube
         // restarts from 0 after firing ENDED when seeking near the end).
-        this.pause();
+        if (this._ended) this.pause();
         break;
       }
 
@@ -332,7 +349,8 @@ export class IframeMediaSurface implements MediaSurface {
     const { time } = this.pending;
     if (time === undefined) return;
     this.pending.time = undefined;
-    this.attempt(() => this.adapter.seekTo(time)).catch(() => undefined);
+    // The duration may not have been known when it was set.
+    this.attempt(() => this.adapter.seekTo(this.withinDuration(time))).catch(() => undefined);
   }
 
   /** Calls the adapter at once. It may refuse by throwing as well as by rejecting. */
@@ -342,6 +360,11 @@ export class IframeMediaSurface implements MediaSurface {
     } catch (e) {
       return Promise.reject(e);
     }
+  }
+
+  /** As native media does. Providers may start over instead when sought past the end. */
+  private withinDuration(time: number): number {
+    return Math.max(0, time > this._duration ? this._duration : time);
   }
 
   private applyTime(t: number): void {
@@ -376,6 +399,11 @@ export class IframeMediaSurface implements MediaSurface {
   private applyEnded(): void {
     // Adapters may report the end both as a state and as an event.
     if (this._ended) return;
+    if (this.loop()) {
+      this.currentTime = 0;
+      this.attempt(() => this.adapter.play()).catch(() => undefined);
+      return;
+    }
     this._ended = true;
     this._paused = true;
     this.playPending = false;

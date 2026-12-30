@@ -120,6 +120,7 @@ export function readMediaSources(media: HTMLMediaElement): MediaSource[] {
     media.querySelectorAll('source').forEach((el) => {
       // Browsers go on to the next one too. `el.src` would be the address of the page if the attribute is empty.
       if (!el.getAttribute('src')) return;
+      if (el.media && window.matchMedia?.(el.media).matches === false) return;
       sources.push({ src: el.src, type: el.type || predictMimeType(media, el.src) });
     });
   } catch {

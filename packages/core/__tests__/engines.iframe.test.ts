@@ -619,11 +619,72 @@ describe('IframeMediaSurface lifecycle regressions', () => {
     const { adapter, surface } = makeSurface();
     surface.currentTime = 30;
     adapter.emit('ready');
-    surface.currentTime = 60;
     adapter.seekToFn.mockClear();
+    surface.currentTime = 60;
+    // The video is still only cued.
+    expect(adapter.seekToFn).not.toHaveBeenCalled();
+    expect(surface.currentTime).toBe(60);
 
     adapter.emit('state', 'playing');
-    expect(adapter.seekToFn).not.toHaveBeenCalled();
+    expect(adapter.seekToFn.mock.calls).toEqual([[60]]);
+
+    surface.currentTime = 90;
+    expect(adapter.seekToFn).toHaveBeenLastCalledWith(90);
+  });
+
+  test('a position past either end is that end', () => {
+    const { adapter, surface } = makeSurface();
+    surface.currentTime = 1000;
+    adapter.getDurationFn.mockReturnValue(100);
+    adapter.emit('ready');
+    adapter.emit('state', 'playing');
+    expect(adapter.seekToFn).toHaveBeenLastCalledWith(100);
+
+    surface.currentTime = -5;
+    expect(adapter.seekToFn).toHaveBeenLastCalledWith(0);
+    surface.currentTime = 1000;
+    expect(adapter.seekToFn).toHaveBeenLastCalledWith(100);
+    expect(surface.currentTime).toBe(100);
+  });
+
+  test('a seek reports the position it reached, also while paused', async () => {
+    const { surface } = makeSurface();
+    const seen: string[] = [];
+    for (const name of ['seeking', 'timeupdate', 'seeked'] as const) surface.on(name, () => seen.push(name));
+    surface.currentTime = 30;
+    await Promise.resolve();
+    expect(seen).toEqual(['seeking', 'timeupdate', 'seeked']);
+  });
+
+  test('playing on after buffering is not another `play`, but playing after a pause is', () => {
+    const { adapter, surface } = makeSurface();
+    const seen: string[] = [];
+    for (const name of ['play', 'playing', 'waiting', 'pause'] as const) surface.on(name, () => seen.push(name));
+    for (const state of ['playing', 'buffering', 'playing', 'paused', 'playing'] as const) adapter.emit('state', state);
+    expect(seen).toEqual(['play', 'playing', 'waiting', 'playing', 'pause', 'play', 'playing']);
+  });
+
+  test.each(['state', 'event'])('`loop` starts over at the end reported by %s, without `ended`', (how) => {
+    const adapter = new MockAdapter();
+    let loop = true;
+    const surface = new IframeMediaSurface(adapter, { loop: () => loop });
+    const ended = jest.fn();
+    surface.on('ended', ended);
+    const end = () => (how === 'state' ? adapter.emit('state', 'ended') : adapter.emit('ended'));
+    adapter.emit('durationchange', 100);
+    adapter.emit('state', 'playing');
+    adapter.emit('timeupdate', 100);
+    end();
+    expect(adapter.seekToFn).toHaveBeenLastCalledWith(0);
+    expect(adapter.playFn).toHaveBeenCalledTimes(1);
+    expect(adapter.pauseFn).not.toHaveBeenCalled();
+    expect([surface.paused, surface.ended, ended.mock.calls.length]).toEqual([false, false, 0]);
+
+    // Turned off while it plays.
+    loop = false;
+    adapter.emit('timeupdate', 100);
+    end();
+    expect(ended).toHaveBeenCalledTimes(1);
   });
 
   test('seeking back after the end leaves the ended state and accepts playing', () => {
