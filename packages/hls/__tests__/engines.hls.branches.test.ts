@@ -349,6 +349,19 @@ describe('HlsMediaEngine branch coverage', () => {
     expect(adapter!.recoverMediaError).toHaveBeenCalledTimes(2); // still 2, no extra recover
   });
 
+  test.each([
+    [['cmd:pause'], 0],
+    [['cmd:pause', 'cmd:play'], 1],
+  ] as const)('MEDIA_ATTACHED – autoplay after %j while loading', (commands, autoplays) => {
+    const engine = new HlsMediaEngine();
+    const ctx = createTestMediaEngineContext({ autoplay: true, preload: 'auto' });
+    engine.attach(ctx);
+    commands.forEach((command) => ctx.events.emit(command));
+    const play = jest.spyOn(ctx.surface, 'play').mockResolvedValue(undefined);
+    engine.getAdapter<HlsMockWithEmit>()!.emit(E.MEDIA_ATTACHED, null, {});
+    expect(play).toHaveBeenCalledTimes(autoplays);
+  });
+
   // ── MEDIA_ATTACHED: autoplay=false path ──────────────────────────────────
 
   test('MEDIA_ATTACHED – autoplay=false – play is NOT triggered', () => {

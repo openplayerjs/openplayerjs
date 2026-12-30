@@ -28,6 +28,9 @@ export type { Listener, PlayerEvent, PlayerEventPayloadMap } from './core/events
 export { getOverlayManager } from './core/overlay';
 export type { OverlayEvent, OverlayManager, OverlayMode, OverlayState } from './core/overlay';
 
+// ─── Playback held by a plugin (ads that load before the content) ─────────────
+export { getPlaybackHold, setPlaybackHold } from './core/playback-hold';
+
 // ─── Configuration ───────────────────────────────────────────────────────────
 export type { PlayerConfig } from './core/configuration';
 

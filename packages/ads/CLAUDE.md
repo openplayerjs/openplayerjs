@@ -72,6 +72,17 @@ Must call `clearSession()` AND reset: `active=false`, `contentMedia=undefined`, 
 
 Whether content resumes is decided by `resumeAfter` alone (`resumeContent`; not after a post-roll, except as under "The end of the content"). `userPlayIntent` only counts in `finishUnplayed()`, when no ad played. A non-linear ad emits `cmd:play` only if ads held the content (`contentHeld`), never after a post-roll: otherwise it would start content the viewer paused. An expanded SIMID one resumes the content on collapse only if it was playing before.
 
+### Pausing while an ad loads
+
+As with a `<video>` that loads (HTML's `play()` and `pause()`), the last of the two before the ad has loaded decides whether it starts. `pausedWhileLoading` holds that, through waterfall sources, the ads of a group, successive pre-rolls and the wait for a VMAP; playing takes it back. The ad is then mounted paused (no `play()`, no impression, no `mediaLoadTimeout` until it is played), and content that no ad preceded stays paused.
+
+- The strategy sends its own `cmd:play`/`cmd:pause` through `command()`, never `events.emit()`, or they are taken for the viewer's.
+- While content is held, its `paused` says nothing about the viewer: `setPlaybackHold()` (core) tells the UI whether it is to play.
+- The `play` and `pause` events of a `<video>` arrive late. A `play` is stale when the media is paused by then, and a `pause` when it was paused before the request (`pausedBefore`); neither may undo what the viewer did since.
+- `pause()` does not toggle; only the button, keys and clicks do.
+
+Locked by `ads.pauseWhileLoading.test.ts` and `e2e/pause-while-loading.spec.ts`.
+
 ### The end of the content
 
 `ended` on the shared bus means the content ended. An ad never emits it; one skipped or failed after its first frame emits `pause` (`reportAdStopped()`). `cmd:play` on ended media starts it over, so:

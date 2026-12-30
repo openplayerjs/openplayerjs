@@ -1,5 +1,5 @@
 import type { Core } from '@openplayerjs/core';
-import { EVENT_OPTIONS, getOverlayManager } from '@openplayerjs/core';
+import { EVENT_OPTIONS, getOverlayManager, getPlaybackHold } from '@openplayerjs/core';
 import { resolveUIConfig } from './configuration';
 import { exitFullscreen, getFullscreenElement, requestFullscreen } from './fullscreen';
 import type { CenterOverlayBindings } from './overlay';
@@ -263,9 +263,21 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
     bindings?.showButton(false);
   });
   const offPause = core.events.on('pause', () => {
-    bindings?.showLoader(false);
-    bindings?.showButton(true);
+    // Content paused only until an ad has loaded is about to play.
+    const loading = !!getPlaybackHold(core);
+    bindings?.showLoader(loading);
+    bindings?.showButton(!loading);
   });
+  // Held media sends no event for these.
+  const showHeld = () =>
+    queueMicrotask(() => {
+      const held = getPlaybackHold(core);
+      if (held === undefined) return;
+      bindings?.showLoader(held);
+      bindings?.showButton(!held);
+    });
+  const offCmdPlay = core.events.on('cmd:play', showHeld);
+  const offCmdPause = core.events.on('cmd:pause', showHeld);
   const offPlaying = core.events.on('playing', () => {
     bindings?.showLoader(false);
     bindings?.showButton(false);
@@ -315,6 +327,8 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
     offSeeked();
     offPlay();
     offPause();
+    offCmdPlay();
+    offCmdPause();
     offPlaying();
     offEnded();
     offSourceSet();

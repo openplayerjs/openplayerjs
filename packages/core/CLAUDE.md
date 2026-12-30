@@ -32,6 +32,7 @@ The foundational runtime. No runtime dependencies. Every other package peer-depe
 - **`onEvent()` hears everything on the bus**, through the `afterEmit` callback that `Core` gives its `EventBus`. Emitting with `core.emit()` or `events.emit()` makes no difference.
 - **An empty `src`** unloads the source and emits `source:set` with `''`. Before anything has been loaded or set it does nothing, so that the markup still loads.
 - **`pause()` is ignored only when `idle`.** While loading it must reach the engine, to call off a pending `play()`.
+- **The last `play()` or `pause()` before media has loaded decides whether it starts**, as HTML has it. `IframeMediaSurface.paused` therefore follows `play()` at once (`playPending`), before the provider plays. A plugin that keeps the media paused while it loads something (ads) says what will happen with `setPlaybackHold()` (`src/core/playback-hold.ts`).
 - **`playRequested`** carries playback over to the next source in `tryNextSource()`. `cmd:play` sets it; a pause, `ended` or a new `src` clears it.
 - **`load()` throws** when no engine can play the sources. Call `loadOrFail()` where nobody awaits the result, so that it surfaces as `error`.
 - **An `attach()` that throws or rejects** is reported as `error` by `Core.load()`, unless the source has changed since.

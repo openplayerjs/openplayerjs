@@ -775,3 +775,27 @@ describe('IframeMediaSurface lifecycle regressions', () => {
     }
   );
 });
+
+describe('IframeMediaSurface – play and pause while the provider loads', () => {
+  test('paused follows what was asked last, as with native media', () => {
+    const { surface } = makeSurface();
+    void surface.play();
+    expect(surface.paused).toBe(false);
+    surface.pause();
+    expect(surface.paused).toBe(true);
+    void surface.play();
+    expect(surface.paused).toBe(false);
+  });
+
+  test.each([
+    ['a refusal', (a: MockAdapter) => a.emit('state', 'paused')],
+    ['an error', (a: MockAdapter) => a.emit('error', new Error('blocked'))],
+    ['the end', (a: MockAdapter) => a.emit('ended')],
+  ])('is paused after %s', async (_name, report) => {
+    const { adapter, surface } = makeSurface();
+    await surface.mount(document.createElement('div'));
+    void surface.play();
+    report(adapter);
+    expect(surface.paused).toBe(true);
+  });
+});

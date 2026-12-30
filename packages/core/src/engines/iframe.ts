@@ -89,6 +89,8 @@ export class IframeMediaSurface implements MediaSurface {
   private _paused = true;
   private _ended = false;
   private _playIntentAfterEnd = false;
+  /** play() was called, and the provider has yet to say that it plays. */
+  private playPending = false;
   private _duration = NaN;
   private _currentTime = 0;
   private _volume = 1;
@@ -171,8 +173,9 @@ export class IframeMediaSurface implements MediaSurface {
     this.applyRate(value);
   }
 
+  /** As with native media, what was asked last counts while the video loads. */
   get paused(): boolean {
-    return this._paused;
+    return this._paused && !this.playPending;
   }
 
   get ended(): boolean {
@@ -187,10 +190,12 @@ export class IframeMediaSurface implements MediaSurface {
 
   play(): Promise<void> {
     this._playIntentAfterEnd = this._ended;
+    this.playPending = this._paused;
     return Promise.resolve(this.adapter.play()).then(() => undefined);
   }
 
   pause(): void {
+    this.playPending = false;
     this.attempt(() => this.adapter.pause()).catch(() => undefined);
   }
 
@@ -266,6 +271,7 @@ export class IframeMediaSurface implements MediaSurface {
         // Suppress it unless the user explicitly called play() after the video ended.
         if (this._ended && !this._playIntentAfterEnd) break;
         this._paused = false;
+        this.playPending = false;
         this._ended = false;
         this._playIntentAfterEnd = false;
         this.applyPendingTime();
@@ -278,6 +284,7 @@ export class IframeMediaSurface implements MediaSurface {
         // The answer to the pause() sent at the end, below. The viewer paused nothing.
         if (this._ended && !this._playIntentAfterEnd) break;
         this._paused = true;
+        this.playPending = false;
         this.stopPolling();
         this.internalBus.emit('pause');
         break;
@@ -301,6 +308,8 @@ export class IframeMediaSurface implements MediaSurface {
       }
 
       case 'idle':
+        // Ready and not starting: the browser refused it.
+        if (this.ready) this.playPending = false;
         break;
 
       case 'error':
@@ -310,6 +319,7 @@ export class IframeMediaSurface implements MediaSurface {
   }
 
   private onAdapterError(err: unknown): void {
+    this.playPending = false;
     this.internalBus.emit('error', err as MediaError | null);
   }
 
@@ -368,6 +378,7 @@ export class IframeMediaSurface implements MediaSurface {
     if (this._ended) return;
     this._ended = true;
     this._paused = true;
+    this.playPending = false;
     this.stopPolling();
     this.internalBus.emit('ended');
   }

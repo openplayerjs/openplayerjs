@@ -700,6 +700,12 @@ core.on('ads:break:end', ({ kind }) => {
 });
 ```
 
+### Pausing while an ad loads
+
+A pause made while an ad loads is kept: the ad starts paused, without an impression, until the viewer plays it. If no ad comes, the content stays paused. Playing again before the ad has loaded takes the pause back, so each click on the play button flips what will happen. `core.pause()` always pauses, however many times it is called.
+
+While a post-roll loads the content has ended, so the play button offers to replay it. `core.pause()` makes the post-roll start paused.
+
 ### Event reference
 
 | Event                         | Payload                                                          | When it fires                                                                                                                  |

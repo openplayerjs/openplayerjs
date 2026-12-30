@@ -12,19 +12,22 @@ export type YouTubeWindow = {
 
 /**
  * Stands in for YouTube's IFrame API: a player with a clock, that reports its states later, as the real one does.
- * `blocked` is an API that cannot be loaded.
+ * `blocked` is an API that cannot be loaded; `readyAfter` is how many milliseconds its player takes to load.
  */
-export async function serveYouTube(page: Page, options: { blocked?: boolean; duration?: number } = {}): Promise<void> {
+export async function serveYouTube(
+  page: Page,
+  options: { blocked?: boolean; duration?: number; readyAfter?: number } = {}
+): Promise<void> {
   await page.route('https://www.youtube.com/**', (route) => {
     if (options.blocked) return route.abort('blockedbyclient');
     return route.fulfill({
       contentType: 'text/javascript',
-      body: `(${fakeApi.toString()})(${options.duration ?? 20})`,
+      body: `(${fakeApi.toString()})(${options.duration ?? 20}, ${options.readyAfter ?? 200})`,
     });
   });
 }
 
-function fakeApi(duration: number) {
+function fakeApi(duration: number, readyAfter: number) {
   class Player {
     state = -1;
     at = 0;
@@ -44,7 +47,7 @@ function fakeApi(duration: number) {
       setTimeout(() => {
         this.ready = true;
         opts.events.onReady({ target: this });
-      }, 200);
+      }, readyAfter);
       this.timer = window.setInterval(() => {
         if (this.state === 1 && this.getCurrentTime() >= duration) this.set(0, duration);
       }, 50);

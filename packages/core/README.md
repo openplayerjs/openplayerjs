@@ -254,6 +254,19 @@ const core = new Core(video, {
 | `on`      | `(event, cb) => void`                    | Subscribe to an event and auto-unsubscribe on dispose         |
 | `listen`  | `(target, type, handler, opts?) => void` | Add a DOM `addEventListener` that auto-removes on dispose     |
 
+### Holding playback while a plugin loads something
+
+A plugin that keeps the media paused until something else has loaded (as the ads plugin does for a pre-roll) can tell the UI whether playback goes on afterwards, so that the play button shows it:
+
+```ts
+import { setPlaybackHold } from '@openplayerjs/core';
+
+// `undefined` while nothing is held, else whether it plays once loaded.
+ctx.dispose.add(setPlaybackHold(ctx.core, () => (loading ? !pausedByViewer : undefined)));
+```
+
+`getPlaybackHold(core)` reads it, for custom controls.
+
 ### Plugin lifecycle hooks
 
 | Hook                      | When it runs                                                                                      |

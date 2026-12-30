@@ -594,14 +594,20 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
     // The buffer outlasted the failure. The network may be back by now.
     this.addMediaListener(ctx.media, 'waiting', () => this.retryNetwork(ctx));
 
+    // As with native media, a pause before there is anything to play calls `autoplay` off.
+    let pausedMeanwhile = false;
     this.commands.push(
       ctx.events.on('cmd:startLoad', () => {
         this.maybeStartLoad(autoStartLoad);
       }),
-      ctx.events.on('cmd:play', () => this.retryNetwork(ctx)),
+      ctx.events.on('cmd:play', () => {
+        pausedMeanwhile = false;
+        this.retryNetwork(ctx);
+      }),
       // While a source reloads the `<video>` is paused already, so this fires no `pause`.
       ctx.events.on('cmd:pause', () => {
         this.wantsPlay = false;
+        pausedMeanwhile = true;
       })
     );
 
@@ -614,7 +620,7 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
         return;
       }
       attached = true;
-      if (ctx.media.autoplay && this.canHandlePlayback(ctx)) this.autoplay(ctx);
+      if (ctx.media.autoplay && !pausedMeanwhile && this.canHandlePlayback(ctx)) this.autoplay(ctx);
     });
     // LEVEL_LOADED fires once per level load — keep `core.isLive` in sync.
     // Duration itself reaches the player via the native `durationchange` event
