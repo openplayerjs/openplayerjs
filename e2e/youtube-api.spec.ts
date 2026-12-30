@@ -275,3 +275,161 @@ test.describe('YouTube — onError', () => {
     await expectPlayingUi(page);
   });
 });
+
+test.describe('YouTube — where a link starts and ends', () => {
+  test('end: an embed link stops at its end time, counted from the start of the video', async ({ page }) => {
+    await serveYouTube(page, { duration: 60 });
+    await open(page, youtube(`https://www.youtube.com/embed/${ID}?start=30&end=32`));
+    await ready(page);
+    await play(page);
+    await expect.poll(() => state(page), { timeout: 6000 }).toBe('ended');
+
+    expect(await coreTime(page)).toBeLessThan(33);
+    await expectPausedUi(page);
+  });
+
+  test('a position set on the player replaces the start time of the link', async ({ page }) => {
+    await serveYouTube(page, { duration: 60 });
+    await open(page, youtube(`https://youtu.be/${ID}?t=30`));
+    await ready(page);
+    await withCore(page, (c) => {
+      c.currentTime = 10;
+    });
+    await play(page);
+    expect(await coreTime(page)).toBeLessThan(15);
+  });
+});
+
+test.describe('YouTube — play() and pause()', () => {
+  test('play() is rejected when the browser blocks it, as with a file', async ({ page }) => {
+    await serveYouTube(page, { refusesSound: true });
+    await open(page);
+    await ready(page);
+    const outcome = await page.evaluate(() =>
+      Promise.race([
+        (window as unknown as { core: { play(): Promise<void> } }).core.play().then(
+          () => 'resolved',
+          (e: Error) => e?.name
+        ),
+        new Promise((resolve) => setTimeout(() => resolve('pending'), 3000)),
+      ])
+    );
+    expect(outcome).toBe('NotAllowedError');
+  });
+
+  test('play() is resolved once the video plays', async ({ page }) => {
+    await serveYouTube(page);
+    await open(page);
+    await ready(page);
+    const after = await page.evaluate(async () => {
+      const { core, yt } = window as unknown as YouTubeWindow & { core: { play(): Promise<void> } };
+      await core.play();
+      return yt[0].state;
+    });
+    expect(after).toBe(1);
+  });
+
+  test('a seek while paused that has to load is no second `pause`', async ({ page }) => {
+    await serveYouTube(page);
+    await open(page);
+    await ready(page);
+    await play(page);
+    await page.click(sel.play);
+    await expectPausedUi(page);
+    await record(page);
+    // What the real player reports for a position it has not loaded yet: buffering, then paused again.
+    await page.evaluate(() => {
+      const { core, yt } = window as unknown as YouTubeWindow & { core: { currentTime: number } };
+      core.currentTime = 15;
+      const player = yt[0] as unknown as { set(state: number): void };
+      player.set(3);
+      setTimeout(() => player.set(2), 150);
+    });
+    await page.waitForTimeout(600);
+
+    await expectPausedUi(page);
+    expect(await state(page)).toBe('paused');
+    expect(await seen(page)).toEqual([]);
+  });
+
+  test('a seek back from the end stays paused there, and play goes on from it', async ({ page }) => {
+    await serveYouTube(page, { duration: 3 });
+    await open(page);
+    await ready(page);
+    await play(page);
+    await expect.poll(() => state(page), { timeout: 8000 }).toBe('ended');
+    await withCore(page, (c) => {
+      c.currentTime = 1;
+    });
+    await page.waitForTimeout(500);
+    expect((await player(page)).state).not.toBe(1);
+    await expectPausedUi(page);
+    expect(await coreTime(page)).toBe(1);
+
+    await play(page);
+    expect(await coreTime(page)).toBeGreaterThan(1);
+  });
+});
+
+test.describe('YouTube — volume and rate', () => {
+  test('mute and volume are separate, and reach YouTube on its 0 to 100 scale', async ({ page }) => {
+    await serveYouTube(page);
+    await open(page);
+    await ready(page);
+    await withCore(page, (c) => {
+      c.volume = 0.3;
+      c.muted = true;
+    });
+    expect(await player(page)).toMatchObject({ volume: 30, silent: true });
+    await withCore(page, (c) => {
+      c.muted = false;
+    });
+    expect(await player(page)).toMatchObject({ volume: 30, silent: false });
+  });
+
+  test('a speed YouTube refuses while paused is not shown as set', async ({ page }) => {
+    await serveYouTube(page);
+    await open(page);
+    await ready(page);
+    await play(page);
+    await withCore(page, (c) => {
+      c.playbackRate = 2;
+    });
+    await page.click(sel.play);
+    await expectPausedUi(page);
+    await withCore(page, (c) => {
+      c.playbackRate = 5;
+    });
+    // YouTube is at 2 already, so it reports no change.
+    await page.waitForTimeout(600);
+    expect((await player(page)).rate).toBe(2);
+    expect(await withCore(page, (c) => c.playbackRate)).toBe(2);
+  });
+});
+
+test.describe('YouTube — more than one video', () => {
+  test('a new video replaces the one playing, and starts at 0', async ({ page }) => {
+    await serveYouTube(page, { duration: 60 });
+    await open(page);
+    await ready(page);
+    await play(page);
+    await withCore(page, (c) => {
+      c.src = 'https://youtu.be/aaaaaaaaaaa';
+    });
+    await ready(page);
+    await expect(page.locator('iframe')).toHaveCount(1);
+    await expect(page.locator('iframe')).toHaveAttribute('title', 'aaaaaaaaaaa');
+    await expectPausedUi(page);
+    expect(await coreTime(page)).toBe(0);
+  });
+
+  test('error 153, sent when YouTube cannot identify the page, is reported', async ({ page }) => {
+    await serveYouTube(page);
+    await open(page);
+    await ready(page);
+    await record(page);
+    await page.evaluate(() => (window as unknown as YouTubeWindow).yt[0].opts.events.onError({ data: 153 }));
+    await expect.poll(() => state(page)).toBe('error');
+    expect(await seen(page)).toEqual([['error', 153]]);
+  });
+});

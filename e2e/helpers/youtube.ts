@@ -65,7 +65,8 @@ function fakeApi(duration: number, readyAfter: number, refusesSound: boolean, li
         opts.events.onReady({ target: this });
       }, readyAfter);
       this.timer = window.setInterval(() => {
-        if (this.state === 1 && this.getCurrentTime() >= duration) this.set(0, duration);
+        const end = Math.min(duration, Number(opts.playerVars?.end) || duration);
+        if (this.state === 1 && this.getCurrentTime() >= end) this.set(0, end);
       }, 50);
     }
     set(state: number, at = this.getCurrentTime()) {

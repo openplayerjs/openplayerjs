@@ -273,3 +273,130 @@ test.describe('HTML — positions and values', () => {
     expect(values).toEqual({ time: 2, volume: 0.5 });
   });
 });
+
+test.describe('HTML — autoplay and default values', () => {
+  /** Creates the player and calls `then` on it in the same task, as a page's script does. */
+  const createAnd = (page: Page, then: (core: TestWindow['core']) => void) =>
+    page.evaluate((source) => {
+      const w = window as unknown as TestWindow;
+      w.core = new w.OpenPlayerJS('player').init();
+      new Function(`return (${source})`)()(w.core);
+    }, then.toString());
+
+  test('a pause() right after the player is created calls autoplay off', async ({ page }) => {
+    await openUmdPage(page, { targets: [], body: wrap(video('muted preload="none"')) });
+    await page.locator('video').evaluate((v: HTMLVideoElement) => (v.autoplay = true));
+    // Before the browser itself has loaded enough to start.
+    await createAnd(page, (core) => core.pause());
+    await page.waitForTimeout(1000);
+
+    expect(await page.locator('video').evaluate((v: HTMLVideoElement) => v.paused)).toBe(true);
+    await expectPausedUi(page);
+  });
+
+  test('a pause() while the file loads calls autoplay off', async ({ page }) => {
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    await page.route(`**${OTHER_CONTENT}`, async (route) => {
+      await held;
+      await route.continue();
+    });
+    await openUmdPage(page, { targets: [], body: wrap('<video id="player" playsinline muted></video>') });
+    // Not in the markup: Firefox holds the page's `load` event back for it.
+    await page.locator('video').evaluate((v: HTMLVideoElement, src) => {
+      v.autoplay = true;
+      v.src = src;
+    }, OTHER_CONTENT);
+    await createAnd(page, () => undefined);
+    await withCore(page, (c) => c.pause());
+    answer();
+    await ready(page);
+    await page.waitForTimeout(500);
+
+    expect(await time(page)).toBe(0);
+    await expectPausedUi(page);
+  });
+
+  test('defaultPlaybackRate is the speed a file starts at', async ({ page }) => {
+    await openUmdPage(page, { targets: [], body: wrap('<video id="player" playsinline preload="none"></video>') });
+    await page.locator('video').evaluate((v: HTMLVideoElement, src) => {
+      v.defaultPlaybackRate = 1.5;
+      v.src = src;
+    }, CONTENT);
+    await createAnd(page, () => undefined);
+    await page.click(sel.play);
+    await expectPlaying(page);
+
+    expect(await page.locator('video').evaluate((v: HTMLVideoElement) => v.playbackRate)).toBe(1.5);
+    expect(await withCore(page, (c) => c.playbackRate)).toBe(1.5);
+  });
+
+  test('the autoplay attribute is still there for a player created again', async ({ page }) => {
+    await openUmdPage(page, { body: wrap(video('muted autoplay')) });
+    await expectPlaying(page);
+    await page.evaluate(() => {
+      const w = window as unknown as TestWindow;
+      w.core.destroy();
+      document.querySelector('video')!.load();
+      w.core = new w.OpenPlayerJS('player').init();
+    });
+    await expectPlaying(page);
+    await expectPlayingUi(page);
+  });
+});
+
+test.describe('HTML — changing what plays', () => {
+  test('a new stream in srcObject takes over from the one playing', async ({ page }) => {
+    await openUmdPage(page, { targets: [], body: wrap('<video id="player" playsinline muted></video>') });
+    await page.evaluate(async () => {
+      const w = window as unknown as TestWindow & { stream(width: number): MediaStream };
+      w.stream = (width) => {
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        const context = canvas.getContext('2d')!;
+        setInterval(() => context.fillRect(0, 0, Math.random() * 100, 100), 40);
+        return canvas.captureStream(25);
+      };
+      document.querySelector('video')!.srcObject = w.stream(320);
+      w.core = new w.OpenPlayerJS('player').init();
+      await w.core.play();
+      document.querySelector('video')!.srcObject = w.stream(200);
+      await w.core.play();
+    });
+
+    await expect.poll(() => page.locator('video').evaluate((v: HTMLVideoElement) => v.videoWidth)).toBe(200);
+    await expectPlaying(page);
+    await expectPlayingUi(page);
+  });
+
+  test('a file set after a stream has its own duration, and is not live', async ({ page }) => {
+    await openUmdPage(page, { targets: [], body: wrap('<video id="player" playsinline muted></video>') });
+    await page.evaluate(async (src) => {
+      const w = window as unknown as TestWindow;
+      const canvas = document.createElement('canvas');
+      const context = canvas.getContext('2d')!;
+      setInterval(() => context.fillRect(0, 0, Math.random() * 100, 100), 40);
+      document.querySelector('video')!.srcObject = canvas.captureStream(25);
+      w.core = new w.OpenPlayerJS('player').init();
+      await w.core.play();
+      w.core.src = src;
+      await w.core.play();
+    }, CONTENT);
+    await expectPlaying(page);
+
+    expect(await withCore(page, (c) => c.duration)).toBeCloseTo(6, 1);
+    expect(await withCore(page, (c) => (c as unknown as { isLive: boolean }).isLive)).toBe(false);
+  });
+
+  test('play() is rejected for a file that cannot be played', async ({ page }) => {
+    await openUmdPage(page, { body: wrap(video('preload="none"', '/media/missing.webm')) });
+    const outcome = await page.evaluate(() =>
+      (window as unknown as TestWindow).core.play().then(
+        () => 'resolved',
+        () => 'rejected'
+      )
+    );
+    expect(outcome).toBe('rejected');
+    expect(await state(page)).toBe('error');
+  });
+});

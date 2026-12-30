@@ -439,3 +439,229 @@ test('a non-linear ad stays for its suggested duration, over content that plays 
   expect((await contentTime(page)) - from).toBeGreaterThan(3);
   expect(tracked(server, 'overlay/impression')).toBe(1);
 });
+
+test.describe('VMAP — errors and offsets', () => {
+  const withErrorTracker = (tag: string, breakType = 'linear') =>
+    `<vmap:VMAP xmlns:vmap="http://www.iab.net/videosuite/vmap" version="1.0"><vmap:AdBreak timeOffset="start"
+      breakType="${breakType}" breakId="pre"><vmap:AdSource><vmap:AdTagURI templateType="vast3">${url(`${ADS}/${tag}`)}</vmap:AdTagURI></vmap:AdSource>
+      <vmap:TrackingEvents><vmap:Tracking event="error">${url(`${TRACK}/pre/error/[ERROR_CODE]/[ERROR_MESSAGE]`)}</vmap:Tracking>
+      </vmap:TrackingEvents></vmap:AdBreak></vmap:VMAP>`;
+  const errorsOf = (server: AdServer) =>
+    server.tracked.filter((t) => t.startsWith('pre/error')).map(decodeURIComponent);
+
+  test('[ERROR_CODE] and [ERROR_MESSAGE] are replaced', async ({ page }) => {
+    const server = await serveAds(page, { schedule: withErrorTracker('missing') });
+    await playToContent(page, schedule);
+
+    await expect.poll(() => errorsOf(server).length).toBe(1);
+    expect(errorsOf(server)[0]).toMatch(/^pre\/error\/\d{3,4}\/[^[\]]+$/);
+  });
+
+  test('the error of one ad of a pod is reported, though the others play', async ({ page }) => {
+    const server = await serveAds(page, {
+      schedule: vmap({ id: 'pre', offset: 'start', tag: 'pod' }),
+      pod: vast({ id: 'broken', sequence: 1, media: `${ADS}/missing.webm` }, { id: 'good', sequence: 2 }),
+    });
+    await playToContent(page, schedule);
+
+    expect(server.tracked).toContain('good/complete');
+    expect(server.tracked).toContain('broken/error/405');
+    expect(tracked(server, 'pre/error')).toBe(1);
+  });
+
+  /** Whether the content played before the break started. */
+  const contentPlaysFirst = async (page: Page, offset: string) => {
+    const server = await serveAds(page, { schedule: vmap({ id: 'pre', offset, tag: 'ad' }), ad: vast({ id: 'ad' }) });
+    await openPlayer(page, schedule);
+    await page.evaluate(() => {
+      const w = window as unknown as { core: { on(e: string, cb: () => void): void }; first?: string };
+      document.querySelector('#player')!.addEventListener('playing', () => (w.first ??= 'content'));
+      w.core.on('ads:break:start', () => (w.first ??= 'ad'));
+    });
+    await page.click(sel.play);
+    await waitForContent(page, 0.3);
+    expect(tracked(server, 'ad/complete')).toBe(1);
+    return (await page.evaluate(() => (window as unknown as { first?: string }).first)) === 'content';
+  };
+
+  test('a break at start plays before any of the content', async ({ page }) => {
+    expect(await contentPlaysFirst(page, 'start')).toBe(false);
+  });
+
+  for (const offset of ['00:00:00', '0%']) {
+    test(`a break at ${offset} plays before any of the content`, async ({ page }) => {
+      expect(await contentPlaysFirst(page, offset)).toBe(false);
+    });
+  }
+});
+
+test.describe('VAST — ad pods', () => {
+  test('a stand-alone ad stands in for one of the pod that cannot be played', async ({ page }) => {
+    const server = await serveAds(page, {
+      pre: vast(
+        { id: 'first', sequence: 1 },
+        { id: 'broken', sequence: 2, media: `${ADS}/missing.webm` },
+        { id: 'spare' }
+      ),
+    });
+    await playToContent(page, preroll('pre'));
+
+    expect(server.tracked).toContain('first/complete');
+    expect(server.tracked).toContain('broken/error/405');
+    expect(server.tracked).toContain('spare/complete');
+  });
+
+  test('a stand-alone ad is left out when the whole pod plays', async ({ page }) => {
+    const server = await serveAds(page, {
+      pre: vast({ id: 'second', sequence: 2 }, { id: 'spare' }, { id: 'first', sequence: 1 }),
+    });
+    await playToContent(page, preroll('pre'));
+
+    expect(server.tracked.filter((t) => t.endsWith('/impression'))).toEqual(['first/impression', 'second/impression']);
+  });
+});
+
+test.describe('VAST — icons', () => {
+  const icon = (program: string, attributes = '', image = `${program}.png`, extra = '') =>
+    `<Icon program="${program}" width="20" height="20" xPosition="right" yPosition="top" ${attributes}>
+      <StaticResource creativeType="image/png">${url(`${ADS}/${image}`)}</StaticResource>${extra}
+      <IconViewTracking>${url(`${TRACK}/${program}/view`)}</IconViewTracking></Icon>`;
+  const serveIcons = (page: Page) =>
+    page.context().route(/ads\.test\/\w+\.png/, (route) => route.fulfill({ path: 'e2e/fixtures/ads/banner.png' }));
+  const start = async (page: Page, linear: string) => {
+    const server = await serveAds(page, { pre: inline({ linear: `<Icons>${linear}</Icons>` }) });
+    const requests: string[] = [];
+    await serveIcons(page);
+    page.on('request', (r) => requests.push(r.url()));
+    await openPlayer(page, preroll('pre'));
+    await page.click(sel.play);
+    await expect.poll(() => server.tracked).toContain('ad/impression');
+    return { server, requests };
+  };
+
+  test('the image of an icon is not requested before it is due', async ({ page }) => {
+    const { server, requests } = await start(page, icon('late', 'offset="00:00:02"'));
+    const adTime = () => page.locator('video.op-ads__media').evaluate((v: HTMLVideoElement) => v.currentTime);
+    await expect.poll(adTime).toBeGreaterThan(0.5);
+    const early = requests.filter((r) => r.endsWith('/late.png'));
+    await expect.poll(() => server.tracked, { timeout: 5000 }).toContain('late/view');
+
+    expect(early).toEqual([]);
+  });
+
+  test('icons of different programs in the same corner do not overlap', async ({ page }) => {
+    await start(page, icon('one') + icon('two'));
+    const icons = page.locator('.op-ads__icon');
+    await expect(icons).toHaveCount(2);
+    const [a, b] = [(await icons.nth(0).boundingBox())!, (await icons.nth(1).boundingBox())!];
+    const apart = a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
+
+    expect(apart, JSON.stringify([a, b])).toBe(true);
+  });
+
+  test('an icon opens its page and tracks its click, which is no click on the ad', async ({ page }) => {
+    const { server } = await start(
+      page,
+      icon(
+        'AdChoices',
+        '',
+        'choices.png',
+        `<IconClicks><IconClickThrough>${url('https://advertiser.test/why')}</IconClickThrough>
+         <IconClickTracking>${url(`${TRACK}/icon/click`)}</IconClickTracking></IconClicks>`
+      )
+    );
+    const popup = page.waitForEvent('popup');
+    await page.locator('.op-ads__icon').click();
+
+    expect((await popup).url()).toBe('https://advertiser.test/why');
+    await expect.poll(() => tracked(server, 'icon/click')).toBe(1);
+  });
+
+  test('an icon is gone after its duration', async ({ page }) => {
+    await start(page, icon('short', 'duration="00:00:01"'));
+    await expect(page.locator('.op-ads__icon')).toBeVisible();
+    await expect(page.locator('.op-ads__icon')).toHaveCount(0, { timeout: 3000 });
+    await expect(page.locator('video.op-ads__media')).toHaveCount(1);
+  });
+});
+
+test.describe('VAST — companions the ad requires', () => {
+  const required = (value: string, resource: string) => `<Creative><CompanionAds required="${value}">
+    <Companion width="160" height="60">${resource}</Companion></CompanionAds></Creative>`;
+  const flash = `<StaticResource creativeType="application/x-shockwave-flash">${url(`${ADS}/c.swf`)}</StaticResource>`;
+
+  test('required="all": an ad whose companion cannot be shown is an error, and does not play', async ({ page }) => {
+    const server = await serveAds(page, { pre: inline({ media: AD_CLIP, creatives: required('all', flash) }) });
+    await playToContent(page, preroll('pre', { companionSelector: '#companions' }));
+
+    expect(server.tracked).not.toContain('ad/impression');
+    expect(server.tracked.some((t) => t.startsWith('ad/error/'))).toBe(true);
+  });
+
+  test('required="none": the ad plays without its companion', async ({ page }) => {
+    const server = await serveAds(page, { pre: inline({ media: AD_CLIP, creatives: required('none', flash) }) });
+    await playToContent(page, preroll('pre', { companionSelector: '#companions' }));
+
+    expect(server.tracked).toEqual(['ad/impression']);
+  });
+});
+
+test.describe('VAST — ad verification', () => {
+  const verifications = (resource: string) => `<AdVerifications><Verification vendor="vendor.test-omid">${resource}
+    <TrackingEvents>${tracking('verificationNotExecuted', 'not-executed/[REASON]')}</TrackingEvents></Verification></AdVerifications>`;
+  const script = `<JavaScriptResource apiFramework="omid" browserOptional="true">${url('https://vendor.test/omid.js')}</JavaScriptResource>`;
+
+  test('the script of a non-linear ad that is not run is reported too', async ({ page }) => {
+    const server = await serveAds(page, {
+      overlay: nonLinearVast().replace('</Impression>', `</Impression>${verifications(script)}`),
+    });
+    await playToContent(page, overlay);
+    await waitForContent(page, 1.5);
+
+    expect(server.tracked).toContain('overlay/impression');
+    expect(server.tracked).toContain('not-executed/2');
+  });
+
+  test('a verification without a script for browsers is reported', async ({ page }) => {
+    const server = await serveAds(page, {
+      pre: inline({
+        media: AD_CLIP,
+        ad: verifications(
+          `<ExecutableResource apiFramework="omid" type="application/x-sh">${url('https://vendor.test/run')}</ExecutableResource>`
+        ),
+      }),
+    });
+    await playToContent(page, preroll('pre'));
+
+    expect(server.tracked).toContain('not-executed/2');
+  });
+});
+
+test.describe('VAST — what the viewer did, and did not do', () => {
+  test('an ad that starts muted because the player is muted reports no mute', async ({ page }) => {
+    const server = await serveAds(page, { pre: vast({ id: 'ad' }) });
+    await openPlayer(page, preroll('pre'));
+    await page.evaluate(() => ((window as unknown as { core: { muted: boolean } }).core.muted = true));
+    await page.click(sel.play);
+    await waitForContent(page, 0.3);
+
+    expect(server.tracked).toContain('ad/complete');
+    expect(server.tracked).not.toContain('ad/mute');
+    expect(server.tracked).not.toContain('ad/unmute');
+  });
+
+  test('an ad the browser only starts without sound reports no mute', async ({ page }) => {
+    await page.addInitScript(() => {
+      const { play } = HTMLMediaElement.prototype;
+      HTMLMediaElement.prototype.play = function (this: HTMLMediaElement) {
+        const blocked = this.classList.contains('op-ads__media') && !this.muted;
+        return blocked ? Promise.reject(new DOMException('blocked', 'NotAllowedError')) : play.call(this);
+      };
+    });
+    const server = await serveAds(page, { pre: vast({ id: 'ad' }) });
+    await playToContent(page, preroll('pre'));
+
+    expect(server.tracked).toContain('ad/complete');
+    expect(server.tracked).not.toContain('ad/mute');
+  });
+});

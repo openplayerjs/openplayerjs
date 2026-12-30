@@ -1,5 +1,7 @@
 // eslint-disable-next-line import/no-extraneous-dependencies
 import { expect, test, type Page } from '@playwright/test';
+import { createCipheriv } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { sel } from './helpers/player';
 import {
   expectPausedUi,
@@ -10,6 +12,7 @@ import {
   state,
   time,
   withCore,
+  type TestWindow,
 } from './helpers/umd';
 
 /**
@@ -196,4 +199,81 @@ test('a <source> whose media query does not match is passed over', async ({ page
 
   expect(requested).toContain('wide.m3u8');
   expect(requested).not.toContain('narrow.m3u8');
+});
+
+test('a media fragment starts a stream at its time, as it does a file', async ({ page }) => {
+  await serveHls(page, { 'index.m3u8': vod() });
+  await openUmdPage(page, {
+    bundles: ['hls'],
+    body: '<div style="width: 640px"><video id="player" playsinline muted></video></div>',
+  });
+  await withCore(page, (c) => {
+    c.src = 'https://hls.test/index.m3u8#t=6';
+  });
+  await play(page);
+
+  expect(await time(page)).toBeGreaterThan(5.5);
+});
+
+test('a pause() right after the player is created calls autoplay off', async ({ page }) => {
+  await serveHls(page, { 'index.m3u8': vod() });
+  await openUmdPage(page, {
+    bundles: ['hls'],
+    targets: [],
+    body: `<div style="width: 640px"><video id="player" playsinline muted autoplay><source src="${HOST}/index.m3u8" type="application/vnd.apple.mpegurl"></video></div>`,
+  });
+  await page.evaluate(() => {
+    const w = window as unknown as TestWindow;
+    w.core = new w.OpenPlayerJS('player').init();
+    w.core.pause();
+  });
+  await expect.poll(() => state(page)).toBe('ready');
+  await page.waitForTimeout(1000);
+
+  expect(await time(page)).toBeLessThan(0.1);
+  await expectPausedUi(page);
+});
+
+test('AES-128 segments are decrypted and play', async ({ page }) => {
+  const key = Buffer.from('000102030405060708090a0b0c0d0e0f', 'hex');
+  const iv = Buffer.alloc(16);
+  await serveHls(page, {
+    'index.m3u8': playlist([
+      `#EXT-X-KEY:METHOD=AES-128,URI="${HOST}/key",IV=0x${iv.toString('hex')}`,
+      '#EXTINF:2.0,',
+      'secret-0.m2ts',
+      '#EXTINF:2.0,',
+      'secret-1.m2ts',
+      '#EXT-X-ENDLIST',
+    ]),
+  });
+  const headers = { 'access-control-allow-origin': '*' };
+  await page.route(`${HOST}/key`, (route) => route.fulfill({ headers, body: key }));
+  await page.route(`${HOST}/secret-*`, (route) => {
+    const n = /secret-(\d)/.exec(route.request().url())![1];
+    const cipher = createCipheriv('aes-128-cbc', key, iv);
+    const body = Buffer.concat([cipher.update(readFileSync(`.${MEDIA}/content-${n}.m2ts`)), cipher.final()]);
+    return route.fulfill({ headers, contentType: 'video/mp2t', body });
+  });
+  await open(page);
+  await play(page);
+  await expect.poll(() => state(page), { timeout: 15_000 }).toBe('ended');
+  await expectPausedUi(page);
+});
+
+test('a seek while paused shows the new position, and stays paused', async ({ page }) => {
+  await serveHls(page, { 'index.m3u8': vod() });
+  await open(page);
+  await play(page);
+  await withCore(page, (c) => c.pause());
+  await expectPausedUi(page);
+  await withCore(page, (c) => {
+    c.currentTime = 9;
+  });
+  await expect.poll(() => page.locator('video').evaluate((v: HTMLVideoElement) => v.seeking)).toBe(false);
+  await expect.poll(() => state(page)).toBe('paused');
+
+  expect(await time(page)).toBeCloseTo(9, 1);
+  expect(await withCore(page, (c) => c.currentTime)).toBeCloseTo(9, 1);
+  await expectPausedUi(page);
 });
