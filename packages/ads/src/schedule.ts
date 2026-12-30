@@ -9,7 +9,7 @@ import type {
   VastInput,
   VastParsed,
 } from './types';
-import { withTimeout } from './ad-tag';
+import { applyRequestMacros, firePixel, withTimeout } from './ad-tag';
 import { parseTimecodeToSeconds } from './vast-parser';
 
 // ─── Standalone utility exports (no class state needed) ───────────────────────
@@ -115,8 +115,38 @@ type PendingPercentBreak = {
   id: string;
   percent: number;
   once: boolean;
-  source: AdsSource;
+  source?: AdsSource;
+  rules?: VmapRules;
 };
+
+type VmapBreakEvent = 'breakStart' | 'breakEnd' | 'error';
+
+/** What a VMAP asks of a break besides its ads. */
+type VmapRules = {
+  tracking: { event: string; url: string }[];
+  /** Seconds of content after which the break is due again. */
+  repeatAfter?: number;
+  allowMultipleAds: boolean;
+  followRedirects: boolean;
+};
+
+function readVmapRules(el: Element | undefined): VmapRules {
+  // Not by tag name: inline VAST has `TrackingEvents` too.
+  const childrenOf = (parent: Element | undefined, name: string) =>
+    Array.from(parent?.children ?? []).filter((c) => c.localName === name || c.nodeName === `vmap:${name}`);
+  const [adSource] = childrenOf(el, 'AdSource');
+  // XML Schema booleans are also written as 0 and 1.
+  const allows = (attribute: string) => !/^\s*(false|0)\s*$/i.test(adSource?.getAttribute(attribute) ?? '');
+  return {
+    tracking: childrenOf(el, 'TrackingEvents')
+      .flatMap((events) => childrenOf(events, 'Tracking'))
+      .map((t) => ({ event: t.getAttribute('event') ?? '', url: (t.textContent ?? '').trim() }))
+      .filter(({ url }) => url),
+    repeatAfter: parseTimecodeToSeconds(el?.getAttribute('repeatAfter') ?? '') || undefined,
+    allowMultipleAds: allows('allowMultipleAds'),
+    followRedirects: allows('followRedirects'),
+  };
+}
 
 /** Ad break as produced by `@dailymotion/vmap`; the library ships no types, so fields stay `unknown`. */
 type VmapAdBreak = { breakType?: unknown; timeOffset?: unknown; breakId?: unknown; adSource?: unknown };
@@ -127,6 +157,20 @@ type DOMQuerier = ParentNode & {
   getElementsByTagName(name: string): HTMLCollectionOf<Element>;
 };
 
+function elementsByTag(root: DOMQuerier, localName: string): Element[] {
+  try {
+    const ns = root.getElementsByTagNameNS?.('*', localName);
+    if (ns && ns.length) return Array.from(ns);
+  } catch {
+    /* ignore */
+  }
+  try {
+    return Array.from(root.getElementsByTagName(localName));
+  } catch {
+    return [];
+  }
+}
+
 export class AdScheduler {
   resolvedBreaks: AdsBreakConfig[] = [];
   pendingPercentBreaks: PendingPercentBreak[] = [];
@@ -134,6 +178,10 @@ export class AdScheduler {
   vmapPending = false;
   vmapLoadPromise: Promise<void> | null = null;
   pendingVmapSrc?: string;
+
+  /** VMAP breaks without an ad source, which are only reported when the content gets to them. */
+  private emptyBreaks: AdsBreakConfig[] = [];
+  private vmapRules = new WeakMap<AdsBreakConfig, VmapRules>();
 
   /** `once: false` breaks played in the current pass over the content, with their cue points. */
   private playedThisPass = new Map<string, BreakAt>();
@@ -235,13 +283,53 @@ export class AdScheduler {
 
   markPlayed(b: AdsBreakConfig): void {
     const id = this.getBreakId(b);
+    if (!this.isSpent(b, id)) this.scheduleRepeat(b, id);
     if (b.once !== false) this.playedBreaks.add(id);
     else this.playedThisPass.set(id, b.at);
+  }
+
+  /** VMAP `repeatAfter`. Repeats that the playhead is already past are left out. */
+  private scheduleRepeat(b: AdsBreakConfig, id: string): void {
+    const rules = this.vmapRules.get(b);
+    if (!rules?.repeatAfter || b.at === 'postroll') return;
+    const { currentTime, duration } = this.ctx.core.media;
+    const from = typeof b.at === 'number' ? b.at : 0;
+    const passed = ((currentTime || 0) + (this.cfg.breakTolerance ?? 0.25) - from) / rules.repeatAfter;
+    const at = from + rules.repeatAfter * (Math.max(0, Math.floor(passed)) + 1);
+    if (at >= duration) return;
+    this.addVmapBreak({ ...b, id: `${id}+${rules.repeatAfter}`, at }, rules);
+  }
+
+  private addVmapBreak(b: AdsBreakConfig, rules?: VmapRules, list = this.resolvedBreaks): void {
+    if (rules) this.vmapRules.set(b, rules);
+    (b.source ? list : this.emptyBreaks).push(b);
+  }
+
+  /** Sends the trackers the VMAP has for this break, if it comes from one. */
+  trackBreak(b: AdsBreakConfig, event: VmapBreakEvent): void {
+    for (const t of this.vmapRules.get(b)?.tracking ?? []) if (t.event === event) firePixel(t.url);
+  }
+
+  /** The limits a VMAP sets on the ad response; undefined without any. */
+  responseLimits(b: AdsBreakConfig): { singleAd: boolean; noWrappers: boolean } | undefined {
+    const rules = this.vmapRules.get(b);
+    if (!rules || (rules.allowMultipleAds && rules.followRedirects)) return undefined;
+    return { singleAd: !rules.allowMultipleAds, noWrappers: !rules.followRedirects };
+  }
+
+  private reportEmptyBreaks(isDue: (at: BreakAt) => boolean): void {
+    for (const b of this.emptyBreaks.filter((b) => isDue(b.at) && !this.isSpent(b))) {
+      this.markPlayed(b);
+      this.trackBreak(b, 'breakStart');
+      this.trackBreak(b, 'breakEnd');
+    }
   }
 
   /** The content's playhead moved: `once: false` breaks it is now before can play again. */
   contentAt(time: number): void {
     const tolerance = this.cfg.breakTolerance ?? 0.25;
+    this.resolvePercentBreaks();
+    this.reportEmptyBreaks((at) => at === 'preroll' || (typeof at === 'number' && time + tolerance >= at));
     const afterEnd = this.endedAt !== undefined && time < this.endedAt - tolerance;
     if (afterEnd && time <= tolerance) {
       this.contentRestarted();
@@ -265,6 +353,7 @@ export class AdScheduler {
 
   contentEnded(time: number): void {
     this.endedAt = time;
+    this.reportEmptyBreaks((at) => at === 'postroll');
   }
 
   private contentRestarted(): void {
@@ -276,6 +365,7 @@ export class AdScheduler {
   replaceSchedule(breaks: AdsBreakConfig[]): void {
     this.resolvedBreaks = [...breaks];
     this.pendingPercentBreaks = [];
+    this.emptyBreaks = [];
     this.replaced = true;
   }
 
@@ -323,19 +413,16 @@ export class AdScheduler {
     return undefined;
   }
 
-  getDueMidrollBreaks(currentTime: number): AdsBreakConfig[] {
-    const media = this.ctx.core.media;
-    if (Number.isFinite(media.duration) && media.duration > 0 && this.pendingPercentBreaks.length) {
-      const duration = media.duration;
-      const toAdd: AdsBreakConfig[] = [];
-      for (const pb of this.pendingPercentBreaks) {
-        const atSec = duration * pb.percent;
-        toAdd.push({ id: pb.id, at: atSec, once: pb.once, source: pb.source });
-      }
-      this.pendingPercentBreaks = [];
-      this.resolvedBreaks.push(...toAdd);
-    }
+  /** Percentages get their time once the duration is known. */
+  private resolvePercentBreaks(): void {
+    const { duration } = this.ctx.core.media;
+    if (!this.pendingPercentBreaks.length || !Number.isFinite(duration) || duration <= 0) return;
+    for (const { id, percent, once, source, rules } of this.pendingPercentBreaks.splice(0))
+      this.addVmapBreak({ id, at: duration * percent, once, source }, rules);
+  }
 
+  getDueMidrollBreaks(currentTime: number): AdsBreakConfig[] {
+    this.resolvePercentBreaks();
     const due: AdsBreakConfig[] = [];
     for (const b of this.resolvedBreaks) {
       if (typeof b.at !== 'number') continue;
@@ -413,7 +500,7 @@ export class AdScheduler {
       const xmlText = this.isXmlString(src)
         ? src
         : await withTimeout(
-            fetch(src).then((r) => {
+            fetch(applyRequestMacros(src)).then((r) => {
               if (!r.ok) throw new Error(`VMAP request failed: ${r.status}`);
               return r.text();
             }),
@@ -436,19 +523,7 @@ export class AdScheduler {
         return;
       }
 
-      const rawAdBreakCount = (() => {
-        try {
-          const ns = xmlDoc.getElementsByTagNameNS('*', 'AdBreak');
-          if (ns && ns.length) return ns.length;
-        } catch {
-          /* ignore */
-        }
-        try {
-          return xmlDoc.getElementsByTagName('AdBreak').length;
-        } catch {
-          return 0;
-        }
-      })();
+      const adBreakEls = elementsByTag(xmlDoc, 'AdBreak');
 
       for (let i = 0; i < breaks.length; i++) {
         const b = breaks[i];
@@ -474,28 +549,19 @@ export class AdScheduler {
         if (!url && !xml) continue;
 
         const source: AdsSource = { type, src: url ? url : xml! };
+        const rules = readVmapRules(adBreakEls[i]);
 
         if (pendingPercent != null) {
-          this.pendingPercentBreaks.push({
-            id,
-            percent: pendingPercent,
-            once: true,
-            source,
-          });
+          this.pendingPercentBreaks.push({ id, percent: pendingPercent, once: true, source, rules });
           continue;
         }
 
-        vmapBreaks.push({
-          id,
-          at,
-          once: true,
-          timeOffset: rawOffset || (at === 'postroll' ? 'end' : 'start'),
-          source,
-        });
+        const timeOffset = rawOffset || (at === 'postroll' ? 'end' : 'start');
+        this.addVmapBreak({ id, at, once: true, timeOffset, source }, rules, vmapBreaks);
       }
 
       const libBreakCount = vmapBreaks.length + (this.pendingPercentBreaks.length - prevPendingCount);
-      const libraryUnderCounted = rawAdBreakCount > 0 && libBreakCount < rawAdBreakCount;
+      const libraryUnderCounted = libBreakCount < adBreakEls.length;
       if (libraryUnderCounted) {
         vmapBreaks.length = 0;
         this.pendingPercentBreaks.splice(prevPendingCount);
@@ -516,21 +582,7 @@ export class AdScheduler {
   }
 
   private parseVmapFallback(xmlDoc: XMLDocument, vmapBreaks: AdsBreakConfig[], _prevPendingCount: number) {
-    const byTag = (root: DOMQuerier, localName: string): Element[] => {
-      try {
-        const ns = root.getElementsByTagNameNS?.('*', localName);
-        if (ns && ns.length) return Array.from(ns);
-      } catch {
-        /* ignore */
-      }
-      try {
-        return Array.from(root.getElementsByTagName(localName));
-      } catch {
-        return [];
-      }
-    };
-
-    const adBreakEls = byTag(xmlDoc, 'AdBreak');
+    const adBreakEls = elementsByTag(xmlDoc, 'AdBreak');
     for (let i = 0; i < adBreakEls.length; i++) {
       const el = adBreakEls[i];
       const type = sourceTypeForBreakType(el.getAttribute('breakType'));
@@ -545,16 +597,16 @@ export class AdScheduler {
       const id = `${breakId}:${rawOffset || 'start'}:${i}`;
       const { at, pendingPercent } = this.parseVmapTimeOffset(rawOffset);
 
-      const adSourceEls = byTag(el, 'AdSource');
+      const adSourceEls = elementsByTag(el, 'AdSource');
       const adSrc = adSourceEls[0];
       let url: string | undefined;
       let xml: string | undefined;
 
       if (adSrc) {
-        const uriEls = byTag(adSrc, 'AdTagURI');
+        const uriEls = elementsByTag(adSrc, 'AdTagURI');
         if (uriEls.length) url = (uriEls[0].textContent || '').trim() || undefined;
         if (!url) {
-          const dataEls = byTag(adSrc, 'VASTAdData');
+          const dataEls = elementsByTag(adSrc, 'VASTAdData');
           if (dataEls.length) {
             // Inline VAST is either child elements or CDATA; textContent would strip the former's tags.
             const vastEl = dataEls[0].firstElementChild;
@@ -563,27 +615,17 @@ export class AdScheduler {
         }
       }
 
-      if (!url && !xml) continue;
-
-      const source: AdsSource = { type, src: url ? url : xml! };
+      const src = url ?? xml;
+      const source: AdsSource | undefined = src ? { type, src } : undefined;
+      const rules = readVmapRules(el);
 
       if (pendingPercent != null) {
-        this.pendingPercentBreaks.push({
-          id,
-          percent: pendingPercent,
-          once: true,
-          source,
-        });
+        this.pendingPercentBreaks.push({ id, percent: pendingPercent, once: true, source, rules });
         continue;
       }
 
-      vmapBreaks.push({
-        id,
-        at,
-        once: true,
-        timeOffset: rawOffset || (at === 'postroll' ? 'end' : 'start'),
-        source,
-      });
+      const timeOffset = rawOffset || (at === 'postroll' ? 'end' : 'start');
+      this.addVmapBreak({ id, at, once: true, timeOffset, ...(source && { source }) }, rules, vmapBreaks);
     }
   }
 
@@ -596,6 +638,7 @@ export class AdScheduler {
     this.vmapPending = false;
     this.pendingVmapSrc = undefined;
     this.pendingPercentBreaks = [];
+    this.emptyBreaks = [];
     this.resolvedBreaks = [];
   }
 }

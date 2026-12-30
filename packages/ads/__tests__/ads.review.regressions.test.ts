@@ -6,7 +6,7 @@ import {
   collectNonLinearFromXml,
   collectPodAds,
   collectPodAdsFromXml,
-  nonLinearResource,
+  displayResource,
   pickNonLinear,
   pickNonLinearItems,
 } from '../src/vast-parser';
@@ -299,7 +299,7 @@ describe('non-linear alternatives', () => {
     ['HTML', { htmlResource: '<b>ad</b>' }, 'html'],
     ['nothing', {}, undefined],
   ])('%s is shown as %s', (_what, nl, kind) => {
-    expect(nonLinearResource(nl)?.kind).toBe(kind);
+    expect(displayResource(nl)?.kind).toBe(kind);
   });
 
   test('the first supported one of each creative is picked', () => {

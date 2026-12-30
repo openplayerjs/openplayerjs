@@ -56,6 +56,23 @@ export async function resolveAdTagUrl(
 }
 
 /**
+ * Replaces the macros VAST allows in the URL of an ad request. vast-client only replaces those of tracking URLs.
+ * A tag built with `URLSearchParams` has its brackets encoded.
+ */
+export function applyRequestMacros(url: string): string {
+  return url.replace(/(?:\[|%5B)(CACHEBUSTING|TIMESTAMP)(?:\]|%5D)/gi, (_, macro: string) =>
+    macro.toUpperCase() === 'TIMESTAMP'
+      ? encodeURIComponent(new Date().toISOString())
+      : String(Math.floor(Math.random() * 1e8)).padStart(8, '0')
+  );
+}
+
+/** Requests a tracking URL that has no `VASTTracker` of its own. */
+export function firePixel(url: string, errorCode = 900): void {
+  new Image().src = applyRequestMacros(url.replace(/\[ERRORCODE\]/g, String(errorCode)));
+}
+
+/**
  * Whether a failed ad request never reached a server (ad blocker, DNS block, offline).
  * vast-client re-wraps fetch's `TypeError` in a plain `Error`, so the browser's message is all
  * that is left: Chromium, Firefox and Safari each word it differently.

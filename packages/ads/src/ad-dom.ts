@@ -4,10 +4,10 @@ import type { AdsPluginConfig, VastParsed } from './types';
 import {
   computeSkipAtSeconds,
   extractSkipOffsetFromCreative,
-  frameUrl,
-  nonLinearResource,
+  displayResource,
   parseTimecodeToSeconds,
   pickNonLinear,
+  type DisplayResource,
 } from './vast-parser';
 
 // ─── Standalone export (no class state needed) ────────────────────────────────
@@ -354,6 +354,27 @@ export class AdDomManager {
     }
   }
 
+  private renderResource(resource: DisplayResource): HTMLElement {
+    if (resource.kind === 'image') {
+      const img = document.createElement('img');
+      img.src = resource.url;
+      img.style.maxWidth = '100%';
+      img.style.height = 'auto';
+      return img;
+    }
+    if (resource.kind === 'iframe') {
+      const ifr = document.createElement('iframe');
+      ifr.src = resource.url;
+      ifr.style.border = '0';
+      ifr.style.width = '100%';
+      ifr.style.height = '100%';
+      return ifr;
+    }
+    const div = document.createElement('div');
+    this.setSafeHTML(div, resource.html);
+    return div;
+  }
+
   renderCompanion(companion: VastParsed): HTMLElement | null {
     const click =
       companion?.companionClickThroughURLTemplate ||
@@ -366,47 +387,9 @@ export class AdDomManager {
     wrap.style.position = 'relative';
     wrap.style.cursor = click ? 'pointer' : 'default';
 
-    const staticRes =
-      companion?.staticResource ||
-      companion?.StaticResource ||
-      companion?.staticResources?.[0] ||
-      companion?.StaticResources?.[0];
-    const iframeRes =
-      companion?.iFrameResource ||
-      companion?.IFrameResource ||
-      companion?.iframeResources?.[0] ||
-      companion?.iFrameResources?.[0] ||
-      companion?.IFrameResources?.[0];
-    const htmlRes =
-      companion?.htmlResource ||
-      companion?.HTMLResource ||
-      companion?.htmlResources?.[0] ||
-      companion?.HTMLResources?.[0];
-
-    let node: HTMLElement | null = null;
-    if (staticRes) {
-      const img = document.createElement('img');
-      img.src = String(staticRes?.url || staticRes?.uri || staticRes?.value || staticRes);
-      img.style.maxWidth = '100%';
-      img.style.height = 'auto';
-      node = img;
-    } else if (iframeRes) {
-      const url = frameUrl(iframeRes?.url || iframeRes?.uri || iframeRes?.value || iframeRes);
-      if (!url) return null;
-      const ifr = document.createElement('iframe');
-      ifr.src = url;
-      ifr.style.border = '0';
-      ifr.style.width = '100%';
-      ifr.style.height = '100%';
-      node = ifr;
-    } else if (htmlRes) {
-      const div = document.createElement('div');
-      this.setSafeHTML(div, String(htmlRes?.value || htmlRes));
-      node = div;
-    }
-
-    if (!node) return null;
-    wrap.appendChild(node);
+    const resource = displayResource(companion);
+    if (!resource) return null;
+    wrap.appendChild(this.renderResource(resource));
 
     if (click) {
       const onClick = (e: PointerEvent) => {
@@ -426,6 +409,92 @@ export class AdDomManager {
       this.sessionUnsubs.push(() => wrap.removeEventListener('click', onClick));
     }
     return wrap;
+  }
+
+  // ─── Icons ────────────────────────────────────────────────────────────────────
+
+  /** The icons of a linear ad (AdChoices), over it from its first frame. One per program: the InLine's comes first. */
+  mountIcons(creative: VastParsed) {
+    const v = this.getAdVideo();
+    const icons: VastParsed[] = Array.isArray(creative?.icons) ? creative.icons : [];
+    const programs = new Set<string>();
+    for (const icon of icons) {
+      const resource = displayResource(icon);
+      const program = String(icon?.program || '');
+      if (!v || !resource || programs.has(program)) continue;
+      if (program) programs.add(program);
+      this.mountIcon(v, icon, this.renderResource(resource));
+    }
+  }
+
+  private mountIcon(v: HTMLVideoElement, icon: VastParsed, content: HTMLElement) {
+    const click = String(icon.iconClickThroughURLTemplate || '');
+    const text = String(icon.altText || icon.hoverText || icon.program || '');
+    const el = document.createElement(click ? 'button' : 'div');
+    el.className = 'op-ads__icon';
+    if (icon.hoverText) el.title = String(icon.hoverText);
+    if (content instanceof HTMLImageElement) content.alt = text;
+    else if (content instanceof HTMLIFrameElement) content.title = text;
+    if (el instanceof HTMLButtonElement) {
+      el.type = 'button';
+      if (text) el.setAttribute('aria-label', text);
+      // An iframe would keep the clicks for itself.
+      content.style.pointerEvents = 'none';
+    }
+    Object.assign(el.style, {
+      position: 'absolute',
+      zIndex: '3',
+      padding: '0',
+      border: '0',
+      background: 'none',
+      lineHeight: '0',
+      pointerEvents: 'auto',
+      cursor: click ? 'pointer' : 'default',
+    });
+    if (icon.width > 0) el.style.width = `${icon.width}px`;
+    if (icon.height > 0) el.style.height = `${icon.height}px`;
+    if (icon.xPosition === 'right') el.style.right = '0';
+    else el.style.left = `${Number(icon.xPosition) || 0}px`;
+    if (icon.yPosition === 'bottom') el.style.bottom = '0';
+    else el.style.top = `${Number(icon.yPosition) || 0}px`;
+    el.appendChild(content);
+
+    const track = (urls: VastParsed[]) => {
+      const valid = urls.map((u) => u?.url ?? u).filter(Boolean);
+      if (valid.length) this.getTracker()?.trackURLs?.(valid);
+    };
+    const onView = () => track([icon.iconViewTrackingURLTemplate]);
+    const from = Math.max(0, Number(icon.offset) || 0);
+    const until = icon.duration > 0 ? from + icon.duration : Infinity;
+    let viewed = false;
+    const update = () => {
+      if (v.currentTime < from || v.currentTime >= until) {
+        el.remove();
+        return;
+      }
+      if (!el.isConnected) this.overlay.appendChild(el);
+      if (viewed) return;
+      viewed = true;
+      if (content instanceof HTMLImageElement && !content.complete)
+        content.addEventListener('load', onView, { once: true });
+      else onView();
+    };
+    const onClick = (e: Event) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.safeWindowOpen(click);
+      track(icon.iconClickTrackingURLTemplates ?? []);
+    };
+    v.addEventListener('playing', update);
+    v.addEventListener('timeupdate', update);
+    if (click) el.addEventListener('click', onClick);
+    this.sessionUnsubs.push(() => {
+      v.removeEventListener('playing', update);
+      v.removeEventListener('timeupdate', update);
+      content.removeEventListener('load', onView);
+      el.removeEventListener('click', onClick);
+      el.remove();
+    });
   }
 
   // ─── Non-linear ───────────────────────────────────────────────────────────────
@@ -477,28 +546,9 @@ export class AdDomManager {
     container.style.maxWidth = '100%';
     container.style.cursor = click ? 'pointer' : 'default';
 
-    const resource = nonLinearResource(nl);
+    const resource = displayResource(nl);
     if (!resource) return null;
-    let node: HTMLElement;
-    if (resource.kind === 'image') {
-      const img = document.createElement('img');
-      img.src = resource.url;
-      img.style.maxWidth = '100%';
-      img.style.height = 'auto';
-      node = img;
-    } else if (resource.kind === 'iframe') {
-      const ifr = document.createElement('iframe');
-      ifr.src = resource.url;
-      ifr.style.border = '0';
-      ifr.style.width = '100%';
-      ifr.style.height = '100%';
-      node = ifr;
-    } else {
-      node = document.createElement('div');
-      this.setSafeHTML(node, resource.html);
-    }
-
-    container.appendChild(node);
+    container.appendChild(this.renderResource(resource));
 
     if (onClose) {
       const close = document.createElement('button');

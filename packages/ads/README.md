@@ -70,8 +70,12 @@ both read SCTE-35 cues, which come from an HLS stream.
 - VAST tracking: impression, quartiles, pause/resume, mute/unmute, skip, click-through, fullscreen
   (`fullscreen`/`exitFullscreen` and VAST 4's `playerExpand`/`playerCollapse`), `creativeView` for companions and
   non-linear ads, `close` for non-linear ads, and `<Error>` codes 403 (no media file the player can play: VPAID,
-  JavaScript and Flash files are never loaded) and 405 (the ad video failed to play)
+  JavaScript and Flash files are never loaded), 405 (the ad video failed to play), 301 (a wrapper timed out), 502 (a
+  non-linear image did not load) and 503 (no non-linear resource the player can show)
 - Waterfall and playlist ad source modes
+- VMAP `TrackingEvents` (`breakStart`, `breakEnd`, `error`), `repeatAfter`, `allowMultipleAds` and `followRedirects`
+- `[CACHEBUSTING]` and `[TIMESTAMP]` macros in VAST tags, wrappers and VMAP URLs
+- Icons of linear ads (AdChoices), with their view and click tracking
 - Preload-aware VMAP fetching (respects `preload="none"`)
 - **SSAI** — server-side ad stitching via SCTE-35 TextTrack cues
 - **Hybrid** — CSAI triggered by SCTE-35 OUT cues from the HLS engine
@@ -943,7 +947,8 @@ Download the OM SDK for web from [IAB Tech Lab](https://iabtechlab.com/standards
 <script src="/omid/omid-session-client-v1.js"></script>
 ```
 
-The plugin reads `window.OmidSessionClient` at runtime. If it is absent, OMID silently does nothing.
+The plugin reads `window.OmidSessionClient` at runtime. If it is absent, no script runs, and each vendor's
+`verificationNotExecuted` tracker is told so (reason 2).
 
 ### How it works
 
