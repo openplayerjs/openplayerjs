@@ -225,6 +225,31 @@ describe('YouTubeMediaEngine lifecycle', () => {
     });
   });
 
+  test('play() after the end is no pause, though YouTube says it paused before it plays', async () => {
+    win.YT = { Player: FakePlayer };
+    const c = await load(A);
+    const player = FakePlayer.all[0] as FakePlayer & { getCurrentTime: unknown };
+    const state = (data: number) => player.opts.events.onStateChange({ data });
+    player.ready();
+    player.playing();
+    player.getCurrentTime = () => 300;
+    state(0);
+    const onPause = jest.fn();
+    const onPlayed = jest.fn();
+    c.on('pause', onPause);
+    void c.play().then(onPlayed);
+    state(2);
+    state(3);
+    await flush();
+    expect([onPause, onPlayed].map((f) => f.mock.calls.length)).toEqual([0, 0]);
+    state(1);
+    await flush();
+    expect([onPause, onPlayed].map((f) => f.mock.calls.length)).toEqual([0, 1]);
+    // From here on a pause is one again.
+    state(2);
+    expect(onPause).toHaveBeenCalledTimes(1);
+  });
+
   test('`loop` on the media element starts the video over', async () => {
     const c = await load(A);
     await apiLoaded();

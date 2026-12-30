@@ -50,6 +50,7 @@ YouTube URLs without a video ID (channels, playlists, also `/embed/videoseries` 
 - Caption track ids are the language code (stored preferences rely on it), or the `vss_id` for further tracks in the same language. `setOption` gets YouTube's whole track object: by language alone it takes the first match
 - YouTube's default caption track is listed first: the captions button turns on the first one when the viewer has chosen none
 - `loop` on the `<video>` is read at each end: the surface then starts over without `ended`. `playerVars.loop` only works with a playlist
+- On a seek from the end YouTube reports `PAUSED` before it plays again (seen on the real player). The adapter keeps that to itself (`restarting`), or it would be a `pause` nobody asked for and settle `play()` early
 - `play()` after the end seeks to 0 first, unless the position was changed. YouTube only pauses otherwise
 - Auto-generated captions (`kind: 'asr'`) may be on by default but are missing from `tracklist`, even next to other tracks; they are taken from the active `track`
 - `play()` returns a promise that waits for YouTube: it resolves on `playing`, and rejects with `NotAllowedError` on `onAutoplayBlocked`. A pause, an error, the end and `destroy()` resolve it, so it never stays pending because of them. `unstarted` does not: YouTube sends it during a normal start. `playVideo()` itself is still called synchronously

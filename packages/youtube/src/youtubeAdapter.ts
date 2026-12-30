@@ -163,6 +163,8 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
   private autoCaptions: YTCaptionTrack | null = null;
   private readyTimer: number | undefined;
   private ended = false;
+  /** Sent back from the end. YouTube says it paused before it plays again, which nobody asked for. */
+  private restarting = false;
   /** YouTube's last word was that it plays. */
   private playing = false;
   /** A play() that waits for YouTube to say what became of it. */
@@ -258,6 +260,8 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
             const state: IframePlaybackState = YT_STATE_MAP[e.data] ?? 'idle';
             if (state === 'ended') this.ended = true;
             else if (state === 'playing') this.ended = false;
+            if (state === 'paused' && this.restarting) return;
+            if (state === 'playing') this.restarting = false;
             this.playing = state === 'playing';
             if (state === 'playing' || state === 'paused' || state === 'ended') this.settlePlay();
             if (state === 'ended' && this.isAtEndOfLink()) {
@@ -330,6 +334,7 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
     this.iframeEl = null;
     this._ready = false;
     this.ended = false;
+    this.restarting = false;
     this.playing = false;
   }
 
@@ -400,11 +405,13 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
 
   pause(): void {
     this._pendingPlay = false;
+    this.restarting = false;
     this.settlePlay();
     this.readyPlayer?.pauseVideo();
   }
 
   seekTo(seconds: number): void {
+    this.restarting ||= this.ended;
     this.ended = false;
     this.readyPlayer?.seekTo(seconds, true);
   }
