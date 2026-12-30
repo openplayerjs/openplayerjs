@@ -1,6 +1,6 @@
 # Spec checklist
 
-What the specs ask of a player, and what OpenPlayerJS does. Checked on 30 December 2026 at commit `d514a283`,
+What the specs ask of a player, and what OpenPlayerJS does. Checked on 30 December 2026 at commit `2bd59af2`,
 with the fixes that came right after it.
 
 - **Tested**: a test in this repo covers it.
@@ -13,11 +13,11 @@ with the fixes that came right after it.
 
 | Spec | Rules | Tested | Works | Broken | Not supported | Unknown |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| VMAP 1.0 | 19 | 16 | 0 | 1 | 2 | 0 |
-| VAST 4.3 | 71 | 52 | 0 | 5 | 12 | 2 |
-| HTML media (WHATWG) | 37 | 32 | 0 | 0 | 5 | 0 |
-| YouTube IFrame API and player parameters | 28 | 18 | 1 | 0 | 9 | 0 |
-| **Total** | 155 | 118 | 1 | 6 | 28 | 2 |
+| VMAP 1.0 | 19 | 17 | 0 | 0 | 2 | 0 |
+| VAST 4.3 | 74 | 59 | 0 | 0 | 15 | 0 |
+| HTML media (WHATWG) | 37 | 33 | 0 | 0 | 4 | 0 |
+| YouTube IFrame API and player parameters | 29 | 21 | 0 | 0 | 8 | 0 |
+| **Total** | 159 | 130 | 0 | 0 | 29 | 0 |
 
 Some rows group several related rules, so the counts are a guide, not a score. Rules for ad servers, for server-side ad
 insertion and for browsers themselves are left out.
@@ -44,7 +44,7 @@ Specs: [VMAP 1.0](https://iabtechlab.com/standards/video-multiple-ad-playlist-vm
 | Ads inside the VMAP (`VASTAdData`) | 2.3.2 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "ads inside the VMAP play" |
 | `CustomAdData` and proprietary templates | 2.3.2 | Not supported | Reported as error 1005. A proprietary `AdTagURI` is tried as VAST |
 | `breakStart` before the ads, `breakEnd` after them | 2.3.3 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "breakStart comes before the ads of a break, and breakEnd after them" |
-| Non-linear breaks: `breakEnd` after the ad | 2.3.3 | **Broken** | `breakEnd` is sent as soon as the overlay is put up, before its impression. Run by hand |
+| Non-linear breaks: `breakEnd` after the ad | 2.3.3 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "breakEnd of a non-linear ad is sent once it is gone, after its impression" |
 | A break without an ad source is still tracked | 2.3.3 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "a break without an ad source is still reported" |
 | `error` when the ads of a break fail, for each failure | 2.3.3 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "the error of one ad of a pod is reported, though the others play" |
 | Error macros | 2.5 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "[ERROR_CODE] and [ERROR_MESSAGE] are replaced" |
@@ -73,15 +73,15 @@ Specs: [VMAP 1.0](https://iabtechlab.com/standards/video-multiple-ad-playlist-vm
 | `fallbackOnNoAd="true"`: a stand-alone ad stands in | 3.19 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "fallbackOnNoAd="true" on a wrapper of a pod that gives no ad" |
 | Click-through closest to the ad wins; all levels are tracked | 2.3.5.2 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "the click-through and the icon closest to the ad win" |
 | Companion closest to the ad wins | 2.3.5.2 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "the companion of the ad is shown rather than that of its wrapper" |
-| `CustomClick` | 3.10.3 | Not supported | No use of it in `packages/ads/src` |
+| `CustomClick` | 3.10.3 | Not supported | Never sent. VAST requires support, but says an API may be needed to learn of such a click, and SIMID has none for it |
 | No supported media file, error 403 | 2.3.6.3 | Tested | [ads-vast-tracking.spec.ts](../e2e/ads-vast-tracking.spec.ts): "a VPAID-only ad reports error 403 and is passed over for the next ad of the pod" |
 | Media file that cannot play, error 405 | 2.3.6.3 | Tested | [ads-vast-tracking.spec.ts](../e2e/ads-vast-tracking.spec.ts): "an ad video that cannot play reports error 405, and the content plays" |
-| A missing media file is 401 | 2.3.6.3 | Not supported | Sent as 405: the browser does not say which of the two it was |
+| A missing media file is 401 | 2.3.6.3 | Not supported | Sent as 405: Chromium and WebKit do not say which of the two it was, only Firefox does. Run by hand |
 | Media file timeout, error 402 | 2.3.6.3 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "402: a media file that does not load in time" |
-| An `InteractiveCreativeFile` that cannot run is error 409; the video plays | 2.4.3 | **Broken** | The video plays, but no error is sent, for a missing SIMID file or an unknown framework. Run by hand |
+| An `InteractiveCreativeFile` that cannot run is error 409; the video plays | 2.4.3 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "409: a SIMID creative that is missing, and the video of the ad plays" |
 | SIMID creatives run with the video | 3.9.3 | Tested | [ads-delivery.spec.ts](../e2e/ads-delivery.spec.ts): "a creative can pause, resume and click through the ad" |
 | SIMID creatives can extend the ad | 3.9.3 | Tested | [ads-simid-duration.spec.ts](../e2e/ads-simid-duration.spec.ts): "the extender creative keeps the ad up past its media, then the ad ends" |
-| `interactiveStart` | 3.14.1 | Not supported | Never sent. VAST leaves the timing to the SIMID spec |
+| `interactiveStart` | 3.14.1 | Not supported | Never sent. VAST leaves the timing to the SIMID spec, which does not mention it |
 | VPAID | 2.4.3 | Not supported | On purpose: IAB has deprecated it |
 | Closed captions of the ad | 3.9.4 | Tested | [ads-formats.spec.ts](../e2e/ads-formats.spec.ts): "ad captions are attached to the ad video" |
 | `loaded`, before the impression | 3.14.1 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "loaded is sent, before the impression" |
@@ -91,12 +91,12 @@ Specs: [VMAP 1.0](https://iabtechlab.com/standards/video-multiple-ad-playlist-vm
 | `mute` only when the viewer did it | 3.14.1 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "an ad the browser only starts without sound reports no mute" |
 | `skip` and skip offsets | 3.8 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "a skip offset in percent unlocks the skip button there" |
 | `playerExpand`, `playerCollapse` | 3.14.1 | Tested | [ads-vast-tracking.spec.ts](../e2e/ads-vast-tracking.spec.ts): "entering and leaving fullscreen are tracked, in VAST 2/3 and VAST 4 terms" |
-| `rewind` | 3.14.1 | Not supported | The viewer cannot move within an ad |
+| `rewind` | 3.14.1 | Not supported | The viewer cannot move within an ad, unless `allowNativeControls` is on. From the code |
 | `closeLinear`, `notUsed`, `otherAdInteraction` | 3.14.1 | Not supported | Never sent; the last two are optional |
 | Macros in tracking URLs | 6 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "are replaced in tracking URLs" |
 | Macros the player has no value for become `-1` | 6.1 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "a macro the player has no value for becomes -1" |
-| Macros in ad tag URLs | 6.1 | **Broken** | Only `[CACHEBUSTING]` and `[TIMESTAMP]` are replaced; `[PAGEURL]`, `[VASTVERSIONS]`, `[BREAKPOSITION]` go out as written. Run by hand |
-| Which macros a player must fill in | 6 | Unknown | The list is on a separate IAB page that was not checked |
+| Macros in ad tag URLs | 6.1 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "what the player knows of itself is in the URL of the ad tag" |
+| Macros that are always required: `PAGEURL`, `OMIDPARTNER` with OMID, `LIMITADTRACKING` | 6 | Not supported | The first two are sent. A web page cannot know the last, so it is `-1`. From a copy of the list: IAB took its page down |
 | Icons show with the ad and are tracked | 2.3.7 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "an icon (AdChoices) is shown over the ad, and reported" |
 | Icons are not requested early | 2.3.7.2 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "the image of an icon is not requested before it is due" |
 | Icons of different programs do not overlap | 2.3.7.3 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "icons of different programs in the same corner do not overlap" |
@@ -109,20 +109,23 @@ Specs: [VMAP 1.0](https://iabtechlab.com/standards/video-multiple-ad-playlist-vm
 | `close` | 3.14.1 | Tested | [ads-vast-tracking.spec.ts](../e2e/ads-vast-tracking.spec.ts): "the close button removes the overlay, tracks close and leaves the content playing" |
 | Non-linear errors 502 and 503 | 2.3.6.3 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "503: a non-linear ad in no supported format" |
 | Non-linear ads that expand over the content | 3.12.1 | Tested | [ads-simid-nonlinear.spec.ts](../e2e/ads-simid-nonlinear.spec.ts): "expanding pauses the content and covers the video; collapsing resumes it" |
-| `adExpand`, `adCollapse` | 3.14.1 | **Broken** | Sent under the VAST 3 names `expand` and `collapse`, and as `playerExpand`, which is wrong here. From the code (`setExpand()` of vast-client), not run |
+| `adExpand`, `adCollapse` | 3.14.1 | Tested | [ads-simid-nonlinear.spec.ts](../e2e/ads-simid-nonlinear.spec.ts): "expanding pauses the content and covers the video; collapsing resumes it" |
 | `overlayViewDuration` | 3.14.1 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "overlayViewDuration says how long an overlay was up" |
 | `acceptInvitation`, `minimize` | 3.14.1 | Not supported | Never sent |
 | Scaling and expanded sizes of non-linear ads | 3.12.1 | Not supported | `scalable`, `maintainAspectRatio`, `expandedWidth` and `expandedHeight` are not read |
 | Companions show with the ad, are tracked and clickable | 3.13 | Tested | [ads-formats.spec.ts](../e2e/ads-formats.spec.ts): "a companion banner shows beside a linear ad and tracks its click" |
 | Companions go with their ad | 3.13 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "a companion is taken down with its ad" |
 | `required="all"` and `"none"` | 3.13 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "required="all": an ad whose companion cannot be shown is an error, and does not play" |
-| Companion `AltText` | 3.13.2 | **Broken** | The image has no `alt`. Run by hand |
-| Errors 601, 603, 604 of companions | 2.3.6.3 | **Broken** | Never sent; only 602 is. From the code |
+| Companion `AltText` | 3.13.2 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "the image of a companion has the AltText" |
+| Errors 601, 603, 604 of companions | 2.3.6.3 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "603: a companion that cannot be loaded, and the ad plays" |
 | `renderingMode="end-card"` | 3.13.1 | Not supported | Shown beside the ad like any other. VAST leaves supported modes to the player |
-| `adSlotId`, best-fitting companion size | 3.13.1 | Not supported | Not read |
+| `adSlotId` | 3.13.1 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "companionSlots: each goes to its adSlotId, and 601 is one too wide for it" |
+| Best-fitting companion size | 3.13.1 | Not supported | All that fit are shown |
 | Verification scripts run through OMID | 3.17 | Tested | [ads-omid.spec.ts](../e2e/ads-omid.spec.ts): "an ad is reported to the SDK from session start to finish" |
-| A script that is not run is reported, reason 2, for the ad and its wrappers | 3.17.4 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "VAST — a verification script that is not run is reported, with reason 2" |
-| Reasons 1 (refused) and 3 (failed to load) | 3.17.4 | Unknown | The player only sends reason 2. Whether the OMID SDK sends reason 3 itself was not checked |
+| Without OMID on the page, a script is reported as not run, reason 2, for the ad and its wrappers | 3.17.4 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "VAST — a verification script that is not run is reported, with reason 2" |
+| With OMID on the page, a script it cannot run is reported, reason 2 | 3.17.4 | Tested | [ads-omid.spec.ts](../e2e/ads-omid.spec.ts): "a verification is reported as not run (2) when ${what}" |
+| Reason 1 (refused) | 3.17.4 | Not supported | Never needed: the player refuses no vendor |
+| Reason 3 (failed to load) | 3.17.4 | Not supported | The OMID service loads the scripts, its client does not tell the player of a failure, and it is not given the address to report one to. From the source of the client |
 | OMID for non-linear ads | 3.17 | Not supported | Reported as not run: covered by `ads-iab.spec.ts` |
 | `ViewableImpression` | 3.5 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "an ad on screen is reported as Viewable" |
 | `BlockedAdCategories`, error 205 | 3.19.2 | Tested | [ads-iab.spec.ts](../e2e/ads-iab.spec.ts): "an ad of a category its wrapper blocks does not play (205)" |
@@ -152,7 +155,7 @@ What the browser does without the player, such as decoding and buffering, is lef
 | `play()` is rejected with `AbortError` when `pause()` or a new source interrupts it | 4.8.11.8 | Not supported | On purpose, it resolves: `core.player.play.test.ts`, "does not reject when a pause or a new source interrupts it" |
 | `play()` at the end starts over | 4.8.11.8 | Tested | [media-hls.spec.ts](../e2e/media-hls.spec.ts): "a seek past the end ends the stream, and play starts it over" |
 | Events once each, in order | 4.8.11.16 | Tested | [media-html.spec.ts](../e2e/media-html.spec.ts): "the player reports what the element does, once and in the same order" |
-| `loadeddata`, `canplay`, `canplaythrough`, `progress`, `suspend`, `emptied`, `resize` on the player | 4.8.11.16 | Not supported | Only on the element. Run by hand |
+| `loadeddata`, `canplay`, `canplaythrough`, `progress`, `suspend`, `emptied`, `resize` on the player | 4.8.11.16 | Tested | [media-html.spec.ts](../e2e/media-html.spec.ts): "how the loading goes is told by the player as by the element" |
 | `duration`, and `Infinity` for live | 4.8.11.6 | Tested | [media-hls.spec.ts](../e2e/media-hls.spec.ts): "an EVENT playlist is live until EXT-X-ENDLIST, then has a duration and an end" |
 | Seeks past either end stop there | 4.8.11.9 | Tested | [media-html.spec.ts](../e2e/media-html.spec.ts): "a seek past either end stops at that end" |
 | A seek while paused stays paused | 4.8.11.9 | Tested | [media-hls.spec.ts](../e2e/media-hls.spec.ts): "a seek while paused shows the new position, and stays paused" |
@@ -188,8 +191,9 @@ The tests use a stand-in for the API. Rows marked † were also checked on the r
 | `getAvailablePlaybackRates` | Speed | Not supported | The menu may offer speeds the video does not have; the real one is then shown |
 | `setSize` | Size | Not supported | The iframe fills the player by CSS |
 | A player of at least 200 by 200 px | Requirements | Not supported | Left to the page; not checked or warned about |
-| Playlists, `list`, `listType`, `playlist` | Lists | Not supported | Such URLs are left to the next source |
-| Previous, next, shuffle | Lists | Not supported | No playlists |
+| Playlists, `list`, `listType`, `playlist` | Lists | Tested | [youtube-api.spec.ts](../e2e/youtube-api.spec.ts): "its videos play one after the other, and the end comes after the last" |
+| Previous, next, a video by its place | Lists | Tested | [youtube-api.spec.ts](../e2e/youtube-api.spec.ts): "nextVideo() and previousVideo() go through them, from its start" |
+| Shuffle | Lists | Not supported | No option for it |
 | `getVideoLoadedFraction` | Status | Not supported | The progress bar shows no buffered part |
 | `onError` 2, 5, 100, 101, 150 | Events | Tested | [youtube-api.spec.ts](../e2e/youtube-api.spec.ts): "error ${code} is reported, and the player offers to play again" |
 | `onError` 153 | Events | Tested | [youtube-api.spec.ts](../e2e/youtube-api.spec.ts): "error 153, sent when YouTube cannot identify the page, is reported" |
@@ -202,6 +206,6 @@ The tests use a stand-in for the API. Rows marked † were also checked on the r
 | `loop` attribute † | Parameters | Tested | [youtube-api.spec.ts](../e2e/youtube-api.spec.ts): "a video with the loop attribute starts over at its end" |
 | `hl`, `cc_lang_pref` in a link | Parameters | Tested | [youtube.lifecycle.test.ts](../packages/youtube/__tests__/youtube.lifecycle.test.ts): "asks for interface language es and captions in fr" |
 | `loop=1`, `autoplay` in a link | Parameters | Not supported | Use the `loop` and `autoplay` attributes of the `<video>` element |
-| `origin` is sent † | Parameters | Works | YouTube's API adds it itself, so the stand-in cannot test it. Run by hand |
+| `origin` is sent † | Parameters | Tested | [youtube-api.spec.ts](../e2e/youtube-api.spec.ts): "YouTube is told the origin of the page" |
 | Privacy-enhanced host | Parameters | Tested | [youtube-api.spec.ts](../e2e/youtube-api.spec.ts): "noCookie uses the privacy-enhanced host" |
 | Captions: list, choose, turn off | Undocumented | Tested | [youtube.lifecycle.test.ts](../packages/youtube/__tests__/youtube.lifecycle.test.ts): "can each be selected, and the choice is remembered" |
