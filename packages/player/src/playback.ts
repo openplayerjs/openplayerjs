@@ -1,5 +1,5 @@
 import type { Core, MediaSurface } from '@openplayerjs/core';
-import { getOverlayManager } from '@openplayerjs/core';
+import { getOverlayManager, getPlaybackHold } from '@openplayerjs/core';
 
 export function getActiveMedia(core: Core): MediaSurface {
   try {
@@ -19,6 +19,12 @@ export function isActivePlaying(core: Core): boolean {
   const playing = getOverlayManager(core).active?.playing;
   if (playing !== undefined) return playing;
   const media = getActiveMedia(core);
+  // Content that waits for an ad to load is paused, whatever was asked for.
+  const held = media === core.surface ? getPlaybackHold(core) : undefined;
+  if (held !== undefined) return held;
+  // Browsers can leave a source that failed as not paused. What HLS had buffered still plays, though.
+  const { error, readyState } = core.media;
+  if (media === core.surface && core.state.current === 'error' && (error || readyState < 3)) return false;
   return !media.paused && !media.ended;
 }
 

@@ -81,7 +81,7 @@ Pass options as the second argument to `new Core(...)`:
 | `startVolume`       | `number`         | `1`     | Initial volume from `0` to `1`                                                                                                                                                |
 | `startPlaybackRate` | `number`         | `1`     | Initial playback speed (`1` = normal, `2` = double, `0.5` = half)                                                                                                             |
 | `duration`          | `number`         | `0`     | Override the detected duration. Use `Infinity` for live streams                                                                                                               |
-| `sourceFallback`    | `boolean`        | `false` | When `true`, automatically try the next `<source>` element when the current one fails. The `error` event still fires per failure; the `source:fallback` event tracks progress |
+| `sourceFallback`    | `boolean`        | `true`  | When `true`, automatically try the next `<source>` element when the current one fails. The `error` event still fires per failure; the `source:fallback` event tracks progress |
 
 ---
 
@@ -96,7 +96,7 @@ Pass options as the second argument to `new Core(...)`:
 | `events`           | `EventBus`            | The internal event bus (use `core.on(...)` for most cases)                     |
 | `state`            | `StateManager`        | Current playback state (`'idle'`, `'loading'`, `'playing'`, `'paused'`, etc.)  |
 | `isLive`           | `boolean`             | `true` when `duration` is `Infinity` or the engine signals a live stream       |
-| `src`              | `string \| undefined` | Get or set the active media URL                                                |
+| `src`              | `string \| undefined` | Get or set the active media URL. An empty value unloads the media              |
 | `volume`           | `number`              | Current volume (`0`–`1`)                                                       |
 | `muted`            | `boolean`             | Whether the player is currently muted                                          |
 | `playbackRate`     | `number`              | Current playback speed multiplier                                              |
@@ -108,20 +108,20 @@ Pass options as the second argument to `new Core(...)`:
 
 ### Methods
 
-| Method                     | Signature                              | Description                                                                                            |
-| -------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `on`                       | `on(event, callback) => () => void`    | Subscribe to a player event. Returns an unsubscribe function                                           |
-| `emit`                     | `emit(event, payload?)`                | Emit an event on the player bus (also calls `onEvent` on all non-engine plugins)                       |
-| `play`                     | `async play() => Promise<void>`        | Start or resume playback. Resolves once the browser begins rendering frames                            |
-| `pause`                    | `pause()`                              | Pause playback                                                                                         |
-| `load`                     | `load()`                               | Re-read `<source>` tags, pick the right engine, and begin loading the media                            |
-| `destroy`                  | `destroy()`                            | Remove all event listeners, destroy all plugins, and restore the original media element                |
-| `registerPlugin`           | `registerPlugin(plugin)`               | Register a plugin or engine after the player was constructed                                           |
-| `getPlugin`                | `getPlugin<T>(name) => T \| undefined` | Retrieve a registered plugin instance by its `name` property                                           |
-| `addCaptions`              | `addCaptions(args)`                    | Append a `<track>` element to the media tag at runtime                                                 |
-| `extend`                   | `extend(properties)`                   | Mix extra properties into the player instance (used internally by `extendControls`, `extendAds`, etc.) |
-| `whenReady`                | `async whenReady() => Promise<void>`   | Resolves when the engine has parsed enough metadata to start playback                                  |
-| `determineAutoplaySupport` | `async determineAutoplaySupport()`     | Probe the browser for autoplay capabilities and update `canAutoplay` / `canAutoplayMuted`              |
+| Method                     | Signature                              | Description                                                                                                                                     |
+| -------------------------- | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `on`                       | `on(event, callback) => () => void`    | Subscribe to a player event. Returns an unsubscribe function                                                                                    |
+| `emit`                     | `emit(event, payload?)`                | Emit an event on the player bus (also calls `onEvent` on all non-engine plugins)                                                                |
+| `play`                     | `async play() => Promise<void>`        | Start or resume playback, trying a file that failed to load again. Resolves once the media plays; rejects when it cannot be played, or with `NotAllowedError` when the browser blocks it |
+| `pause`                    | `pause()`                              | Pause playback                                                                                                                                  |
+| `load`                     | `load()`                               | Re-read `<source>` tags, pick the right engine, and begin loading the media                                                                     |
+| `destroy`                  | `destroy()`                            | Remove all event listeners, destroy all plugins, and give the media element back with its source                                                        |
+| `registerPlugin`           | `registerPlugin(plugin)`               | Register a plugin or engine after the player was constructed                                                                                    |
+| `getPlugin`                | `getPlugin<T>(name) => T \| undefined` | Retrieve a registered plugin instance by its `name` property                                                                                    |
+| `addCaptions`              | `addCaptions(args)`                    | Append a `<track>` element to the media tag at runtime                                                                                          |
+| `extend`                   | `extend(properties)`                   | Mix extra properties into the player instance (used internally by `extendControls`, `extendAds`, etc.)                                          |
+| `whenReady`                | `async whenReady() => Promise<void>`   | Resolves when the engine has parsed enough metadata to start playback                                                                           |
+| `determineAutoplaySupport` | `async determineAutoplaySupport()`     | Probe the browser for autoplay capabilities and update `canAutoplay` / `canAutoplayMuted`. With `preload="none"`, it does not load the media    |
 
 ## Adding captions at runtime
 
@@ -173,7 +173,7 @@ core.on('error', (err) => console.error('media error', err));
 | `volumechange`         | —                                  | Volume or mute state changed                                                                                   |
 | `ratechange`           | —                                  | Playback rate changed                                                                                          |
 | `error`                | `MediaError \| null`               | A media error occurred (fires per source failure; state becomes `'error'` only when all sources are exhausted) |
-| `source:set`           | `string`                           | A new source URL was set on the player                                                                         |
+| `source:set`           | `string`                           | A new source URL was set on the player, or `''` when it was cleared                                            |
 | `source:fallback`      | `{ failed: string; next: string }` | A source failed and the player is trying the next one (requires `sourceFallback: true`)                        |
 | `player:interacted`    | —                                  | The user interacted with the page for the first time                                                           |
 | `player:destroy`       | —                                  | The player is about to be destroyed                                                                            |
@@ -223,7 +223,7 @@ export class AnalyticsPlugin implements PlayerPlugin {
   name = 'analytics';
   version = '1.0.0';
 
-  setup({ player, events, on }: PluginContext) {
+  setup({ core, on }: PluginContext) {
     // `on` is a shorthand for events.on(...) that cleans up automatically
     on('playing', () => {
       sendAnalyticsEvent('video_play', { currentTime: core.media.currentTime });
@@ -242,25 +242,40 @@ const core = new Core(video, {
 
 ### PluginContext properties
 
-| Property  | Type                                     | Description                                                     |
-| --------- | ---------------------------------------- | --------------------------------------------------------------- |
-| `player`  | `Player`                                 | The player instance                                             |
-| `media`   | `HTMLMediaElement`                       | The underlying `<video>` / `<audio>` element                    |
-| `events`  | `EventBus`                               | The shared event bus                                            |
-| `state`   | `StateManager`                           | Current playback state machine                                  |
-| `leases`  | `Lease`                                  | Playback lease management (used by ads)                         |
-| `dispose` | `DisposableStore`                        | Tracks cleanup functions; all entries run on `plugin.dispose()` |
-| `add`     | `(fn) => void`                           | Register a teardown function in the disposable store            |
-| `on`      | `(event, cb) => void`                    | Subscribe to an event and auto-unsubscribe on dispose           |
-| `listen`  | `(target, type, handler, opts?) => void` | Add a DOM `addEventListener` that auto-removes on dispose       |
+| Property  | Type                                     | Description                                                   |
+| --------- | ---------------------------------------- | ------------------------------------------------------------- |
+| `core`    | `Core`                                   | The player instance                                           |
+| `media`   | `HTMLMediaElement`                       | The underlying `<video>` / `<audio>` element                  |
+| `events`  | `EventBus`                               | The shared event bus                                          |
+| `state`   | `StateManager`                           | Current playback state machine                                |
+| `leases`  | `Lease`                                  | Playback lease management (used by ads)                       |
+| `dispose` | `DisposableStore`                        | Tracks cleanup functions; all entries run on `core.destroy()` |
+| `add`     | `(fn) => void`                           | Register a teardown function in the disposable store          |
+| `on`      | `(event, cb) => void`                    | Subscribe to an event and auto-unsubscribe on dispose         |
+| `listen`  | `(target, type, handler, opts?) => void` | Add a DOM `addEventListener` that auto-removes on dispose     |
+
+### Holding playback while a plugin loads something
+
+A plugin that keeps the media paused until something else has loaded (as the ads plugin does for a pre-roll) can tell the UI whether playback goes on afterwards, so that the play button shows it:
+
+```ts
+import { setPlaybackHold } from '@openplayerjs/core';
+
+// `undefined` while nothing is held, else whether it plays once loaded.
+ctx.dispose.add(setPlaybackHold(ctx.core, () => (loading ? !pausedByViewer : undefined)));
+```
+
+`getPlaybackHold(core)` reads it, for custom controls.
 
 ### Plugin lifecycle hooks
 
-| Hook                      | When it runs                                                      |
-| ------------------------- | ----------------------------------------------------------------- |
-| `setup(ctx)`              | Called once when the plugin is registered, before any media loads |
-| `onEvent(event, payload)` | Called after every event emitted on the player bus (optional)     |
-| `dispose()`               | Called when the player is destroyed or the plugin is unregistered |
+| Hook                      | When it runs                                                                                      |
+| ------------------------- | ------------------------------------------------------------------------------------------------- |
+| `setup(ctx)`              | Called once when the plugin is registered, before any media loads                                 |
+| `onEvent(event, payload)` | Called after every event emitted on the player bus, `timeupdate` included (optional)              |
+| `destroy()`               | Called when the player is destroyed, after everything in the disposable store has been cleaned up |
+
+An error thrown by a hook or by an event listener does not interrupt the player or other plugins. It is reported to `window.onerror` instead.
 
 ---
 

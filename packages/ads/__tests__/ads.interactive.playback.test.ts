@@ -876,6 +876,59 @@ describe('SIMID: the creative changes the ad duration', () => {
       expect(ad.seen).toContain('ads:allAdsCompleted');
     });
 
+    describe('between the end of the media and its `ended` event', () => {
+      async function endingAd(duration: number, config = {}) {
+        const ad = await extendedAd(duration, config);
+        const states: string[] = [];
+        ad.bus.on('ads:pause', () => states.push('pause'));
+        ad.bus.on('ads:resume', () => states.push('resume'));
+        ad.fire('playing');
+        ad.playTo(30);
+        Object.defineProperty(ad.video, 'ended', { value: true, configurable: true });
+        return { ...ad, states };
+      }
+
+      test('a pause by the viewer holds the ad paused', async () => {
+        const ad = await endingAd(45, { simidMaxExtension: 15 });
+
+        ad.bus.emit('cmd:pause');
+        ad.fire('ended');
+        await elapse(60_000);
+
+        expect(ad.states).toEqual(['pause']);
+        expect(ad.overlay()).toMatchObject({ value: 15, playing: false });
+        expect(ad.seen).not.toContain('ads:allAdsCompleted');
+      });
+
+      test('a pause by the creative holds the ad paused, until simidMaxExtension', async () => {
+        const ad = await endingAd(-2, { simidMaxExtension: 3 });
+
+        await ad.fromCreative(SIMID_CREATIVE.REQUEST_PAUSE);
+        ad.fire('ended');
+        await elapse(2000);
+        expect(ad.states).toEqual(['pause']);
+        expect(ad.seen).not.toContain('ads:allAdsCompleted');
+
+        await elapse(1000);
+        await elapse(500);
+        expect(stopCodes(ad)).toEqual([3]);
+        expect(ad.seen).toContain('ads:allAdsCompleted');
+      });
+
+      test('a play after the pause takes it back', async () => {
+        const ad = await endingAd(45);
+
+        ad.bus.emit('cmd:pause');
+        ad.bus.emit('cmd:play');
+        ad.fire('ended');
+        await elapse(15_000);
+        await elapse(500);
+
+        expect(ad.states).toEqual([]);
+        expect(ad.seen).toContain('ads:allAdsCompleted');
+      });
+    });
+
     test('tells the player UI whether the held ad is running', async () => {
       const ad = await extendedAd(45);
       const states: string[] = [];

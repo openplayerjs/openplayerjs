@@ -152,8 +152,6 @@ export class ProgressControl extends BaseControl {
         }
       }
 
-      this.repaint = updateUI;
-
       if (this.activeOverlay) setSeekEnabled(this.activeOverlay.canSeek);
       else setSeekEnabled(!core.isLive && core.surface?.duration !== Infinity);
 
@@ -176,6 +174,8 @@ export class ProgressControl extends BaseControl {
       played.value = !d ? 0 : mode === 'countdown' ? ((d - v) / d) * 100 : (v / d) * 100;
       updateBuffer();
     };
+
+    this.repaint = updateUI;
 
     /** Until then the slider has the browser's default range, which says nothing about the media. */
     const isDurationKnown = () => {
@@ -300,6 +300,8 @@ export class ProgressControl extends BaseControl {
 
     this.onPlayer('durationchange', updateUI);
     this.onPlayer('timeupdate', updateUI);
+    // The media is emptied right after this event. Nothing follows when the source was cleared.
+    this.onPlayer('source:set', () => queueMicrotask(updateUI));
     this.listen(core.media, 'progress', updateBuffer);
 
     this.onPlayer('seeked', () => {

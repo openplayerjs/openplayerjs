@@ -107,6 +107,26 @@ describe('Player core', () => {
     ]);
   });
 
+  test.each([
+    ['is not sought when it is where it was left', 6, []],
+    ['goes to the position set meanwhile', 2, [2]],
+  ])('content given back by a plugin %s', async (_what, position, expected) => {
+    const p = makeCore();
+    Object.defineProperty(p.media, 'currentTime', { value: 6, writable: true, configurable: true });
+    p.events.emit('timeupdate');
+    p.leases.acquire('playback', 'ads');
+    if (position !== 6) p.currentTime = position;
+    // No engine here: the media stays where it is.
+    await Promise.resolve();
+    const seeks: number[] = [];
+    p.events.on('cmd:seek', (t: number) => seeks.push(t));
+
+    p.leases.release('playback', 'ads');
+    await Promise.resolve();
+
+    expect(seeks).toEqual(expected);
+  });
+
   test('media sync updates cached fields from events', () => {
     const p = makeCore();
 

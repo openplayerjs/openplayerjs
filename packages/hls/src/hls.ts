@@ -123,6 +123,8 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
   private cueStarts: Record<'dateRange' | 'cueOut', number[]> = { dateRange: [], cueOut: [] };
   /** The content was playing when last heard of. Loading a new resource pauses a `<video>` without a `pause` event. */
   private wantsPlay = false;
+  /** hls.js gave up after a network error, and nothing has asked it to go on. */
+  private networkFailed = false;
   /** Position of the last decode error that was recovered from. */
   private decodeErrorAt: number | null = null;
   /** Loading goes on while paused, until the seek under way has its frame. */
@@ -556,6 +558,7 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
       });
     }
 
+    if (!autoStartLoad) this.ignoreStaleSeeks(ctx.media);
     this.adapter.loadSource(ctx.activeSource?.src || '');
     this.adapter.attachMedia(ctx.media);
 
@@ -588,14 +591,23 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
     this.addMediaListener(ctx.media, 'timeupdate', trackPosition);
     this.addMediaListener(ctx.media, 'seeking', trackPosition);
     this.addMediaListener(ctx.media, 'playing', () => this.watchFrozenClock(ctx.media));
+    // The buffer outlasted the failure. The network may be back by now.
+    this.addMediaListener(ctx.media, 'waiting', () => this.retryNetwork(ctx));
 
+    // As with native media, a pause before there is anything to play calls `autoplay` off.
+    let pausedMeanwhile = false;
     this.commands.push(
       ctx.events.on('cmd:startLoad', () => {
         this.maybeStartLoad(autoStartLoad);
       }),
+      ctx.events.on('cmd:play', () => {
+        pausedMeanwhile = false;
+        this.retryNetwork(ctx);
+      }),
       // While a source reloads the `<video>` is paused already, so this fires no `pause`.
       ctx.events.on('cmd:pause', () => {
         this.wantsPlay = false;
+        pausedMeanwhile = true;
       })
     );
 
@@ -608,19 +620,19 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
         return;
       }
       attached = true;
-      if (ctx.media.autoplay && this.canHandlePlayback(ctx)) this.autoplay(ctx);
+      if (ctx.media.autoplay && !pausedMeanwhile && this.canHandlePlayback(ctx)) this.autoplay(ctx);
     });
     // LEVEL_LOADED fires once per level load — keep `core.isLive` in sync.
     // Duration itself reaches the player via the native `durationchange` event
     // (bridged by bindMediaEvents) which updates `core.duration`.
     this.onAdapterEvent(this.HlsClass.Events.LEVEL_LOADED, (_: unknown, { details }: LevelLoadedData) => {
-      ctx.core.isLive = details.live;
+      this.setLive(ctx, details.live);
     });
     // LEVEL_UPDATED fires on every playlist refresh (frequent on live streams).
     // Keep its work minimal: only sync isLive and process EXT-X-DATERANGE SCTE-35
     // cues for the hybrid ad strategy.
     this.onAdapterEvent(this.HlsClass.Events.LEVEL_UPDATED, (_, { details }: LevelUpdatedData) => {
-      ctx.core.isLive = details.live;
+      this.setLive(ctx, details.live);
       if (this.onCue && details) this.emitScteCues(details);
     });
     this.core = ctx.core;
@@ -635,7 +647,8 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
           case this.HlsClass.ErrorTypes.NETWORK_ERROR:
             // hls.js has exhausted its retries (manifestLoadPolicy, playlistLoadPolicy,
             // fragLoadPolicy). Restarting here could loop; report it and leave the adapter
-            // alive so an integrator can still call startLoad().
+            // alive so that the next play() can go on, or an integrator call startLoad().
+            this.networkFailed = true;
             this.reportFailure(ctx);
             break;
           default:
@@ -646,6 +659,25 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
         }
       }
     });
+  }
+
+  /** hls.js loads nothing more after a fatal network error. Goes on from there, once per failure. */
+  private retryNetwork(ctx: MediaEngineContext): void {
+    const { adapter } = this;
+    if (!this.networkFailed || !adapter || !this.canHandlePlayback(ctx)) return;
+    this.networkFailed = false;
+    // Leaves the error state. A `<video>` that was not paused fires no event for this play().
+    ctx.events.emit('waiting');
+    if (!adapter.levels?.length) adapter.loadSource(ctx.activeSource?.src || '');
+    this.startedLoad = true;
+    adapter.startLoad();
+  }
+
+  private setLive({ core, media, events }: MediaEngineContext, live: boolean): void {
+    const changed = core.isLive !== live;
+    core.isLive = live;
+    // With `preload="none"` no media follows yet, and the UI would offer to seek a live stream until it plays.
+    if (changed && media.readyState === 0) events.emit('durationchange');
   }
 
   /** Tries the next media error recovery step. False once both were used up. */
@@ -715,6 +747,20 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
       if (currentTime >= buffered.start(i) && currentTime < buffered.end(i)) return false;
     }
     return true;
+  }
+
+  /**
+   * WebKit's own HLS player opens the source first, and its events can arrive once hls.js has the emptied `<video>`.
+   * hls.js would take their 0 for the position and never start its interstitial schedule, and the engine would load
+   * despite `preload="none"`.
+   */
+  private ignoreStaleSeeks(media: HTMLMediaElement): void {
+    const ignore = (e: Event) => {
+      if (!this.startedLoad && media.readyState === 0) e.stopImmediatePropagation();
+    };
+    for (const type of ['seeking', 'seeked', 'timeupdate']) {
+      this.addMediaListener(media, type, ignore, { capture: true });
+    }
   }
 
   /** Loads while paused, until `seeked`. */
@@ -847,6 +893,7 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
     this.seenCueIds.clear();
     this.cueStarts = { dateRange: [], cueOut: [] };
     this.wantsPlay = false;
+    this.networkFailed = false;
     this.decodeErrorAt = null;
     this.loadingSeek = false;
     this.position = 0;

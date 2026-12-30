@@ -411,6 +411,8 @@ export type PodAd = {
 export type XmlNonLinearItem = {
   nonLinear: VastParsed;
   companions?: VastParsed[];
+  /** The `<NonLinearAds>` it is in: elements that share one are alternatives. */
+  creative?: Node | null;
 };
 
 export type AdVerification = {

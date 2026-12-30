@@ -73,7 +73,7 @@ export class CaptionManager {
             kind: 'captions' as const,
             srclang: String(f.language || f.fileLanguage || ''),
             label: String(f.fileLanguage || f.language || ''),
-            type: String(f.fileType || ''),
+            type: String(f.type || f.fileType || ''),
           }))
           .filter((x: CaptionResource) => !!x.src);
       }
@@ -86,9 +86,7 @@ export class CaptionManager {
 
   attachAdCaptionTracks(adVideo: HTMLVideoElement, mediaFileRaw: unknown, creative?: unknown): HTMLTrackElement[] {
     const captions = this.ensureRawCaptions(mediaFileRaw, creative);
-    const vtt = captions.filter(
-      (c) => (c.type || '').toLowerCase().includes('vtt') || c.src.toLowerCase().endsWith('.vtt')
-    );
+    const vtt = captions.filter((c) => (c.type || '').toLowerCase().includes('vtt') || /\.vtt(?:[?#]|$)/i.test(c.src));
 
     const created: HTMLTrackElement[] = [];
     for (const c of vtt) {

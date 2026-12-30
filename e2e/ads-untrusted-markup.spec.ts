@@ -25,9 +25,11 @@ test.describe('Ads — script in an ad tag', () => {
     await openPlayer(page, preroll);
     await page.click(sel.play);
 
-    await waitForAdEvent(page, 'ads:ad:start');
+    // Nothing else in the ad can be shown.
+    await waitForAdEvent(page, 'ads:error');
     await page.waitForTimeout(500);
     expect(await page.evaluate(ran)).toBe(false);
+    await expect(page.locator('.op-ads iframe')).toHaveCount(0);
   });
 
   test('SVG is stripped from an HTML resource', async ({ page }) => {

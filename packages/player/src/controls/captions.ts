@@ -126,7 +126,8 @@ export class CaptionsControl extends BaseControl {
       const provider = getProvider();
       const nativeTracks = listNativeTracks(core.media);
       const providerTracks = provider?.getTracks() ?? [];
-      const hasTracks = nativeTracks.length > 0 || providerTracks.length > 0;
+      // With a provider, the button and the menu only turn on its tracks.
+      const hasTracks = (provider ? providerTracks : nativeTracks).length > 0;
       this.button.style.display = hasTracks ? '' : 'none';
 
       const on = provider ? provider.getActiveTrack() !== null : getShowingIndex(nativeTracks) !== 'off';

@@ -373,3 +373,43 @@ describe('HlsMediaEngine: a clock that never starts (WebKit)', () => {
     expect(t.seeks).toEqual([]);
   });
 });
+
+describe('HlsMediaEngine: live state before any media', () => {
+  const level = (live: boolean) => ({ details: { live } });
+
+  function setup(readyState: number) {
+    const engine = new HlsMediaEngine();
+    const ctx = createTestMediaEngineContext({ preload: 'none' });
+    Object.defineProperty(ctx.media, 'readyState', { value: readyState, configurable: true });
+    const seen: boolean[] = [];
+    ctx.events.on('durationchange', () => seen.push(ctx.core.isLive));
+    engine.attach(ctx);
+    return {
+      seen,
+      load: (live: boolean, event: string = E.LEVEL_LOADED) =>
+        engine.getAdapter<HlsMockWithEmit>()!.emit(event, null, level(live)),
+    };
+  }
+
+  test('a live stream is announced once, after `isLive` is set', () => {
+    const t = setup(0);
+    t.load(true);
+    t.load(true);
+    expect(t.seen).toEqual([true]);
+  });
+
+  test('also when LEVEL_UPDATED comes first, as in hls.js', () => {
+    const t = setup(0);
+    t.load(true, E.LEVEL_UPDATED);
+    t.load(true);
+    expect(t.seen).toEqual([true]);
+  });
+
+  test('nothing is announced for on-demand streams, or once there is media', () => {
+    const vod = setup(0);
+    vod.load(false);
+    const loaded = setup(1);
+    loaded.load(true);
+    expect([...vod.seen, ...loaded.seen]).toEqual([]);
+  });
+});

@@ -561,7 +561,7 @@ All fields are optional. When provided under `csai`, these override the flat equ
 | `userId`                  | `string \| (() => string \| Promise<string>)`                 | —                                  | Fills `{USER_ID}`, else appended as `ppid`                                                                                                                                                |
 | `adTagResolver`           | `(ctx: AdTagResolverContext) => string \| Promise<string>`    | —                                  | Returns the tag URL to fetch; `''` skips the request                                                                                                                                      |
 | `adBlockerFallback`       | `{ mode: 'skip' \| 'ssai' \| 'custom', breaks? }`             | —                                  | What to do when a VAST or VMAP request is blocked. See [Ad-blocker fallback](#ad-blocker-fallback)                                                                                        |
-| `adRequestTimeout`        | `number` (ms)                                                 | `8000`                             | How long to wait for a VAST tag (wrappers included) or VMAP response; `ads:error` with `reason: 'timeout'`. `0`: no limit                                                                 |
+| `adRequestTimeout`        | `number` (ms)                                                 | `8000`                             | How long to wait for a VAST tag (wrappers included) or VMAP response, and for the ad tag hooks; `ads:error` with `reason: 'timeout'`. `0`: no limit                                       |
 | `mediaLoadTimeout`        | `number` (ms)                                                 | `8000`                             | How long an ad's media file may take to load before it is abandoned with VAST error 402. `0`: no limit                                                                                    |
 | `seekPastMidrolls`        | `'all' \| 'last'`                                             | `'all'`                            | Mid-rolls the viewer seeks or starts past: play every one, or only the latest (the others are marked played)                                                                              |
 | `nonLinearMaxDuration`    | `number` (s)                                                  | `30`                               | Longest a non-linear ad stays up when its tag suggests longer                                                                                                                             |
@@ -688,6 +688,23 @@ core.on('ads:error', ({ reason, error }) => {
 ```
 
 > **`adsPlugin.bus`** wraps the same shared EventBus and accepts the same event names. It is available for backward compatibility but `core.on()` is the preferred API.
+
+### `ended` means the content ended
+
+A linear ad does not emit `ended` on the player's event bus, so `core.on('ended', …)` fires only for the content. For the
+end of an ad or of its break, use `ads:ad:end` and `ads:break:end`:
+
+```ts
+core.on('ads:break:end', ({ kind }) => {
+  if (kind === 'postroll') showRecommendations();
+});
+```
+
+### Pausing while an ad loads
+
+A pause made while an ad loads is kept: the ad starts paused, without an impression, until the viewer plays it. If no ad comes, the content stays paused. Playing again before the ad has loaded takes the pause back, so each click on the play button flips what will happen. `core.pause()` always pauses, however many times it is called.
+
+While a post-roll loads the content has ended, so the play button offers to replay it. `core.pause()` makes the post-roll start paused.
 
 ### Event reference
 

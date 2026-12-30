@@ -1,5 +1,6 @@
 import type { EventBus, Listener } from '../core/events';
 import type { MediaEngineContext, MediaSource } from '../core/media';
+import { setPlayFailure, setPlayResult } from '../core/play-result';
 import type { MediaSurface } from '../core/surface';
 import { bridgeSurfaceEvents } from '../core/surface';
 
@@ -164,7 +165,7 @@ export abstract class BaseMediaEngine {
     this.commands.push(
       events.on('cmd:play', () => {
         if (!this.canHandlePlayback(ctx)) return;
-        this.playImpl(ctx.surface);
+        this.playImpl(ctx);
       })
     );
 
@@ -181,12 +182,11 @@ export abstract class BaseMediaEngine {
     surface.currentTime = time;
   }
 
-  private playImpl(surface: MediaSurface): void {
-    const maybePromise = surface.play();
-    if (maybePromise && typeof (maybePromise as Promise<void>).catch === 'function') {
-      void (maybePromise as Promise<void>).catch(() => {
-        // ignore
-      });
+  private playImpl(ctx: MediaEngineContext): void {
+    try {
+      setPlayResult(ctx.core, ctx.surface.play());
+    } catch (e) {
+      setPlayFailure(ctx.core, e);
     }
   }
 

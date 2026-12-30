@@ -560,6 +560,18 @@
 .op-controls__volume--container {
     align-items: center;
     display: flex;
+    min-width: 0;
+}
+/* In a narrow player the slider gives way, or the last buttons would end up outside. */
+.op-controls-layer__top > :has(.op-controls__volume),
+.op-controls-layer__center > :has(.op-controls__volume),
+.op-controls-layer__bottom > :has(.op-controls__volume) {
+    flex-shrink: 1;
+}
+.op-controls__left > :not(.op-controls__volume--container),
+.op-controls__right > :not(.op-controls__volume--container),
+.op-controls__mute {
+    flex-shrink: 0;
 }
 .op-controls__volume {
     margin-inline: 10px;
@@ -657,7 +669,7 @@
     bottom: 48px;
     color: #fff;
     font-size: 0.85em;
-    overflow: hidden;
+    overflow: hidden auto;
     position: absolute;
     right: 5px;
     text-shadow: 0 0 2px rgba(0, 0, 0, 0.5);

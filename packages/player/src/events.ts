@@ -1,5 +1,5 @@
 import type { Core } from '@openplayerjs/core';
-import { EVENT_OPTIONS, getOverlayManager } from '@openplayerjs/core';
+import { EVENT_OPTIONS, getOverlayManager, getPlaybackHold } from '@openplayerjs/core';
 import { resolveUIConfig } from './configuration';
 import { exitFullscreen, getFullscreenElement, requestFullscreen } from './fullscreen';
 import type { CenterOverlayBindings } from './overlay';
@@ -81,13 +81,16 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
   const seekBy = (delta: number, e: KeyboardEvent) =>
     seek(Math.max(0, Math.min(core.duration, core.currentTime + delta)), e);
 
+  const setVolume = (volume: number) => {
+    rememberVolume(core, volume);
+    applyVolume(core, volume);
+  };
+
   const stepVolume = (delta: number) => {
     // Turning the volume down must not bring the sound back.
     if (delta < 0 && core.muted) return;
     // Rounded: repeated steps would otherwise end just above 0, neither audible nor muted.
-    const volume = Math.round(Math.max(0, Math.min(1, core.volume + delta)) * 100) / 100;
-    rememberVolume(core, volume);
-    applyVolume(core, volume);
+    setVolume(Math.round(Math.max(0, Math.min(1, core.volume + delta)) * 100) / 100);
   };
 
   const onKeydown = async (e: KeyboardEvent) => {
@@ -98,6 +101,8 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
     // Browser and system shortcuts (Ctrl+F, Alt+Left, Cmd+M...) are not ours.
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (belongsToTarget(e)) return;
+    // A control has used it, such as the arrows in the settings menu.
+    if (e.defaultPrevented) return;
 
     const cancel = () => {
       e.preventDefault();
@@ -136,12 +141,22 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
       }
       // End key ends video
       case 'End':
+        if (isWithin(e, '.op-controls__volume')) {
+          setVolume(1);
+          cancel();
+          return;
+        }
         if (!seekable) return;
         seek(core.duration, e);
         cancel();
         break;
       // Home key resets progress
       case 'Home':
+        if (isWithin(e, '.op-controls__volume')) {
+          setVolume(0);
+          cancel();
+          return;
+        }
         seek(0, e);
         cancel();
         break;
@@ -248,9 +263,21 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
     bindings?.showButton(false);
   });
   const offPause = core.events.on('pause', () => {
-    bindings?.showLoader(false);
-    bindings?.showButton(true);
+    // Content paused only until an ad has loaded is about to play.
+    const loading = !!getPlaybackHold(core);
+    bindings?.showLoader(loading);
+    bindings?.showButton(!loading);
   });
+  // Held media sends no event for these.
+  const showHeld = () =>
+    queueMicrotask(() => {
+      const held = getPlaybackHold(core);
+      if (held === undefined) return;
+      bindings?.showLoader(held);
+      bindings?.showButton(!held);
+    });
+  const offCmdPlay = core.events.on('cmd:play', showHeld);
+  const offCmdPause = core.events.on('cmd:pause', showHeld);
   const offPlaying = core.events.on('playing', () => {
     bindings?.showLoader(false);
     bindings?.showButton(false);
@@ -259,12 +286,31 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
     bindings?.showLoader(false);
     bindings?.showButton(true);
   });
+  // The new source starts paused, without a `pause`.
+  const offSourceSet = core.events.on('source:set', () => {
+    bindings?.showLoader(false);
+    bindings?.showButton(true);
+  });
   const offError = core.events.on('error', () => {
     // Core handles `error` first: it only reaches this state when there's no source left to try.
-    if (core.state.current === 'error') bindings?.showLoader(false);
+    if (core.state.current !== 'error') return;
+    bindings?.showLoader(false);
+    // Browsers other than Chromium send no `pause` here.
+    if (!isActivePlaying(core)) bindings?.showButton(true);
   });
+  // The UI may be created over content that plays. Core loads what the page itself was playing again, which stops it.
+  let offLoadStart: (() => void) | undefined;
+  if (isActivePlaying(core)) {
+    bindings?.showButton(false);
+    offLoadStart = core.events.on('loadstart', () =>
+      queueMicrotask(() => {
+        if (!isActivePlaying(core)) bindings?.showButton(true);
+      })
+    );
+  }
 
   return () => {
+    offLoadStart?.();
     keyTarget.removeEventListener('click', onPointer);
     keyTarget.removeEventListener('pointerdown', onPointer);
     keyTarget.removeEventListener('pointerleave', onPointer);
@@ -281,8 +327,11 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
     offSeeked();
     offPlay();
     offPause();
+    offCmdPlay();
+    offCmdPause();
     offPlaying();
     offEnded();
+    offSourceSet();
     offError();
   };
 }

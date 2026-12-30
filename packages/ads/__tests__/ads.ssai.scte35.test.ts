@@ -242,6 +242,18 @@ describe('SSAI — lifecycle', () => {
     expect(t.sink).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'skip', metadata: { reason: 'source' } }));
   });
 
+  // Loading a new source drops the seek in progress: no `seeked` comes.
+  test('a source set in the middle of a seek has its breaks followed', () => {
+    const t = makeStrategy();
+    t.time(5, 'seeking');
+    t.bus.emit('source:set', 'next.m3u8');
+    t.cues(dateRange('b', 'SCTE35-OUT', 'x', 10, 40));
+    t.time(25);
+    t.time(40);
+    expect(t.quartiles).toEqual([25, 50, 75, 100]);
+    expect(t.log).toContain('allAdsCompleted');
+  });
+
   test('the overlay shows the break with seeking disabled, and goes away after it', () => {
     const t = makeStrategy({ labels: { advertisement: 'Anuncio' } });
     const mgr = getOverlayManager(t.core);

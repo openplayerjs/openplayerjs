@@ -1,7 +1,14 @@
 import { EVENT_OPTIONS } from '@openplayerjs/core';
 import { NON_LINEAR_DEFAULT_DURATION_S, SEEK_NEAR_END_DELTA_S, SKIP_NEAR_END_THRESHOLD_S } from './constants';
 import type { AdsPluginConfig, VastParsed } from './types';
-import { computeSkipAtSeconds, extractSkipOffsetFromCreative, frameUrl, parseTimecodeToSeconds } from './vast-parser';
+import {
+  computeSkipAtSeconds,
+  extractSkipOffsetFromCreative,
+  frameUrl,
+  nonLinearResource,
+  parseTimecodeToSeconds,
+  pickNonLinear,
+} from './vast-parser';
 
 // ─── Standalone export (no class state needed) ────────────────────────────────
 
@@ -258,6 +265,11 @@ export class AdDomManager {
     emitSkip: (meta: { break: { id: string; kind: string } | null; reason: string }) => void,
     log: (...a: unknown[]) => void
   ): boolean {
+    // A percentage of a duration that is not known yet. An offset that means nothing never blocks a skip.
+    if (adVideo && this.skipAtSeconds == null && computeSkipAtSeconds(this.skipOffsetRaw, 100) != null) {
+      log('skip requested before the ad duration is known', { offset: this.skipOffsetRaw, reason });
+      return false;
+    }
     if (this.skipOffsetRaw && this.skipAtSeconds != null && adVideo) {
       const cur = this.skipClock ?? (adVideo.currentTime || 0);
       if (cur + 0.01 < this.skipAtSeconds) {
@@ -465,36 +477,27 @@ export class AdDomManager {
     container.style.maxWidth = '100%';
     container.style.cursor = click ? 'pointer' : 'default';
 
-    const pickFirst = (v: VastParsed) => (Array.isArray(v) ? v[0] : v);
-    const staticRes = pickFirst(nl?.staticResource ?? nl?.StaticResource ?? nl?.staticResources ?? nl?.StaticResources);
-    const iframeRes = pickFirst(
-      nl?.iframeResource ?? nl?.iFrameResource ?? nl?.IFrameResource ?? nl?.iFrameResources ?? nl?.IFrameResources
-    );
-    const htmlRes = pickFirst(nl?.htmlResource ?? nl?.HTMLResource ?? nl?.htmlResources ?? nl?.HTMLResources);
-
-    let node: HTMLElement | null = null;
-    if (staticRes) {
+    const resource = nonLinearResource(nl);
+    if (!resource) return null;
+    let node: HTMLElement;
+    if (resource.kind === 'image') {
       const img = document.createElement('img');
-      img.src = String(staticRes?.url || staticRes?.uri || staticRes?.value || staticRes);
+      img.src = resource.url;
       img.style.maxWidth = '100%';
       img.style.height = 'auto';
       node = img;
-    } else if (iframeRes) {
-      const url = frameUrl(iframeRes?.url || iframeRes?.uri || iframeRes?.value || iframeRes);
-      if (!url) return null;
+    } else if (resource.kind === 'iframe') {
       const ifr = document.createElement('iframe');
-      ifr.src = url;
+      ifr.src = resource.url;
       ifr.style.border = '0';
       ifr.style.width = '100%';
       ifr.style.height = '100%';
       node = ifr;
-    } else if (htmlRes) {
-      const div = document.createElement('div');
-      this.setSafeHTML(div, String(htmlRes?.value || htmlRes));
-      node = div;
+    } else {
+      node = document.createElement('div');
+      this.setSafeHTML(node, resource.html);
     }
 
-    if (!node) return null;
     container.appendChild(node);
 
     if (onClose) {
@@ -544,12 +547,10 @@ export class AdDomManager {
       creative?.NonLinears ??
       undefined;
     const nonLinears = Array.isArray(raw) ? raw : raw ? [raw] : [];
-    if (nonLinears.length === 0) return;
+    const el = this.renderNonLinear(pickNonLinear(nonLinears));
+    if (!el) return;
     this.ensureNonLinearDom();
-    for (const nl of nonLinears) {
-      const el = this.renderNonLinear(nl);
-      if (el) this.nonLinearWrap!.appendChild(el);
-    }
+    this.nonLinearWrap!.appendChild(el);
   }
 
   // ─── SIMID layer ──────────────────────────────────────────────────────────────

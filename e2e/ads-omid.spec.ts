@@ -1,7 +1,7 @@
 // eslint-disable-next-line import/no-extraneous-dependencies
 import { expect, test, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
-import { ADS, LONG_AD_CLIP, openHarness, serveAds, vast, waitForAdEvent, waitForContent } from './helpers/ads';
+import { ADS, LONG_AD_CLIP, openHarness, serveAds, skipAd, vast, waitForAdEvent, waitForContent } from './helpers/ads';
 import { sel } from './helpers/player';
 
 const OMID = '/e2e/fixtures/ads/omid';
@@ -132,7 +132,7 @@ test.describe("Ads — OMID with IAB's Session Client", () => {
     await openWithOmid(page, preroll);
 
     await page.click(sel.play);
-    await page.locator('.op-ads__skip-btn:enabled').click({ timeout: 15_000 });
+    await skipAd(page);
     await waitForContent(page, 1);
     const calls = await omidCalls(page);
 

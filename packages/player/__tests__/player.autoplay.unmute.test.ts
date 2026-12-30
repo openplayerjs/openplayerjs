@@ -32,6 +32,11 @@ describe('UI autoplay unmute affordance', () => {
       .mockResolvedValueOnce(undefined)
       .mockResolvedValueOnce(undefined);
 
+    // The check for autoplay with sound, on an element of its own, is refused as well.
+    const probe = jest
+      .spyOn(HTMLMediaElement.prototype, 'play')
+      .mockRejectedValue(new DOMException('blocked', 'NotAllowedError'));
+
     document.body.appendChild(v);
     const p = new Core(v, { plugins: [] });
 
@@ -43,6 +48,7 @@ describe('UI autoplay unmute affordance', () => {
 
     // allow queueMicrotask + awaits to run
     await flushMicrotasks();
+    probe.mockRestore();
 
     const wrapper = document.querySelector('.op-player') as HTMLDivElement;
     expect(wrapper).toBeTruthy();

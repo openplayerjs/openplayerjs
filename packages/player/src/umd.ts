@@ -224,7 +224,7 @@ export default class Player {
   }
 
   pause() {
-    if (!this.core) throw new Error('OpenPlayer.play() called before init()');
+    if (!this.core) throw new Error('OpenPlayer.pause() called before init()');
     this.core.pause();
   }
 
@@ -250,6 +250,7 @@ export default class Player {
   }
 
   addElement(el: HTMLElement, placement: ControlPlacement = { v: 'bottom', h: 'right' }) {
+    if (!this.core) throw new Error('OpenPlayer.addElement() called before init()');
     (this.core as CoreWithControls).controls?.addElement(el, placement);
   }
 

@@ -1,8 +1,8 @@
-import { EVENT_OPTIONS } from '@openplayerjs/core';
+import { EVENT_OPTIONS, getPlaybackHold, type OverlayState } from '@openplayerjs/core';
 import { getSharedAnnouncer, setA11yLabel } from '../a11y';
 import { resolveUIConfig } from '../configuration';
 import type { Control } from '../control';
-import { getActiveMedia, togglePlayback } from '../playback';
+import { getActiveMedia, isActivePlaying, togglePlayback } from '../playback';
 import { BaseControl } from './base';
 
 /** How close to the end, in seconds, still counts as the end. */
@@ -81,6 +81,10 @@ export class PlayControl extends BaseControl {
       if (!core.media.seeking) announce(labels['pause'] ? fmt('play') : 'Playing');
     });
     this.onPlayer('pause', () => {
+      // The content only waits for an ad to load.
+      if (getPlaybackHold(core)) return;
+      // An ad that starts paused is played, not replayed.
+      if (getActiveMedia(core) !== core.surface) isEnded = false;
       setPlaying(false);
       announce(labels['pause'] ?? 'Paused');
     });
@@ -88,6 +92,27 @@ export class PlayControl extends BaseControl {
       isEnded = true;
       setPlaying(false);
     });
+    // While something loads, media may send no event for a play or a pause, or only much later.
+    const showAsked = () => queueMicrotask(() => setPlaying(isActivePlaying(core)));
+    this.onPlayer('cmd:play', showAsked);
+    this.onPlayer('cmd:pause', showAsked);
+    // Neither fires a `pause`: loading a source over one that was playing, and running out of sources.
+    this.onPlayer('loadstart', () => queueMicrotask(() => setPlaying(isActivePlaying(core))));
+    this.onPlayer('error', () => {
+      if (core.state.current === 'error') setPlaying(isActivePlaying(core));
+    });
+
+    // The content had ended before a post-roll: only its state says so again, there is no second `ended`.
+    this.dispose.add(
+      this.overlayMgr.bus.on('overlay:changed', (ov: OverlayState | null) => {
+        if (ov || core.state.current !== 'ended') return;
+        isEnded = true;
+        setPlaying(false);
+      })
+    );
+
+    // Added, or the UI created, during playback.
+    if (isActivePlaying(core)) setPlaying(true);
 
     return btn;
   }

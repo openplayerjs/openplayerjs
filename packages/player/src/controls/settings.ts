@@ -6,6 +6,9 @@ import { isAdActive } from '../playback';
 import { getSettingsRegistry, type SettingsSubmenu } from '../settings';
 import { BaseControl } from './base';
 
+/** Space kept between the menu and the top of the player. */
+const MENU_MARGIN_PX = 5;
+
 export class SettingsControl extends BaseControl {
   id = 'settings';
   placement: Control['placement'] = { v: 'bottom', h: 'right' };
@@ -22,6 +25,10 @@ export class SettingsControl extends BaseControl {
 
   protected build(): HTMLElement {
     const labels = resolveUIConfig(this.core).labels;
+
+    // The control may have been destroyed with its menu open.
+    this.isOpen = false;
+    this.activeSubmenuId = null;
 
     this.root = document.createElement('div');
     this.root.className = 'op-menu--container';
@@ -81,6 +88,8 @@ export class SettingsControl extends BaseControl {
       EVENT_OPTIONS
     );
 
+    this.listen(this.root, 'keydown', (e: Event) => this.moveFocus(e as KeyboardEvent), EVENT_OPTIONS);
+
     // Close the menu when focus moves outside the player (matching YouTube behaviour).
     this.listen(
       document,
@@ -119,6 +128,9 @@ export class SettingsControl extends BaseControl {
     );
 
     this.dispose.add(() => this.viewDispose.dispose());
+
+    // Also when entering or leaving fullscreen.
+    this.listen(window, 'resize', () => this.fitHeight());
 
     getSettingsRegistry(this.core).register({
       id: 'speed',
@@ -166,6 +178,7 @@ export class SettingsControl extends BaseControl {
     this.isOpen = true;
     this.button.setAttribute('aria-expanded', 'true');
     this.panel.style.display = 'block';
+    this.fitHeight();
     this.render();
     this.core.events.emit('ui:menu:open');
   }
@@ -178,6 +191,38 @@ export class SettingsControl extends BaseControl {
     if (this.panel.contains(document.activeElement)) this.button.focus({ preventScroll: true });
     this.panel.style.display = 'none';
     this.core.events.emit('ui:menu:close');
+  }
+
+  /** Over a video, a menu taller than the player scrolls instead of reaching out of it. */
+  private fitHeight() {
+    const player = this.root.closest('.op-player__video');
+    if (!this.isOpen || !player) return;
+    // The menu grows upwards, so its bottom does not depend on its height.
+    const space = this.panel.getBoundingClientRect().bottom - player.getBoundingClientRect().top - MENU_MARGIN_PX;
+    this.panel.style.maxHeight = space > 0 ? `${space}px` : '';
+  }
+
+  /** Up, Down, Home and End go through the open menu. */
+  private moveFocus(e: KeyboardEvent) {
+    if (!this.isOpen || e.ctrlKey || e.metaKey || e.altKey) return;
+    const rows = Array.from(this.view.querySelectorAll('button'));
+    const current = rows.indexOf(document.activeElement as HTMLButtonElement);
+    const last = rows.length - 1;
+    const next: Record<string, number> = {
+      ArrowDown: current < last ? current + 1 : 0,
+      ArrowUp: current > 0 ? current - 1 : last,
+      Home: 0,
+      End: last,
+    };
+    const row = rows[next[e.key]];
+    if (!row) return;
+    row.focus({ preventScroll: true });
+    // Scrolls the menu only, not the page.
+    const [menu, focused] = [this.panel.getBoundingClientRect(), row.getBoundingClientRect()];
+    if (focused.top < menu.top) this.panel.scrollTop -= menu.top - focused.top;
+    else if (focused.bottom > menu.bottom) this.panel.scrollTop += focused.bottom - menu.bottom;
+    // Tells the player's own keys, which would change the volume or seek, that this one is taken.
+    e.preventDefault();
   }
 
   /** Submenus with something to offer; hides the control when there are none. */
@@ -255,19 +300,23 @@ export class SettingsControl extends BaseControl {
     this.view.appendChild(header);
 
     for (const item of active.items) {
-      this.view.appendChild(
-        this.makeRow(
-          item.label,
-          () => {
-            if (item.disabled) return;
-            item.onSelect();
-            // Recompute submenu after selection
-            this.render();
-          },
-          item.checked,
-          item.disabled
-        )
+      const row = this.makeRow(
+        item.label,
+        () => {
+          if (item.disabled) return;
+          item.onSelect();
+          // Recompute submenu after selection
+          this.render();
+        },
+        item.checked,
+        item.disabled
       );
+      // A plain `menuitem` has no checked state.
+      if (item.checked !== undefined) {
+        row.setAttribute('role', 'menuitemradio');
+        row.setAttribute('aria-checked', String(item.checked));
+      }
+      this.view.appendChild(row);
     }
   }
 
@@ -277,7 +326,6 @@ export class SettingsControl extends BaseControl {
     btn.className = 'op-controls__menu-item';
     btn.setAttribute('role', 'menuitem');
     btn.setAttribute('aria-disabled', disabled ? 'true' : 'false');
-    btn.setAttribute('aria-checked', checked ? 'true' : 'false');
 
     const text = document.createElement('span');
     text.className = 'op-controls__menu-item-label';
