@@ -183,6 +183,32 @@ describe('HlsMediaEngine branch coverage', () => {
     expect(startLoad).toHaveBeenCalledWith(...(start === undefined ? [] : [start]));
   });
 
+  test.each([
+    ['#t=2,10', 10],
+    ['#t=,10', 10],
+    ['#t=npt:0:05,1:30', 90],
+    ['#t=10,2', undefined],
+    ['#t=6', undefined],
+  ])('a media fragment [%s] pauses the stream once, at %s', (hash, end) => {
+    const engine = new HlsMediaEngine();
+    const ctx = createTestMediaEngineContext({ autoplay: false, preload: 'auto' });
+    ctx.activeSource = { src: `https://example.com/stream.m3u8${hash}`, type: 'application/x-mpegURL' };
+    engine.attach(ctx);
+    const pause = jest.spyOn(ctx.surface, 'pause');
+    Object.defineProperty(ctx.media, 'paused', { value: false, configurable: true });
+    Object.defineProperty(ctx.media, 'readyState', { value: 4, configurable: true });
+    const playTo = (time: number) => {
+      Object.defineProperty(ctx.media, 'currentTime', { value: time, configurable: true });
+      ctx.media.dispatchEvent(new Event('timeupdate'));
+    };
+
+    playTo((end ?? 100) - 0.1);
+    expect(pause).not.toHaveBeenCalled();
+    playTo(end ?? 100);
+    playTo((end ?? 100) + 1);
+    expect(pause).toHaveBeenCalledTimes(end === undefined ? 0 : 1);
+  });
+
   test('cmd:startLoad is a no-op when autoStartLoad is true (preload != none)', () => {
     const engine = new HlsMediaEngine();
     const ctx = createTestMediaEngineContext({ autoplay: false, preload: 'metadata' });

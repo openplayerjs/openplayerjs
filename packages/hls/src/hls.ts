@@ -105,12 +105,17 @@ export type HlsInterstitialSignal =
 /** Engine config = hls.js config plus an optional injectable Hls class (for tests). */
 type HlsEngineConfig = Partial<HlsConfig> & { hlsClass?: typeof Hls };
 
-/** Seconds at which a media fragment starts: `#t=90`, `#t=npt:1:30`, `#t=90,120`. */
-function fragmentStart(src = ''): number | undefined {
+/** Seconds between which a media fragment plays: `#t=90`, `#t=npt:1:30`, `#t=90,120`, `#t=,120`. */
+function mediaFragment(src = ''): { start?: number; end?: number } {
   const [, hash = ''] = src.split('#');
-  const [, h = 0, m = 0, s] =
-    /^(?:npt:)?(?:(?:(\d+):)?(\d+):)?(\d+(?:\.\d+)?)/.exec(new URLSearchParams(hash).get('t') ?? '') ?? [];
-  return s === undefined ? undefined : Number(h) * 3600 + Number(m) * 60 + Number(s) || undefined;
+  const [from, to] = (new URLSearchParams(hash).get('t') ?? '').replace(/^npt:/, '').split(',');
+  const seconds = (time = ''): number | undefined => {
+    const [, h = 0, m = 0, s] = /^(?:(?:(\d+):)?(\d+):)?(\d+(?:\.\d+)?)/.exec(time) ?? [];
+    return s === undefined ? undefined : Number(h) * 3600 + Number(m) * 60 + Number(s) || undefined;
+  };
+  const start = seconds(from);
+  const end = seconds(to);
+  return { start, end: end && end > (start ?? 0) ? end : undefined };
 }
 
 export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
@@ -125,6 +130,8 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
   private startedLoad = false;
   /** Where the address says to start (`#t=`), until playback has got there. */
   private fragmentStart?: number;
+  /** Where the address says to pause (`#t=,`), once, as browsers do with a file. */
+  private fragmentEnd?: number;
   private adapterListeners: AdapterListener[] = [];
   private HlsClass: typeof Hls;
   private hlsConfig: Partial<HlsConfig>;
@@ -541,10 +548,10 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
     this.remotePlaybackDisabled = ctx.media.disableRemotePlayback;
 
     // As with a file, a position set on the player wins over the one in the address.
+    const fragment = mediaFragment(ctx.activeSource?.src);
+    this.fragmentEnd = fragment.end;
     this.fragmentStart =
-      ctx.core.currentTime > 0 || this.hlsConfig.startPosition !== undefined
-        ? undefined
-        : fragmentStart(ctx.activeSource?.src);
+      ctx.core.currentTime > 0 || this.hlsConfig.startPosition !== undefined ? undefined : fragment.start;
     this.adapter = new this.HlsClass({
       lowLatencyMode: true,
       backBufferLength: 90,
@@ -606,7 +613,15 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
       this.position = ctx.media.currentTime;
       if (this.position > 0) this.fragmentStart = undefined;
     };
+    const pauseAtFragmentEnd = () => {
+      // The `<video>` may be playing an interstitial.
+      if (this.fragmentEnd === undefined || this.playingInterstitial || ctx.media.readyState === 0) return;
+      if (ctx.media.currentTime < this.fragmentEnd) return;
+      this.fragmentEnd = undefined;
+      if (!ctx.media.paused) ctx.surface.pause();
+    };
     this.addMediaListener(ctx.media, 'timeupdate', trackPosition);
+    this.addMediaListener(ctx.media, 'timeupdate', pauseAtFragmentEnd);
     this.addMediaListener(ctx.media, 'seeking', trackPosition);
     this.addMediaListener(ctx.media, 'playing', () => this.watchFrozenClock(ctx.media));
     // The buffer outlasted the failure. The network may be back by now.
