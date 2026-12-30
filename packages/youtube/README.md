@@ -144,6 +144,7 @@ new OpenPlayerJS('my-video', { youtube: { noCookie: true } });
 | Option     | Type      | Default | Description                                                                                                                                                                             |
 | ---------- | --------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `noCookie` | `boolean` | `false` | Serve the embed from `https://www.youtube-nocookie.com` instead of `https://www.youtube.com`. YouTube will not set cookies on the viewer's browser until they interact with the player. |
+| `playlist` | `boolean` | `false` | Play the playlist a link names, one video after the other. See [Playlists](#playlists). |
 
 ---
 
@@ -151,7 +152,7 @@ new OpenPlayerJS('my-video', { youtube: { noCookie: true } });
 
 1. `YouTubeMediaEngine.canPlay()` accepts:
    - An explicit `type="video/youtube"` attribute (highest priority)
-   - URLs of a video on a YouTube domain: `youtube.com`, `m.youtube.com`, `youtu.be`, `youtube-nocookie.com`. Channel and playlist pages are not accepted.
+   - URLs of a video on a YouTube domain: `youtube.com`, `m.youtube.com`, `youtu.be`, `youtube-nocookie.com`. Channel pages are not accepted, and playlists only with the `playlist` option.
    - Bare 11-character video IDs (`dQw4w9WgXcQ`)
 2. On `attach()` the engine:
    - Extracts the `videoId` from the source.
@@ -178,18 +179,45 @@ new OpenPlayerJS('my-video', { youtube: { noCookie: true } });
 | Live URL            | `https://www.youtube.com/live/<id>`           |
 | Legacy embed URL    | `https://www.youtube.com/v/<id>`              |
 | No-cookie embed URL | `https://www.youtube-nocookie.com/embed/<id>` |
+| Bare video ID | `dQw4w9WgXcQ` (11 characters) |
+| Playlist, with the `playlist` option | `https://www.youtube.com/playlist?list=<list>` |
 
 A start time in the link is kept: `?t=90`, `?t=90s`, `?t=1m30s`, or `?start=90` in embed URLs. So is the end in embed
 URLs (`?end=120`, counted from the beginning of the video), and the languages of the interface (`hl=es`) and of the
 captions (`cc_lang_pref=es`). The `loop` attribute of the
 `<video>` element works too.
-| Bare video ID | `dQw4w9WgXcQ` (11 characters) |
+
+### Playlists
+
+By default only the video of a link plays. With `playlist: true` the engine plays the playlist the link names, and accepts
+links to a playlist without a video:
+
+| Link                                                       | What plays                            |
+| ---------------------------------------------------------- | ------------------------------------- |
+| `https://www.youtube.com/playlist?list=<list>`              | The playlist                          |
+| `https://www.youtube.com/watch?v=<id>&list=<list>`          | The playlist, starting with the video |
+| `https://www.youtube.com/embed/<id>?playlist=<id2>,<id3>`   | The video, then the others            |
+
+```ts
+const youtube = new YouTubeMediaEngine({ playlist: true });
+const core = new Core(video, { plugins: [youtube] });
+// UMD: new OpenPlayerJS('my-video', { youtube: { playlist: true } }), then player.getCore().getPlugin('youtube')
+
+youtube.nextVideo();
+youtube.previousVideo();
+youtube.playVideoAt(2); // the third
+youtube.getPlaylist(); // video IDs, once YouTube has loaded them
+youtube.getPlaylistIndex(); // from 0
+```
+
+`ended` comes after the last video only, and `play()` then starts over with the first. With the `loop` attribute the
+playlist starts over by itself. `durationchange` tells of the next video. The methods do nothing while an ad plays.
 
 ---
 
 ## API
 
-`YouTubeMediaEngine` implements the standard `MediaEnginePlugin` interface from `@openplayerjs/core`. No YouTube-specific API is exposed — control the player through the standard `Core` / `Player` API.
+`YouTubeMediaEngine` implements the standard `MediaEnginePlugin` interface from `@openplayerjs/core`. Control the player through the standard `Core` / `Player` API; only [playlists](#playlists) have methods of their own.
 
 ### `YouTubeIframeAdapter`
 

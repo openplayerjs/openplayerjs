@@ -49,15 +49,22 @@ function fakeApi(duration: number, readyAfter: number, refusesSound: boolean, li
     frame = document.createElement('iframe');
     ready = false;
     timer = 0;
+    /** IDs, and `null` without a playlist. */
+    list: string[] | null = null;
+    index = 0;
     constructor(
       private el: HTMLElement,
       private opts: {
         videoId: string;
-        playerVars?: Record<string, number>;
+        playerVars?: Record<string, number | string>;
         events: Record<string, (e?: unknown) => void>;
       }
     ) {
-      this.frame.title = opts.videoId;
+      // Of a list on YouTube, it knows the videos itself.
+      const { list, playlist } = opts.playerVars ?? {};
+      if (playlist) this.list = String(playlist).split(',');
+      else if (list) this.list = ['first', 'second', 'third'];
+      this.frame.title = opts.videoId ?? this.list![0];
       this.at = Number(opts.playerVars?.start ?? 0);
       el.replaceWith(this.frame);
       setTimeout(() => {
@@ -66,7 +73,11 @@ function fakeApi(duration: number, readyAfter: number, refusesSound: boolean, li
       }, readyAfter);
       this.timer = window.setInterval(() => {
         const end = Math.min(duration, Number(opts.playerVars?.end) || duration);
-        if (this.state === 1 && this.getCurrentTime() >= end) this.set(0, end);
+        if (this.state === 1 && this.getCurrentTime() >= end) {
+          // On to the next video without a word of the end.
+          if (this.list && this.index < this.list.length - 1) this.go(this.index + 1);
+          else this.set(0, end);
+        }
       }, 50);
     }
     set(state: number, at = this.getCurrentTime()) {
@@ -74,6 +85,24 @@ function fakeApi(duration: number, readyAfter: number, refusesSound: boolean, li
       this.since = performance.now();
       this.state = state;
       setTimeout(() => this.opts.events.onStateChange({ data: state }), 30);
+    }
+    go(index: number) {
+      this.index = index;
+      this.frame.title = this.list![index];
+      this.set(-1, 0);
+      this.set(3, 0);
+      setTimeout(() => this.set(1), 100);
+    }
+    playVideoAt(index: number) {
+      // It says that it paused first.
+      this.set(2);
+      this.go(index);
+    }
+    getPlaylist() {
+      return this.list;
+    }
+    getPlaylistIndex() {
+      return this.list ? this.index : -1;
     }
     playVideo() {
       if (this.state === 1) return;

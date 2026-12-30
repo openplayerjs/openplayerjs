@@ -90,6 +90,17 @@ test.describe('YouTube — the video', () => {
     });
   }
 
+  test('YouTube is told the origin of the page', async ({ page }) => {
+    await serveYouTube(page);
+    await open(page);
+    const origin = await page.evaluate(async () => {
+      const w = window as unknown as { yt?: { opts: { playerVars: { origin?: string } } }[] };
+      while (!w.yt?.length) await new Promise((r) => setTimeout(r, 50));
+      return w.yt[0].opts.playerVars.origin;
+    });
+    expect(origin).toBe(new URL(page.url()).origin);
+  });
+
   test('noCookie uses the privacy-enhanced host', async ({ page }) => {
     await serveYouTube(page);
     await openUmdPage(page, {
@@ -449,5 +460,59 @@ test.describe('YouTube — more than one video', () => {
     await page.evaluate(() => (window as unknown as YouTubeWindow).yt[0].opts.events.onError({ data: 153 }));
     await expect.poll(() => state(page)).toBe('error');
     expect(await seen(page)).toEqual([['error', 153]]);
+  });
+});
+
+test.describe('YouTube — playlists', () => {
+  const OTHER = 'M7lc1UVf-VE';
+  const list = `https://www.youtube.com/embed/${ID}?playlist=${OTHER}`;
+  const config = { youtube: { playlist: true } };
+  const shown = (page: Page) => page.locator('iframe.op-youtube-iframe').getAttribute('title');
+  const engine = (page: Page, method: 'nextVideo' | 'previousVideo') =>
+    page.evaluate((m) => {
+      type Engine = Record<typeof m, () => void>;
+      (window as unknown as { core: { getPlugin(name: string): Engine } }).core.getPlugin('youtube')[m]();
+    }, method);
+
+  test('its videos play one after the other, and the end comes after the last', async ({ page }) => {
+    await serveYouTube(page, { duration: 3 });
+    await open(page, youtube(list), config);
+    await ready(page);
+    await record(page);
+    await play(page);
+    expect(await shown(page)).toBe(ID);
+
+    await expect.poll(() => shown(page), { timeout: 10_000 }).toBe(OTHER);
+    expect(await seen(page)).toEqual(['play']);
+    await expect.poll(() => state(page), { timeout: 10_000 }).toBe('ended');
+    expect(await seen(page)).toEqual(['play', 'ended']);
+
+    await page.click(sel.play);
+    await expect.poll(() => shown(page)).toBe(ID);
+    await expectPlayingUi(page);
+  });
+
+  test('nextVideo() and previousVideo() go through them, from its start', async ({ page }) => {
+    await serveYouTube(page);
+    await open(page, youtube(list), config);
+    await ready(page);
+    await play(page);
+    await record(page);
+
+    await engine(page, 'nextVideo');
+    await expect.poll(() => shown(page)).toBe(OTHER);
+    await expectPlayingUi(page);
+    await engine(page, 'previousVideo');
+    await expect.poll(() => shown(page)).toBe(ID);
+    await expectPlayingUi(page);
+    expect(await seen(page)).toEqual([]);
+  });
+
+  test('a link to a playlist only plays with the option', async ({ page }) => {
+    await serveYouTube(page);
+    await open(page, youtube('https://www.youtube.com/playlist?list=PLBCF2DAC6FFB574DE'), config);
+    await ready(page);
+    await play(page);
+    expect(await shown(page)).toBe('first');
   });
 });

@@ -5,7 +5,16 @@ import type { YouTubeMediaEngine as Engine } from '../src/youtube';
 
 type Opts = {
   videoId: string;
-  playerVars: { start?: number; end?: number; hl?: string; cc_lang_pref?: string };
+  playerVars: {
+    origin?: string;
+    list?: string;
+    listType?: string;
+    playlist?: string;
+    start?: number;
+    end?: number;
+    hl?: string;
+    cc_lang_pref?: string;
+  };
   events: {
     onReady: () => void;
     onError: (e: { data: number }) => void;
@@ -26,6 +35,10 @@ class FakePlayer {
   static rejectIds = false;
   tracks: Track[] = [];
   live = false;
+  /** Its playlist, and where it is there. */
+  list: string[] | null = null;
+  index = -1;
+  readonly playVideoAt = jest.fn();
   track: (Track & { kind: string }) | undefined;
   readonly iframe = document.createElement('iframe');
   readonly setOption = jest.fn();
@@ -63,6 +76,8 @@ class FakePlayer {
       getPlaybackRate: () => 1,
       getCurrentTime: () => 0,
       getDuration: () => 300,
+      getPlaylist: () => this.list,
+      getPlaylistIndex: () => this.index,
       getVideoData: () => ({ isLive: this.live }),
       getOption: (_module: string, option: string) => (option === 'tracklist' ? this.tracks : this.track),
     });
@@ -588,6 +603,12 @@ describe('YouTubeMediaEngine lifecycle', () => {
     expect(c.state.current).toBe('ready');
   });
 
+  test('tells YouTube the origin of the page', async () => {
+    win.YT = { Player: FakePlayer };
+    await load(A);
+    expect(FakePlayer.all[0].opts.playerVars.origin).toBe(window.location.origin);
+  });
+
   test.each([
     'https://www.youtube.com/embed/videoseries?list=PLabc',
     'https://www.youtube.com/embed/live_stream?channel=UCabc',
@@ -596,6 +617,144 @@ describe('YouTubeMediaEngine lifecycle', () => {
     'live_stream',
   ])('refuses %s, which names no video', (src) => {
     expect(new YouTubeMediaEngine().canPlay({ src })).toBe(false);
+  });
+
+  describe('playlists', () => {
+    const LIST = 'https://www.youtube.com/playlist?list=PLabc';
+    const state = (data: number) => FakePlayer.all[0].opts.events.onStateChange({ data });
+    const at = (index: number) => {
+      FakePlayer.all[0].index = index;
+      state(1);
+    };
+    const open = async (src: string, playlist = true) => {
+      win.YT = { Player: FakePlayer };
+      const engine = new YouTubeMediaEngine({ playlist });
+      const c = makeCore({ plugins: [engine] });
+      const seen: string[] = [];
+      for (const name of ['play', 'pause', 'ended'] as const) c.on(name, () => seen.push(name));
+      c.src = src;
+      await flush();
+      return { c, engine, seen, player: FakePlayer.all[0] };
+    };
+    const playing = async (src = LIST) => {
+      const t = await open(src);
+      Object.assign(t.player, { list: ['aaaaaaaaaaa', 'bbbbbbbbbbb', 'ccccccccccc'], index: 0 });
+      t.player.ready();
+      void t.c.play();
+      state(1);
+      t.seen.length = 0;
+      return t;
+    };
+
+    test.each([
+      [LIST, undefined, { listType: 'playlist', list: 'PLabc' }],
+      ['https://www.youtube.com/embed/videoseries?list=PLabc', undefined, { listType: 'playlist', list: 'PLabc' }],
+      [`${A}&list=PLabc`, 'aaaaaaaaaaa', { listType: 'playlist', list: 'PLabc' }],
+      [
+        'https://www.youtube.com/embed/aaaaaaaaaaa?playlist=bbbbbbbbbbb,nope,ccccccccccc',
+        'aaaaaaaaaaa',
+        { playlist: 'aaaaaaaaaaa,bbbbbbbbbbb,ccccccccccc' },
+      ],
+    ])('%s is one with the option', async (src, videoId, playerVars) => {
+      expect(new YouTubeMediaEngine({ playlist: true }).canPlay({ src })).toBe(true);
+      const { player } = await open(src);
+      expect(player.opts.videoId).toBe(videoId);
+      expect(player.opts.playerVars).toMatchObject(playerVars);
+    });
+
+    test('without the option only the video of the link plays', async () => {
+      expect(new YouTubeMediaEngine().canPlay({ src: LIST })).toBe(false);
+      const { player, engine } = await open(`${A}&list=PLabc`, false);
+      expect(player.opts.playerVars).not.toHaveProperty('list');
+      player.ready();
+      expect(engine.getPlaylist()).toEqual([]);
+      engine.nextVideo();
+      expect(player.playVideoAt).not.toHaveBeenCalled();
+    });
+
+    test('next, previous and any other video, without a pause nobody asked for', async () => {
+      const { engine, player, seen } = await playing();
+      expect(engine.getPlaylist()).toHaveLength(3);
+      engine.nextVideo();
+      expect(player.playVideoAt).toHaveBeenLastCalledWith(1);
+      state(2);
+      at(1);
+      expect(engine.getPlaylistIndex()).toBe(1);
+      engine.playVideoAt(2);
+      at(2);
+      engine.previousVideo();
+      expect(player.playVideoAt).toHaveBeenLastCalledWith(1);
+      expect(seen).toEqual([]);
+    });
+
+    test('there is nothing before the first and after the last, unless it loops', async () => {
+      const { c, engine, player } = await playing();
+      engine.previousVideo();
+      engine.playVideoAt(7);
+      expect(player.playVideoAt).not.toHaveBeenCalled();
+      c.media.loop = true;
+      engine.previousVideo();
+      expect(player.playVideoAt).toHaveBeenLastCalledWith(2);
+    });
+
+    test('the duration is that of the video it went on to by itself', async () => {
+      const { c, player } = await playing();
+      Object.assign(player, { getDuration: () => 60 });
+      at(1);
+      expect(c.duration).toBe(60);
+    });
+
+    test('the position is that of the next video at once, also from a paused one', async () => {
+      const { c, engine, player } = await playing();
+      Object.assign(player, { getCurrentTime: () => 42 });
+      jest.advanceTimersByTime(300);
+      expect(c.currentTime).toBe(42);
+      state(2);
+      engine.nextVideo();
+      Object.assign(player, { getCurrentTime: () => 0 });
+      at(1);
+      expect(c.currentTime).toBe(0);
+    });
+
+    test('it ends after the last video, and play() starts over with the first', async () => {
+      const { c, player, seen } = await playing();
+      at(2);
+      Object.assign(player, { getCurrentTime: () => 300 });
+      state(0);
+      expect(seen).toEqual(['ended']);
+      void c.play();
+      expect(player.playVideoAt).toHaveBeenLastCalledWith(0);
+      at(0);
+      expect(seen).toEqual(['ended', 'play']);
+    });
+
+    test('sent back to 0 at its end, as the replay button does, it starts over with the first too', async () => {
+      const { c, engine, player } = await playing();
+      at(2);
+      Object.assign(player, { getCurrentTime: () => 300 });
+      state(0);
+      c.currentTime = 0;
+      expect(player.playVideoAt).not.toHaveBeenCalled();
+      expect(engine.getPlaylistIndex()).toBe(0);
+      void c.play();
+      expect(player.playVideoAt).toHaveBeenLastCalledWith(0);
+    });
+
+    test('with the loop attribute it starts over by itself', async () => {
+      const { c, player, seen } = await playing();
+      c.media.loop = true;
+      at(2);
+      state(0);
+      expect(player.playVideoAt).toHaveBeenLastCalledWith(0);
+      expect(seen).toEqual([]);
+    });
+
+    test('an ad that has the playback is left alone', async () => {
+      const { c, engine, player } = await playing();
+      c.leases.acquire('playback', 'ads');
+      engine.nextVideo();
+      expect(player.playVideoAt).not.toHaveBeenCalled();
+    });
   });
 
   test.each([

@@ -14,7 +14,8 @@ declare global {
 }
 
 type YTPlayerOptions = {
-  videoId: string;
+  /** Left out for a playlist that starts with its own first video: YT throws on `undefined` too. */
+  videoId?: string;
   width?: number | string;
   height?: number | string;
   /**
@@ -49,6 +50,10 @@ type YTPlayer = {
   destroy(): void;
   getIframe(): HTMLIFrameElement;
   getVideoData?(): { isLive?: boolean };
+  playVideoAt(index: number): void;
+  /** `null` without a playlist. */
+  getPlaylist?(): string[] | null;
+  getPlaylistIndex?(): number;
   getOption?(module: string, option: string): unknown;
   setOption?(module: string, option: string, value: unknown): void;
 };
@@ -145,9 +150,14 @@ type HandlerSets = {
 
 // ─── YouTubeIframeAdapter ─────────────────────────────────────────────────────
 
+/** A playlist of YouTube by its ID, or the IDs of its videos, the first one included. */
+export type YouTubePlaylist = { list: string; listType?: string } | { playlist: string };
+
 export class YouTubeIframeAdapter implements IframeMediaAdapter {
   private player: YTPlayer | null = null;
-  private readonly videoId: string;
+  private readonly videoId?: string;
+  private readonly playlist?: YouTubePlaylist;
+  private readonly loop: () => boolean;
   private readonly noCookie: boolean;
   private readonly start?: number;
   private readonly language?: string;
@@ -165,6 +175,9 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
   private autoCaptions: YTCaptionTrack | null = null;
   private readyTimer: number | undefined;
   private ended = false;
+  /** Where in the playlist it plays, and where the next play() goes instead. */
+  private index = 0;
+  private nextIndex: number | undefined;
   /** Sent back from the end. YouTube says it paused before it plays again, which nobody asked for. */
   private restarting = false;
   /** YouTube's last word was that it plays. */
@@ -178,7 +191,11 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
   }
 
   constructor(options: {
-    videoId: string;
+    /** Optional with a `playlist`. */
+    videoId?: string;
+    playlist?: YouTubePlaylist;
+    /** Whether a playlist starts over after its last video. Asked each time it ends. */
+    loop?: () => boolean;
     noCookie?: boolean;
     start?: number;
     end?: number;
@@ -186,6 +203,8 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
     captionsLanguage?: string;
   }) {
     this.videoId = options.videoId;
+    this.playlist = options.playlist;
+    this.loop = options.loop ?? (() => false);
     this.noCookie = options.noCookie ?? false;
     this.start = options.start;
     this.end = options.end;
@@ -242,7 +261,7 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
 
     return new Promise<void>((resolve) => {
       const opts: YTPlayerOptions = {
-        videoId: this.videoId,
+        ...(this.videoId && { videoId: this.videoId }),
         width: '100%',
         height: '100%',
         playerVars: {
@@ -252,6 +271,9 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
           rel: 0,
           playsinline: 1,
           cc_load_policy: 1,
+          // YouTube asks for it whenever its API is used, to know which page may control the player.
+          ...(/^https?:$/.test(location.protocol) && { origin: location.origin }),
+          ...this.playlist,
           ...(this.start && { start: this.start }),
           ...(this.end && { end: this.end }),
           ...(this.language && { hl: this.language }),
@@ -264,17 +286,22 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
             this.failed = false;
             if (this._pendingPlay) {
               this._pendingPlay = false;
-              this.player?.playVideo();
+              this.requestPlay();
             }
             this.emit('ready');
             resolve();
           },
           onStateChange: (e) => {
             const state: IframePlaybackState = YT_STATE_MAP[e.data] ?? 'idle';
+            if (state === 'ended' && this.playlist && this.loop()) {
+              this.goTo(0);
+              return;
+            }
             if (state === 'ended') this.ended = true;
             else if (state === 'playing') this.ended = false;
             if (state === 'paused' && this.restarting) return;
             if (state === 'playing') this.restarting = false;
+            const isNewItem = state === 'playing' && this.noteItem();
             this.playing = state === 'playing';
             if (state === 'playing' || state === 'paused' || state === 'ended') this.settlePlay();
             if (state === 'ended' && this.isAtEndOfLink()) {
@@ -282,6 +309,8 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
               this.player?.pauseVideo();
               this.emit('ended');
             } else this.emit('state', state);
+            // After it: the surface tells nobody of the time while paused.
+            if (isNewItem) this.emit('timeupdate', this.getCurrentTime());
           },
           onError: (e) => {
             this.settlePlay();
@@ -346,6 +375,7 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
     this.player = null;
     this.iframeEl = null;
     this._ready = false;
+    this.index = 0;
     this.ended = false;
     this.restarting = false;
     this.playing = false;
@@ -397,7 +427,7 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
 
   /** YouTube may stop a little before the time the link gives. */
   private isAtEndOfLink(): boolean {
-    return !!this.end && this.getCurrentTime() >= this.end - 1;
+    return !!this.end && this.index === 0 && this.getCurrentTime() >= this.end - 1;
   }
 
   private requestPlay(): void {
@@ -409,6 +439,10 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
         this.emit('state', 'loading');
         void this.load(this.container);
       }
+      return;
+    }
+    if (this.nextIndex !== undefined || (this.ended && this.playlist)) {
+      this.goTo(this.nextIndex ?? 0);
       return;
     }
     // YouTube only pauses when told to play at the end. Native media starts over.
@@ -424,9 +458,49 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
   }
 
   seekTo(seconds: number): void {
+    // The beginning, for a playlist that has ended, is that of its first video. The next play() goes there.
+    if (this.ended && this.playlist && seconds === 0) {
+      this.nextIndex = 0;
+      this.ended = false;
+      return;
+    }
     this.restarting ||= this.ended;
     this.ended = false;
     this.readyPlayer?.seekTo(seconds, true);
+  }
+
+  // ─── Playlist ───────────────────────────────────────────────────────────
+
+  /** The IDs of the videos of the playlist. Empty until it is ready, and without a playlist. */
+  getPlaylist(): string[] {
+    return this.readyPlayer?.getPlaylist?.() ?? [];
+  }
+
+  /** Where in the playlist it plays, from 0. */
+  getPlaylistIndex(): number {
+    return this.nextIndex ?? Math.max(0, this.readyPlayer?.getPlaylistIndex?.() ?? 0);
+  }
+
+  /** The next play() goes there. YouTube starts what it is sent to, which may have to wait for an ad. */
+  selectPlaylistItem(index: number): void {
+    this.nextIndex = index;
+  }
+
+  private goTo(index: number): void {
+    this.nextIndex = undefined;
+    // YouTube says that it paused, as it does on the way back from the end.
+    this.restarting = true;
+    this.ended = false;
+    this.player?.playVideoAt(index);
+  }
+
+  /** YouTube goes on by itself, without a word but the states of the next video. */
+  private noteItem(): boolean {
+    const index = this.playlist ? this.getPlaylistIndex() : 0;
+    if (index === this.index) return false;
+    this.index = index;
+    this.emit('durationchange', this.getDuration());
+    return true;
   }
 
   // ─── Volume ─────────────────────────────────────────────────────────────

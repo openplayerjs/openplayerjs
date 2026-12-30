@@ -18,6 +18,8 @@ YouTube URLs without a video ID (channels, playlists, also `/embed/videoseries` 
 
 `extractStart()` reads where the link starts (`t`, or `start` in embed URLs) into `playerVars.start`. A position set on the player replaces it. `extractLanguages()` passes on `hl` and `cc_lang_pref`.
 
+Playlists play only with the `playlist` option (`extractPlaylist()`), so that `watch?v=…&list=…` keeps playing one video by default.
+
 ## Attach lifecycle
 1. Create `YouTubeIframeAdapter(videoId, options)` — defers YT API script load to first attach
 2. Wrap in `new IframeMediaSurface(adapter)`
@@ -51,6 +53,8 @@ YouTube URLs without a video ID (channels, playlists, also `/embed/videoseries` 
 - YouTube's default caption track is listed first: the captions button turns on the first one when the viewer has chosen none
 - `loop` on the `<video>` is read at each end: the surface then starts over without `ended`. `playerVars.loop` only works with a playlist
 - On a seek from the end YouTube reports `PAUSED` before it plays again (seen on the real player). The adapter keeps that to itself (`restarting`), or it would be a `pause` nobody asked for and settle `play()` early
+- Playlists (seen on the real player): YouTube goes to the next video without `ENDED`, and says `PAUSED` first when it is sent to one (hidden by `restarting`). `playerVars.playlist` replaces the video of the link instead of following it, so it includes that video.
+- `playVideoAt()` of the engine only selects the video; `core.play()` then goes there, so that an ad before the content still comes first. `YT.playVideoAt()` would start it at once
 - `play()` after the end seeks to 0 first, unless the position was changed. YouTube only pauses otherwise
 - Auto-generated captions (`kind: 'asr'`) may be on by default but are missing from `tracklist`, even next to other tracks; they are taken from the active `track`
 - `play()` returns a promise that waits for YouTube: it resolves on `playing`, and rejects with `NotAllowedError` on `onAutoplayBlocked`. A pause, an error, the end and `destroy()` resolve it, so it never stays pending because of them. `unstarted` does not: YouTube sends it during a normal start. `playVideo()` itself is still called synchronously
