@@ -137,6 +137,8 @@ Waterfall mode walks sources on microtask timing, and tests flush a fixed number
 
 - `loadVmapAndMerge()` finishes before it returns for an inline document: assign `resolvedBreaks` before calling it, never after.
 - `breakType` may list several types, preferred first (VMAP 1.0): `sourceTypeForBreakType()` picks the first playable one.
+- An offset of zero (`00:00:00`, `0%`) is a pre-roll. As a mid-roll it would start after the content's first frames.
+- The `error` tracker is sent once per break that had an `ads:error`, also when other ads of it played. `[ERROR_CODE]` is the VAST code of the first one, or VMAP's own when the response could not be had (`BREAK_ERROR_CODES` in `csai.ts`). A new `reason` of `ads:error` needs its code there.
 - What a VMAP asks of a break besides its ads (`TrackingEvents`, `repeatAfter`, `allowMultipleAds`, `followRedirects`) is kept beside the break in `vmapRules`, not in `AdsBreakConfig`, which is public. A break object that is copied loses it.
 - A break without an ad source is in `emptyBreaks`: it sends `breakStart` and `breakEnd` when the content gets there, and emits no `ads:*` event.
 - `repeatAfter` adds the next repeat when the break plays (`scheduleRepeat()`), after the playhead: a seek ahead must not make it catch up on all of them.
@@ -164,6 +166,12 @@ One `role="status"` element (`announcer`) serves linear and non-linear ads. It s
 vast-client fires 303 (no ads) and parsing/wrapper errors itself. The player fires 405 when the ad `<video>` errors, 402 when it does not load within `mediaLoadTimeout`, 403 (`collectUnplayableLinearAds`, on a throwaway tracker per ad) when an ad's linear media files are all unplayable, 301 for a wrapper that timed out, 502 for a non-linear image that does not load, and 503 when a break has only non-linear ads that the player cannot display. `verificationNotExecuted` gets reason 2 when the page has no OMID service. `pickBestMediaFile` drops VPAID, JavaScript and Flash files, which a `<video>` cannot play. Both are locked by `e2e/ads-vast-tracking.spec.ts`.
 
 ### VASTTracker API (vast-client 6.x)
+
+An ad of a pod that fails before its first frame is replaced by a stand-alone ad of the same response, if there is one (`nextStandAloneAd()`). vast-client leaves those out of the response and resolves them one at a time.
+
+The player mutes an ad itself when the browser only lets it start that way (`muteForPolicy()`). That is no `mute`: nobody muted the ad. `userInteracted` does not tell, since a browser can refuse sound after a click too.
+
+Icons are requested when they are first due, and moved sideways past others that show at the same place. Non-linear ads never get an OMID session, so their verification scripts are always reported as not run (reason 2).
 
 Tracker calls use optional chaining, so a misspelled or non-existent method is a silent no-op and the pixel never fires. Use only the real API: `load()`, `trackImpression()`, `setDuration()`/`setProgress()` (these fire `start` and the quartiles), `complete()`, `click()` (ClickTracking from the InLine and every Wrapper), `skip()`, `track('pause'|'resume'|'mute'|'unmute'|'playerExpand'|'playerCollapse')`, `setFullscreen()`, `setExpand()`, `close()` (fires `close` for a non-linear creative, `closeLinear` for a linear one), `error({ ERRORCODE })` (never the deprecated `errorWithCode()`), `trackURLs()`. There is no `trackClick`/`trackComplete`/`trackSkip`/`trackMute`/etc. The active tracker belongs to the linear creative, so companion/non-linear clicks pass their own `*ClickTrackingURLTemplates` to `trackURLs()`, and a companion's `creativeView` passes `companion.trackingEvents.creativeView` (a non-linear ad's `creativeView` comes from its own tracker's `trackImpression()`). `__tests__/mocks/vast-client.ts` must mirror the real surface; never add methods the library doesn't have.
 
@@ -269,4 +277,4 @@ Check behaviour against the IAB sources, not against existing fakes: the SIMID s
 
 `e2e/ads-*.spec.ts` run the built packages with the real `vast-client`; the unit tests use a mock of it, which has hidden shape mismatches before. Add a browser test for any new ad format or tracking path. Ad tags, tracking and creatives are served from `e2e/helpers/ads.ts` and `e2e/fixtures/ads/`.
 
-VAST companions are their own creative beside the linear one, and render only when `companionContainer` or `companionSelector` is set.
+VAST companions are their own creative beside the linear one, and render only when `companionContainer` or `companionSelector` is set. An ad with `<CompanionAds required="all">` or `"any"` whose companions cannot be shown, also for want of a container, does not play (602): VAST asks for that, so do not relax it.

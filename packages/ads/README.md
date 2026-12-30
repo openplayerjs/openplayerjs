@@ -73,7 +73,7 @@ both read SCTE-35 cues, which come from an HLS stream.
   JavaScript and Flash files are never loaded), 405 (the ad video failed to play), 301 (a wrapper timed out), 502 (a
   non-linear image did not load) and 503 (no non-linear resource the player can show)
 - Waterfall and playlist ad source modes
-- VMAP `TrackingEvents` (`breakStart`, `breakEnd`, `error`), `repeatAfter`, `allowMultipleAds` and `followRedirects`
+- VMAP `TrackingEvents` (`breakStart`, `breakEnd`, `error` with `[ERROR_CODE]` and `[ERROR_MESSAGE]`), `repeatAfter`, `allowMultipleAds` and `followRedirects`
 - `[CACHEBUSTING]` and `[TIMESTAMP]` macros in VAST tags, wrappers and VMAP URLs
 - Icons of linear ads (AdChoices), with their view and click tracking
 - Preload-aware VMAP fetching (respects `preload="none"`)
@@ -549,7 +549,7 @@ All fields are optional. When provided under `csai`, these override the flat equ
 | `autoPlayOnReady`         | `boolean`                                                     | `false`                            | Play the pre-rolls as soon as the source loads, without waiting for a play gesture. The content plays after them, unless `resumeContent` is `false`                                       |
 | `mountEl`                 | `HTMLElement`                                                 | —                                  | Container element for the ad overlay                                                                                                                                                      |
 | `mountSelector`           | `string`                                                      | —                                  | CSS selector for the ad overlay container (used when `mountEl` is not provided)                                                                                                           |
-| `companionContainer`      | `HTMLElement`                                                 | —                                  | Where companion banners are shown. Companions are only rendered when this or `companionSelector` is set                                                                                   |
+| `companionContainer`      | `HTMLElement`                                                 | —                                  | Where companion banners are shown. Companions are only rendered when this or `companionSelector` is set. Without either, an ad whose companions are marked `required="all"` or `"any"` does not play |
 | `companionSelector`       | `string`                                                      | —                                  | CSS selector for the companion container (used when `companionContainer` is not provided)                                                                                                 |
 | `nonLinearContainer`      | `HTMLElement`                                                 | —                                  | Where non-linear (overlay) ads are shown                                                                                                                                                  |
 | `nonLinearSelector`       | `string`                                                      | —                                  | CSS selector for the non-linear container (used when `nonLinearContainer` is not provided)                                                                                                |
@@ -733,7 +733,7 @@ While a post-roll loads the content has ended, so the play button offers to repl
 | `ads:volumeChange`            | `{ break: { id, kind }, volume, muted }`                         | Volume changed during ad                                                                                                       |
 | `ads:allAdsCompleted`         | `{ break: { id, kind } }`                                        | All scheduled breaks have finished                                                                                             |
 | `ads:adblocker:ssai_fallback` | `{ break: { id, kind } }`                                        | Client-side ads were blocked; now SSAI                                                                                         |
-| `ads:error`                   | `{ reason?, error?, message?, owner? }`                          | Error during request, parse, or playback (`reason`: `'timeout'`, `'media_timeout'`, `'media_error'`, `'vmap_parse_failed'`, …) |
+| `ads:error`                   | `{ reason?, error?, message?, owner? }`                          | Error during request, parse, or playback (`reason`: `'timeout'`, `'media_timeout'`, `'media_error'`, `'required_companion'`, `'vmap_parse_failed'`, …) |
 
 `kind` is `'preroll' | 'midroll' | 'postroll' | 'auto' | 'manual'` for CSAI/Hybrid, `'ssai'` for SSAI, or
 `'interstitial'` for HLS Interstitials.

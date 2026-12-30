@@ -71,7 +71,39 @@ describe('VMAP', () => {
     vastGetMock.mockRejectedValue(new Error('no ad'));
     const t = await withVmap(adBreak('start'));
     expect(t.tracked()).toEqual(['breakStart', 'error', 'breakEnd']);
-    expect(pixels).toContain('https://t.test/error/900');
+    // VMAP's code for a response that could not be retrieved.
+    expect(pixels).toContain('https://t.test/error/1008');
+  });
+
+  const withErrorMacros = () =>
+    withVmap(adBreak('start').replaceAll('[ERRORCODE]', '[ERROR_CODE]/[ERROR_MESSAGE]')).then((t) => ({
+      ...t,
+      errors: () => pixels.filter((p) => p.includes('/error/')),
+    }));
+
+  test('[ERROR_CODE] and [ERROR_MESSAGE] are those of the ad, encoded', async () => {
+    const t = await withErrorMacros();
+    adVideo()!.dispatchEvent(new Event('error'));
+    await flush();
+    expect(t.errors()).toEqual(['https://t.test/error/405/Ad%20media%20failed']);
+  });
+
+  test('the error of one ad of a pod is reported, though the other plays', async () => {
+    const pod = { ads: [...linearVast('https://ads.test/1.mp4').ads, ...linearVast('https://ads.test/2.mp4').ads] };
+    vastGetMock.mockResolvedValue(pod);
+    const t = await withErrorMacros();
+    adVideo()!.dispatchEvent(new Event('error'));
+    await flush();
+    expect(t.errors()).toHaveLength(0);
+    await t.endAd();
+    expect(t.errors()).toHaveLength(1);
+    expect(t.tracked()).toEqual(['breakStart', 'error', 'breakEnd']);
+  });
+
+  test.each(['00:00:00', '0%'])('a break at %s is a pre-roll', async (offset) => {
+    const t = await withVmap(adBreak(offset));
+    expect(adVideo()).not.toBeNull();
+    expect(t.payloads('ads:break:start')).toEqual([expect.objectContaining({ kind: 'preroll', at: 'preroll' })]);
   });
 
   test.each([
@@ -184,6 +216,48 @@ describe('VMAP', () => {
   });
 });
 
+describe('Stand-alone ads next to a pod', () => {
+  const vast = (id: string) => linearVast(`https://ads.test/${id}.mp4`);
+  const withSpares = async (...spares: string[]) => {
+    vastGetMock.mockImplementation(async () => {
+      clientInstances[clientInstances.length - 1].remaining = spares.flatMap((id) => vast(id).ads);
+      return { ads: [...vast('pod1').ads, ...vast('pod2').ads] };
+    });
+    const t = await start(preroll);
+    const playing = () => /(\w+)\.mp4/.exec(adVideo()?.innerHTML || adVideo()?.src || '')?.[1];
+    const fail = async () => {
+      adVideo()!.dispatchEvent(new Event('error'));
+      await flush();
+    };
+    return { ...t, playing, fail };
+  };
+
+  test('they are left out when the pod plays', async () => {
+    const t = await withSpares('spare');
+    await t.endAd();
+    expect(t.playing()).toBe('pod2');
+    await t.endAd();
+    expect(adVideo()).toBeNull();
+  });
+
+  test('each stands in for an ad that failed, before the next one of the pod', async () => {
+    const t = await withSpares('spare1', 'spare2');
+    await t.fail();
+    expect(t.playing()).toBe('spare1');
+    await t.fail();
+    expect(t.playing()).toBe('spare2');
+    await t.fail();
+    expect(t.playing()).toBe('pod2');
+  });
+
+  test('one that cannot be resolved is skipped', async () => {
+    const t = await withSpares('spare');
+    clientInstances[clientInstances.length - 1].getNextAds.mockRejectedValue(new Error('no'));
+    await t.fail();
+    expect(t.playing()).toBe('pod2');
+  });
+});
+
 describe('Ad requests', () => {
   type Parser = { emit(event: string, payload: unknown): void };
   const parser = () => clientInstances[clientInstances.length - 1].getParser() as Parser;
@@ -269,6 +343,35 @@ describe('Tracking of a linear ad', () => {
     expect(load.mock.invocationCallOrder[0]).toBeLessThan(trackImpression.mock.invocationCallOrder[0]);
   });
 
+  test('an ad the browser only starts without sound is not reported as muted, even after a click', async () => {
+    const play = jest.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(async function (
+      this: HTMLMediaElement
+    ) {
+      if (!this.muted) throw new DOMException('blocked', 'NotAllowedError');
+    });
+    const t = setupAds(preroll, { userInteracted: true });
+    t.bus.emit('cmd:play');
+    await flush();
+    play.mockRestore();
+    const v = adVideo()!;
+    const setMuted = (muted: boolean) => {
+      v.muted = muted;
+      v.volume = muted ? 0 : 1;
+      v.dispatchEvent(new Event('volumechange'));
+    };
+    expect(v.muted).toBe(true);
+    v.dispatchEvent(new Event('volumechange'));
+    expect(tracker().track).not.toHaveBeenCalledWith('mute');
+    expect(t.payloads('ads:mute')).toHaveLength(0);
+
+    // From here on it is the viewer.
+    setMuted(false);
+    expect(t.payloads('ads:unmute')).toHaveLength(1);
+    setMuted(true);
+    expect(tracker().track).toHaveBeenCalledWith('mute');
+    expect(t.payloads('ads:mute')).toHaveLength(1);
+  });
+
   test('a verification script that cannot run is reported with reason 2', async () => {
     const vast = linearVast();
     const urls = ['https://t.test/not-executed/[REASON]'];
@@ -287,6 +390,16 @@ describe('Non-linear ads', () => {
     holdImages(true);
     return start({ breaks: [{ at: 'preroll', source: { type: 'NONLINEAR', src: TAG } }] });
   };
+
+  test('its verification scripts, which never run, are reported with reason 2', async () => {
+    const urls = ['https://t.test/not-executed/[REASON]'];
+    const [ad] = nonLinearVast().ads;
+    vastGetMock.mockResolvedValue({
+      ads: [{ ...ad, adVerifications: [{ trackingEvents: { verificationNotExecuted: urls } }] }],
+    });
+    await start({ breaks: [{ at: 'preroll', source: { type: 'NONLINEAR', src: TAG } }] });
+    expect(tracker().trackURLs.mock.calls).toContainEqual([urls, { REASON: 2 }]);
+  });
 
   test('an image is an impression once it has loaded', async () => {
     const t = await withNonLinear({ staticResource: 'https://ads.test/b.png' });
@@ -343,6 +456,37 @@ describe('Beside a linear ad', () => {
     await start({ ...preroll, companionContainer });
     expect(companionContainer.querySelectorAll(selector)).toHaveLength(1);
     expect(companionContainer.querySelector('img[src$=".js"]')).toBeNull();
+  });
+
+  const image = { staticResources: [{ url: 'https://ads.test/c.png', creativeType: 'image/png' }] };
+
+  test.each([
+    ['all', [image, companion], true, false],
+    ['all', [image, image], true, true],
+    ['all', [image], false, false],
+    ['any', [image, companion], true, true],
+    ['any', [companion], true, false],
+    ['any', [image], false, false],
+    ['none', [companion], false, true],
+    [null, [companion], false, true],
+  ])('required="%s" with companions %j, room for them: %s, plays: %s', async (required, variations, room, plays) => {
+    const vast = linearVast();
+    (vast.ads[0].creatives as unknown[]).push({ type: 'companion', required, variations });
+    vastGetMock.mockResolvedValue(vast);
+    const t = await start({ ...preroll, ...(room && { companionContainer: document.createElement('div') }) });
+    expect(!!adVideo()).toBe(plays);
+    expect(tracker().error.mock.calls).toEqual(plays ? [] : [[{ ERRORCODE: '602' }]]);
+    expect(t.payloads('ads:error')).toHaveLength(plays ? 0 : 1);
+    if (!plays) expect(tracker().trackImpression).not.toHaveBeenCalled();
+  });
+
+  test('a non-linear ad without its required companion is not shown', async () => {
+    const [ad] = nonLinearVast().ads;
+    const creatives = [...ad.creatives, { type: 'companion', required: 'all', variations: [companion] }];
+    vastGetMock.mockResolvedValue({ ads: [{ ...ad, creatives }] });
+    await start({ breaks: [{ at: 'preroll', source: { type: 'NONLINEAR', src: TAG } }] });
+    expect(adImages()).toHaveLength(0);
+    expect(tracker().error.mock.calls).toEqual([[{ ERRORCODE: '602' }]]);
   });
 
   const icon = {
@@ -402,6 +546,36 @@ describe('Beside a linear ad', () => {
     at(0);
     const { left, top, right, bottom } = shown()[0].style;
     expect({ left, top, right, bottom }).toEqual(expected);
+  });
+
+  test('an icon is only requested when it is due', async () => {
+    const created = jest.spyOn(document, 'createElement');
+    const images = () => created.mock.calls.filter(([tag]) => tag === 'img').length;
+    vastGetMock.mockResolvedValue(linearVast(undefined, { icons: [{ ...icon, offset: 5 }] }));
+    await start(preroll);
+    at(4);
+    expect(images()).toBe(0);
+    at(5);
+    at(6);
+    expect(images()).toBe(1);
+    created.mockRestore();
+  });
+
+  test.each(['left', 'right'] as const)('icons at the same place on the %s go side by side', async (side) => {
+    // jsdom has no layout: as wide as styled, from the side they are placed at, in a player of 300.
+    const layout = jest.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement
+    ) {
+      const width = parseFloat(this.style.width);
+      const left = side === 'left' ? parseFloat(this.style.left) : 300 - parseFloat(this.style.right) - width;
+      return { left, right: left + width, top: 0, bottom: 20 } as DOMRect;
+    });
+    const icons = ['a', 'b', 'c'].map((program) => ({ ...icon, program, xPosition: side }));
+    vastGetMock.mockResolvedValue(linearVast(undefined, { icons }));
+    await start(preroll);
+    at(0);
+    expect(shown().map((el) => el.style[side])).toEqual(['0px', '20px', '40px']);
+    layout.mockRestore();
   });
 
   test('icons without a program are all shown; without a size, text or trackers they do without', async () => {

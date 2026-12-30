@@ -25,6 +25,10 @@ export class VASTClient {
   /** The parser's events (`VAST-resolving`, `VAST-resolved`), for a `vastGetMock` that sends them. */
   private readonly parser = new Parser();
   getParser = () => this.parser;
+  /** Stand-alone ads left out of the response, for `getNextAds()` to resolve one at a time. */
+  remaining: unknown[] = [];
+  hasRemainingAds = () => this.remaining.length > 0;
+  getNextAds = jest.fn(async () => ({ ads: [this.remaining.shift()] }));
   constructor() {
     clientInstances.push(this);
   }

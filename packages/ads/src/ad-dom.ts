@@ -315,14 +315,29 @@ export class AdDomManager {
 
   // ─── Companions ───────────────────────────────────────────────────────────────
 
+  private companionsOf(creative: VastParsed): VastParsed {
+    return (
+      (creative?.type === 'companion' ? creative?.variations : undefined) ||
+      creative?.companionAds?.companions ||
+      creative?.companions
+    );
+  }
+
+  /** `<CompanionAds required>`: whether an ad may play, given the companions that can be shown with it. */
+  canShowRequiredCompanions(creative: VastParsed): boolean {
+    const required = String(creative?.required ?? '').toLowerCase();
+    const companions = this.companionsOf(creative);
+    if ((required !== 'all' && required !== 'any') || !Array.isArray(companions) || !companions.length) return true;
+    if (!this.getCompanionContainer()) return false;
+    const displayable = (c: VastParsed) => !!displayResource(c);
+    return required === 'all' ? companions.every(displayable) : companions.some(displayable);
+  }
+
   mountCompanions(creative: VastParsed) {
     const container = this.getCompanionContainer();
     if (!container) return;
 
-    const companions =
-      (creative?.type === 'companion' ? creative?.variations : undefined) ||
-      creative?.companionAds?.companions ||
-      creative?.companions;
+    const companions = this.companionsOf(creative);
     if (!Array.isArray(companions) || companions.length === 0) return;
 
     const wrap = document.createElement('div');
@@ -423,23 +438,37 @@ export class AdDomManager {
       const program = String(icon?.program || '');
       if (!v || !resource || programs.has(program)) continue;
       if (program) programs.add(program);
-      this.mountIcon(v, icon, this.renderResource(resource));
+      this.mountIcon(v, icon, resource);
     }
   }
 
-  private mountIcon(v: HTMLVideoElement, icon: VastParsed, content: HTMLElement) {
+  /** Moves an icon sideways, away from its edge, past the ones already shown where it would go. */
+  private avoidOtherIcons(el: HTMLElement, side: 'left' | 'right', position: number) {
+    const others = [...this.overlay.querySelectorAll('.op-ads__icon')].filter((o) => o !== el);
+    let offset = position;
+    el.style[side] = `${offset}px`;
+    // Each move clears one of them for good, so there are never more moves than icons.
+    let moves = others.length;
+    while (moves-- > 0) {
+      const box = el.getBoundingClientRect();
+      const hit = others
+        .map((o) => o.getBoundingClientRect())
+        .find((r) => r.left < box.right && r.right > box.left && r.top < box.bottom && r.bottom > box.top);
+      if (!hit) return;
+      offset += side === 'left' ? hit.right - box.left : box.right - hit.left;
+      el.style[side] = `${offset}px`;
+    }
+  }
+
+  private mountIcon(v: HTMLVideoElement, icon: VastParsed, resource: DisplayResource) {
     const click = String(icon.iconClickThroughURLTemplate || '');
     const text = String(icon.altText || icon.hoverText || icon.program || '');
     const el = document.createElement(click ? 'button' : 'div');
     el.className = 'op-ads__icon';
     if (icon.hoverText) el.title = String(icon.hoverText);
-    if (content instanceof HTMLImageElement) content.alt = text;
-    else if (content instanceof HTMLIFrameElement) content.title = text;
     if (el instanceof HTMLButtonElement) {
       el.type = 'button';
       if (text) el.setAttribute('aria-label', text);
-      // An iframe would keep the clicks for itself.
-      content.style.pointerEvents = 'none';
     }
     Object.assign(el.style, {
       position: 'absolute',
@@ -453,11 +482,20 @@ export class AdDomManager {
     });
     if (icon.width > 0) el.style.width = `${icon.width}px`;
     if (icon.height > 0) el.style.height = `${icon.height}px`;
-    if (icon.xPosition === 'right') el.style.right = '0';
-    else el.style.left = `${Number(icon.xPosition) || 0}px`;
+    const side = icon.xPosition === 'right' ? 'right' : 'left';
     if (icon.yPosition === 'bottom') el.style.bottom = '0';
     else el.style.top = `${Number(icon.yPosition) || 0}px`;
-    el.appendChild(content);
+
+    // Requested when the icon is due, not before: the viewer may never get that far.
+    let content: HTMLElement | undefined;
+    const render = () => {
+      content = this.renderResource(resource);
+      if (content instanceof HTMLImageElement) content.alt = text;
+      else if (content instanceof HTMLIFrameElement) content.title = text;
+      // An iframe would keep the clicks for itself.
+      if (click) content.style.pointerEvents = 'none';
+      el.appendChild(content);
+    };
 
     const track = (urls: VastParsed[]) => {
       const valid = urls.map((u) => u?.url ?? u).filter(Boolean);
@@ -472,7 +510,11 @@ export class AdDomManager {
         el.remove();
         return;
       }
-      if (!el.isConnected) this.overlay.appendChild(el);
+      if (!content) render();
+      if (!el.isConnected) {
+        this.overlay.appendChild(el);
+        this.avoidOtherIcons(el, side, Number(icon.xPosition) || 0);
+      }
       if (viewed) return;
       viewed = true;
       if (content instanceof HTMLImageElement && !content.complete)
@@ -491,7 +533,7 @@ export class AdDomManager {
     this.sessionUnsubs.push(() => {
       v.removeEventListener('playing', update);
       v.removeEventListener('timeupdate', update);
-      content.removeEventListener('load', onView);
+      content?.removeEventListener('load', onView);
       el.removeEventListener('click', onClick);
       el.remove();
     });

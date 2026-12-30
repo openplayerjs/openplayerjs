@@ -34,6 +34,7 @@ export function extractVastTagUriFn(adTagURI: unknown): string | undefined {
   return undefined;
 }
 
+/** An offset of zero is a pre-roll: as a mid-roll it would only start once the content plays. */
 export function parseVmapTimeOffsetFn(timeOffset: unknown): {
   at: 'preroll' | 'postroll' | number;
   pendingPercent?: number | null;
@@ -44,14 +45,15 @@ export function parseVmapTimeOffsetFn(timeOffset: unknown): {
 
   if (s.endsWith('%')) {
     const p = Number(s.slice(0, -1));
-    if (Number.isFinite(p) && p >= 0 && p <= 100) return { at: 0, pendingPercent: p / 100 };
+    if (Number.isFinite(p) && p >= 0 && p <= 100)
+      return p === 0 ? { at: 'preroll' } : { at: 0, pendingPercent: p / 100 };
   }
 
   const timecode = parseTimecodeToSeconds(s);
-  if (timecode !== null) return { at: timecode };
+  if (timecode !== null) return { at: timecode || 'preroll' };
 
   const n = Number(s);
-  if (Number.isFinite(n) && n >= 0) return { at: n };
+  if (Number.isFinite(n) && n > 0) return { at: n };
 
   return { at: 'preroll' };
 }
@@ -306,8 +308,9 @@ export class AdScheduler {
   }
 
   /** Sends the trackers the VMAP has for this break, if it comes from one. */
-  trackBreak(b: AdsBreakConfig, event: VmapBreakEvent): void {
-    for (const t of this.vmapRules.get(b)?.tracking ?? []) if (t.event === event) firePixel(t.url);
+  trackBreak(b: AdsBreakConfig, event: VmapBreakEvent, error?: { code: number; message?: string }): void {
+    for (const t of this.vmapRules.get(b)?.tracking ?? [])
+      if (t.event === event) firePixel(t.url, error?.code, error?.message);
   }
 
   /** The limits a VMAP sets on the ad response; undefined without any. */

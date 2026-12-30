@@ -68,8 +68,13 @@ export function applyRequestMacros(url: string): string {
 }
 
 /** Requests a tracking URL that has no `VASTTracker` of its own. */
-export function firePixel(url: string, errorCode = 900): void {
-  new Image().src = applyRequestMacros(url.replace(/\[ERRORCODE\]/g, String(errorCode)));
+export function firePixel(url: string, errorCode = 900, errorMessage = ''): void {
+  new Image().src = applyRequestMacros(
+    url
+      // `[ERRORCODE]` is VAST's name for it, the others are VMAP's.
+      .replace(/\[ERROR_?CODE\]/g, String(errorCode))
+      .replace(/\[ERROR_MESSAGE\]/g, () => encodeURIComponent(errorMessage))
+  );
 }
 
 /**

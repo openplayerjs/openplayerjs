@@ -100,6 +100,15 @@ class RawVastDoc {
 }
 
 /** The limits a VMAP sets on the response to a break's tag. */
+/** What a VMAP `error` tracker gets: the VAST code of the ad that failed, or VMAP's own for a failed request. */
+const BREAK_ERROR_CODES: Record<string, number> = {
+  media_error: 405,
+  media_timeout: 402,
+  required_companion: 602,
+  timeout: 1007,
+};
+const VMAP_RETRIEVAL_ERROR = 1008;
+
 type ResponseLimits = { singleAd: boolean; noWrappers: boolean };
 
 type PlayBreakOptions = {
@@ -342,13 +351,15 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   private endedDuringBreak = false;
   /** The content of the current source has played, so that a pre-roll would come too late. */
   private contentPlayed = false;
-  /** The break that is starting reported an `ads:error`. */
-  private breakFailed = false;
+  /** The first `ads:error` of the break, for the VMAP's `error` trackers. */
+  private breakError?: { code: number; message?: string };
   private contentEnded?: () => void;
   /** The source `autoPlayOnReady` already ran for. */
   private autoPlayedGeneration = -1;
   /** @internal */ forcedMuteUntilInteraction = false;
   private syncingVolume = false;
+  /** The ad that the player itself muted, until its `volumechange`: nobody muted that ad. */
+  private mutedByPlayer?: HTMLVideoElement;
 
   /**
    * @internal
@@ -529,7 +540,10 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
   /** Maps the `ads:*` events of client-side breaks to `eventSink` entries. */
   private reportToSink(event: AdsEvent, payload: unknown): void {
-    if (event === 'ads:error') this.breakFailed = true;
+    if (event === 'ads:error') {
+      const { reason = '', message } = (payload ?? {}) as { reason?: string; message?: string };
+      this.breakError ??= { code: BREAK_ERROR_CODES[reason] ?? 900, message: message ?? reason };
+    }
     if (!this.cfg.eventSink) return;
     const p = (payload ?? {}) as {
       break?: { id: string } | null;
@@ -987,7 +1001,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         }
       } finally {
         if (generation === this.sourceGeneration) this.startingBreak = false;
-        this.breakEnds(b, id, kind, !played && this.breakFailed);
+        this.breakEnds(b, id, kind);
       }
       if (!opts?.suppressResume && !opts?.nested) this.playPostrollsLeft();
       return played;
@@ -1007,25 +1021,21 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       );
     } finally {
       if (generation === this.sourceGeneration) this.startingBreak = false;
-      this.breakEnds(b, id, kind, !played && this.breakFailed);
+      this.breakEnds(b, id, kind);
     }
     if (!opts?.suppressResume && !opts?.nested) this.playPostrollsLeft();
     return played;
   }
 
   private breakStarts(b: AdsBreakConfig, id: string, kind: 'preroll' | 'midroll' | 'postroll' | 'auto'): void {
-    this.breakFailed = false;
+    this.breakError = undefined;
     this.scheduler.trackBreak(b, 'breakStart');
     this.bus.emit('ads:break:start', { id, kind, at: b.at });
   }
 
-  private breakEnds(
-    b: AdsBreakConfig,
-    id: string,
-    kind: 'preroll' | 'midroll' | 'postroll' | 'auto',
-    failed: boolean
-  ): void {
-    if (failed) this.scheduler.trackBreak(b, 'error');
+  private breakEnds(b: AdsBreakConfig, id: string, kind: 'preroll' | 'midroll' | 'postroll' | 'auto'): void {
+    // Also when other ads of the break played.
+    if (this.breakError) this.scheduler.trackBreak(b, 'error', this.breakError);
     this.scheduler.trackBreak(b, 'breakEnd');
     this.bus.emit('ads:break:end', { id, kind, at: b.at });
   }
@@ -1104,6 +1114,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     // The tag actually requested, once the hooks have rewritten it.
     let request = input;
     let blocked = false;
+    let unreachable = false;
     // vast-client keeps the state of a request in the client: breaks that load at the same time must not share it.
     const client = (this.vastClient = new VASTClient());
     const vastRequest = new VastRequest(client);
@@ -1149,6 +1160,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
           assertCurrent();
           if (!doc) {
             blocked = isNetworkError(e);
+            unreachable = true;
             throw e;
           }
           parsed = await client.parseVAST(doc, ...clientOptions);
@@ -1239,6 +1251,11 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         this.bus.emit('ads:ad:end', { break: meta, index: i, sequence: pod[i].sequence });
         assertCurrent();
         if (!this.adFailed) played = true;
+        else if (client.hasRemainingAds()) {
+          const standIn = await this.nextStandAloneAd(client);
+          assertCurrent();
+          pod.splice(i + 1, 0, ...standIn);
+        }
       }
       this.announce('adEnded');
 
@@ -1289,6 +1306,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         error: err,
         ...(err instanceof AdRequestTimeoutError && { reason: 'timeout' }),
       });
+      if (unreachable && this.breakError) this.breakError.code = VMAP_RETRIEVAL_ERROR;
       this.finishUnplayed(meta, suppressResumeOnFailure);
       return false;
     } finally {
@@ -1398,6 +1416,33 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     return true;
   }
 
+  /** VAST 4.3 §3.3.1: an ad of the response that is in no pod takes the place of one that failed to play. */
+  private async nextStandAloneAd(client: VASTClient): Promise<PodAd[]> {
+    try {
+      const parsed = await withTimeout<VastParsed>(client.getNextAds(false), this.cfg.adRequestTimeout);
+      this.reportUnplayableAds(parsed);
+      return collectPodAds(parsed, this.cfg.preferredMediaTypes, this.mediaFileEnv());
+    } catch {
+      return [];
+    }
+  }
+
+  /** Reports an ad whose required companions cannot be shown, which must not play; `false` for any other. */
+  private lacksRequiredCompanions(companions: VastParsed): boolean {
+    if (this.dom.canShowRequiredCompanions(companions)) return false;
+    this.tracker?.error?.({ ERRORCODE: '602' });
+    this.bus.emit('ads:error', { reason: 'required_companion', message: 'Required companion cannot be displayed' });
+    return true;
+  }
+
+  /** VAST verification reason 2: the player has nothing to run the script with. */
+  private reportVerificationsNotRun(ad: VastParsed, tracker: VASTTracker | undefined): void {
+    for (const v of (ad?.adVerifications ?? []) as VastParsed[]) {
+      const urls = v?.trackingEvents?.verificationNotExecuted;
+      if (Array.isArray(urls) && urls.length) tracker?.trackURLs(urls, { REASON: 2 });
+    }
+  }
+
   /** The non-linear ads to show: one per creative, and only what the player can display. */
   private nonLinearItems(parsed: VastParsed) {
     return pickNonLinearItems(collectNonLinearCreatives(parsed), (i) => i.creative);
@@ -1426,11 +1471,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   /** One OMID session per ad, with that ad's own verifications, measuring the ad video. */
   private startOmidSession(item: PodAd, rawDoc: XMLDocument | null) {
     if (!OmidSession.isAvailable()) {
-      // VAST reason 2: the player has no API to run the script with.
-      for (const v of (item.ad?.adVerifications ?? []) as VastParsed[]) {
-        const urls = v?.trackingEvents?.verificationNotExecuted;
-        if (Array.isArray(urls) && urls.length) this.tracker?.trackURLs(urls, { REASON: 2 });
-      }
+      this.reportVerificationsNotRun(item.ad, this.tracker);
       return;
     }
     if (!this.adVideo) return;
@@ -1494,6 +1535,12 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     this._lastCreative = item.creative;
     this.adId = item.ad?.id || undefined;
 
+    const companions = companionCreativeOf(item.ad) ?? item.creative;
+    if (this.lacksRequiredCompanions(companions)) {
+      this.adFailed = true;
+      return Promise.resolve();
+    }
+
     this.log('mount ad video', {
       url: item.mediaFile?.fileURL,
       type: item.mediaFile?.type,
@@ -1504,7 +1551,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
     this.dom.setupSkipUIForPodItem(item, this.log.bind(this));
     this.log('skip ui', { raw: this.dom.skipOffsetRaw, at: this.dom.skipAtSeconds });
-    this.dom.mountCompanions(companionCreativeOf(item.ad) ?? item.creative);
+    this.dom.mountCompanions(companions);
     this.dom.mountNonLinear(item.creative);
     this.dom.mountIcons(item.creative);
 
@@ -1846,7 +1893,11 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       this._lastCreative = item.creative;
       this.adId = item.ad?.id || undefined;
 
-      this.dom.mountCompanions(companionCreativeOf(item.ad) ?? item.creative);
+      const companions = companionCreativeOf(item.ad) ?? item.creative;
+      if (this.lacksRequiredCompanions(companions)) continue;
+      this.dom.mountCompanions(companions);
+      // OMID only measures ad videos here.
+      this.reportVerificationsNotRun(item.ad, this.tracker);
       this.reportNonLinearShown(this.showNonLinear(item.nonLinear, meta, this.tracker), i, meta, this.tracker);
       this.bus.emit('ads:ad:start', { break: meta, index: i, sequence: item.sequence });
       maxDuration = Math.max(maxDuration, this.dom.nonLinearSuggestedDurationSeconds(item.nonLinear));
@@ -2152,6 +2203,13 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     this.sessionUnsubs.push(() => v.removeEventListener('timeupdate', updateOverlay));
   }
 
+  /** For browsers that only let an ad start without sound. */
+  private muteForPolicy(v: HTMLVideoElement): void {
+    if (!v.muted && v.volume > 0) this.mutedByPlayer = v;
+    v.muted = true;
+    v.volume = 0;
+  }
+
   // ─── Ad surface commands ──────────────────────────────────────────────────
 
   private bindAdSurfaceCommands(): void {
@@ -2166,10 +2224,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
           this.forcedMuteUntilInteraction = true;
           try {
             const el = v();
-            if (el) {
-              el.muted = true;
-              el.volume = 0;
-            }
+            if (el) this.muteForPolicy(el);
           } catch {
             /* ignore */
           }
@@ -2208,8 +2263,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         const el = v();
         if (!el || this.syncingVolume) return;
         if (this.forcedMuteUntilInteraction && !this.ctx.core.userInteracted) {
-          el.muted = true;
-          el.volume = 0;
+          this.muteForPolicy(el);
           return;
         }
         el.muted = Boolean(x);
@@ -2364,13 +2418,17 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       if (muted !== lastMuted) {
         lastMuted = muted;
         if (muted) {
-          this.tracker?.track?.('mute');
-          this.bus.emit('ads:mute', { break: meta });
+          if (this.mutedByPlayer !== v) {
+            this.tracker?.track?.('mute');
+            this.bus.emit('ads:mute', { break: meta });
+          }
         } else {
           this.tracker?.track?.('unmute');
           this.bus.emit('ads:unmute', { break: meta });
         }
       }
+
+      this.mutedByPlayer = undefined;
 
       if (this.forcedMuteUntilInteraction && !this.ctx.core.userInteracted) return;
       if (this.syncingVolume) return;
@@ -2451,8 +2509,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     const tryPlay = (muted: boolean): Promise<void> | undefined => {
       try {
         if (muted) {
-          v.muted = true;
-          v.volume = 0;
+          this.muteForPolicy(v);
           this.forcedMuteUntilInteraction = true;
         }
         const p = v.play?.();
