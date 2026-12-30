@@ -90,7 +90,11 @@ test.describe('Ads — SIMID ad duration', () => {
     const CREATIVE = 'https://creative.test/creative.html';
 
     /** Plays the 5 s ad to its end, with its creative asking for `duration`. */
-    async function holdAd(page: Page, duration: number, { skipOffset, ...config }: Record<string, unknown> = {}) {
+    async function holdAd(
+      page: Page,
+      duration: number,
+      { skipOffset, pauseAtEnd, ...config }: Record<string, unknown> = {}
+    ) {
       await serveAds(page, {
         pre: vast({ id: 'ad', media: LONG_AD_CLIP, simid: CREATIVE, skipOffset: skipOffset as string | undefined }),
       });
@@ -110,23 +114,32 @@ test.describe('Ads — SIMID ad duration', () => {
           [`SIMID:Creative:${type}`, args] as const
         );
       await post('requestChangeAdDuration', { duration });
+      // Asked for by the creative itself: from here, the request could come after a short hold is over.
+      if (pauseAtEnd) {
+        await creative.evaluate(() =>
+          addEventListener('message', ({ data }) => {
+            const { type } = typeof data === 'string' ? JSON.parse(data) : data;
+            if (type !== 'SIMID:Media:ended') return;
+            (window as unknown as { simid: { post(t: string): void } }).simid.post('SIMID:Creative:requestPause');
+          })
+        );
+      }
       await expect
         .poll(() => page.evaluate(() => document.querySelector<HTMLVideoElement>('video.op-ads__media')?.ended), {
           timeout: 20_000,
         })
         .toBe(true);
-      return { post };
     }
     const names = async (page: Page) => (await eventNames(page)).filter((n) => /pause|resume|break:end/.test(n));
 
     test('the play button pauses and resumes it', async ({ page }) => {
-      await holdAd(page, 8);
+      await holdAd(page, 11);
       const button = page.locator(sel.play);
       await expect(button).toHaveClass(/op-controls__playpause--pause/);
 
       await button.click();
       await expect(button).not.toHaveClass(/op-controls__playpause--pause/);
-      await page.waitForTimeout(4000); // longer than the hold
+      await page.waitForTimeout(7000); // longer than the hold
       expect(await names(page)).toEqual(['ads:pause']);
 
       await button.click();
@@ -136,9 +149,7 @@ test.describe('Ads — SIMID ad duration', () => {
     });
 
     test('a creative that pauses itself is ended at simidMaxExtension', async ({ page }) => {
-      const { post } = await holdAd(page, -2, { simidMaxExtension: 3 });
-
-      await post('requestPause');
+      await holdAd(page, -2, { simidMaxExtension: 3, pauseAtEnd: true });
 
       await waitForAdEvent(page, 'ads:pause');
       await expect.poll(() => eventNames(page), { timeout: 6_000 }).toContain('ads:break:end');
@@ -146,11 +157,11 @@ test.describe('Ads — SIMID ad duration', () => {
     });
 
     test('a skip offset past the media end unlocks', async ({ page }) => {
-      await holdAd(page, -2, { skipOffset: '00:00:07' });
+      await holdAd(page, -2, { skipOffset: '00:00:11' });
       const skip = page.locator('.op-ads__skip-btn');
-      await expect(skip).toHaveText(/^[12]$/);
+      await expect(skip).toHaveText(/^[1-6]$/);
 
-      await expect(skip).toHaveText('Skip Ad', { timeout: 5_000 });
+      await expect(skip).toHaveText('Skip Ad', { timeout: 10_000 });
       await skip.click();
 
       await waitForAdEvent(page, 'ads:break:end');

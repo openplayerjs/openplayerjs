@@ -225,6 +225,14 @@ export async function waitForAdEvent(page: Page, name: string, count = 1): Promi
     .toBeGreaterThanOrEqual(count);
 }
 
+/** Clicks the skip button once it unlocks. The ad loops, or it can be over before a slow browser gets to the click. */
+export async function skipAd(page: Page): Promise<void> {
+  await page.locator('video.op-ads__media').evaluate((v: HTMLVideoElement) => {
+    v.loop = true;
+  });
+  await page.locator('.op-ads__skip-btn:enabled').click({ timeout: 15_000 });
+}
+
 export const contentTime = (page: Page) =>
   page.evaluate(() => document.querySelector<HTMLVideoElement>('#player')?.currentTime ?? 0);
 

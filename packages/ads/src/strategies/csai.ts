@@ -342,6 +342,8 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     mediaDuration?: number;
     pausedAt?: number;
     pausedByCreative?: boolean;
+    /** Who asked for a pause after the media's end but before its `ended` event, when the hold starts. */
+    pauseOnHold?: 'creative' | 'viewer';
     /** When `simidMaxExtension` runs out. */
     limitAt?: number;
     timer?: ReturnType<typeof setInterval>;
@@ -2365,6 +2367,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     this.log('SIMID ad outlasts its media', { duration: change.duration, mediaDuration });
     this.setHeldPlaying(true); // the media's end was reported as a pause
     this.tickAdClock();
+    if (change.pauseOnHold) this.pauseHeldAd(change.pauseOnHold === 'creative');
     return true;
   }
 
@@ -2389,7 +2392,11 @@ export class CsaiAdStrategy implements AdSessionStrategy {
    */
   private pauseHeldAd(byCreative = false): void {
     const change = this.adDurationChange;
-    if (!change || !this.heldAfterMedia || this.heldPaused) return;
+    if (!change || this.heldPaused) return;
+    if (!this.heldAfterMedia) {
+      if (this.adVideo?.ended) change.pauseOnHold ??= byCreative ? 'creative' : 'viewer';
+      return;
+    }
     change.pausedAt = Date.now();
     change.pausedByCreative = byCreative;
     this.simidSession?.pause();
@@ -2399,6 +2406,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
   private resumeHeldAd(): void {
     const change = this.adDurationChange;
+    if (change) change.pauseOnHold = undefined;
     if (change?.pausedAt === undefined) return;
     const paused = Date.now() - change.pausedAt;
     change.mediaEndedAt! += paused;

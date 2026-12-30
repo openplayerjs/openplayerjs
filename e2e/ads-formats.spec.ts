@@ -9,6 +9,7 @@ import {
   nonLinearVast,
   openPlayer,
   serveAds,
+  skipAd,
   vast,
   vmap,
   waitForAdEvent,
@@ -137,7 +138,7 @@ test.describe('Ads — viewer interaction', () => {
     await openPlayer(page, preroll('pre'));
 
     await page.click(sel.play);
-    await page.locator('.op-ads__skip-btn:enabled').click({ timeout: 15_000 });
+    await skipAd(page);
     await waitForContent(page, 1);
 
     expect(server.tracked).toContain('ad/skip');

@@ -11,6 +11,7 @@ import {
   openHarness,
   openPlayer,
   serveAds,
+  skipAd,
   TRACK,
   vast,
   vmap,
@@ -142,7 +143,7 @@ test.describe('Ads — the end of the content', () => {
     await page.click(sel.play);
     await waitForContent(page, 0.3);
     await seek(page, 5.5);
-    await page.locator('.op-ads__skip-btn:enabled').click({ timeout: 15_000 });
+    await skipAd(page);
     await waitForAdEvent(page, 'ads:break:end');
 
     expect((await content(page)).state).toBe('ended');
@@ -331,7 +332,7 @@ test.describe('Ads — the viewer around a break', () => {
     });
     await openPlayer(page, { breaks: [at('preroll', 'pod')] });
     await page.click(sel.play);
-    await page.locator('.op-ads__skip-btn:enabled').click({ timeout: 15_000 });
+    await skipAd(page);
     await expect.poll(() => server.tracked, { timeout: 15_000 }).toContain('two/complete');
     await waitForContent(page, 0.3);
     expect(server.tracked).toContain('one/skip');
