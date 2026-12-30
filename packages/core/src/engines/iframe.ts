@@ -87,11 +87,16 @@ export class IframeMediaSurface implements MediaSurface {
   private readonly pollIntervalMs: number;
   private readonly loop: () => boolean;
   private pollTimer: number | null = null;
+  private rateTimer: number | undefined;
 
   // Normalized state — updated by adapter events and polling
   private _paused = true;
   private _ended = false;
   private _playIntentAfterEnd = false;
+  /** Sought back from the end: the provider plays then, native media stays paused. Until play(), or it has paused. */
+  private heldAfterEnd: false | 'seeking' | 'pausing' = false;
+  /** The last thing reported was a pause. What the provider reports of a seek from here on is no `waiting` or `pause`. */
+  private pauseReported = false;
   /** play() was called, and the provider has yet to say that it plays. */
   private playPending = false;
   private _duration = NaN;
@@ -137,7 +142,10 @@ export class IframeMediaSurface implements MediaSurface {
     this._currentTime = time;
     this.pending.time = this.started ? undefined : time;
     // Back in the content: what the provider plays from here on is not the replay it does by itself after the end.
-    if (this._ended && !(time >= this._duration)) this._ended = false;
+    if (this._ended && !(time >= this._duration)) {
+      this._ended = false;
+      if (!this._playIntentAfterEnd) this.heldAfterEnd = 'seeking';
+    }
     this.internalBus.emit('seeking');
     // Native media sends both. The first tells where it went, which may not be where it was asked to go.
     const done = () => {
@@ -148,6 +156,7 @@ export class IframeMediaSurface implements MediaSurface {
     void this.attempt(() => {
       if (this.started || !this.ready) return this.adapter.seekTo(time);
     }).then(done, done);
+    if (this.heldAfterEnd) this.pause();
   }
 
   get duration(): number {
@@ -184,6 +193,7 @@ export class IframeMediaSurface implements MediaSurface {
     if (!this.ready) this.pending.rate = value;
     this.adapter.setPlaybackRate(value);
     this.applyRate(value);
+    this.readRateBack();
   }
 
   /** As with native media, what was asked last counts while the video loads. */
@@ -203,6 +213,8 @@ export class IframeMediaSurface implements MediaSurface {
 
   play(): Promise<void> {
     this._playIntentAfterEnd = this._ended;
+    this.heldAfterEnd = false;
+    this.pauseReported = false;
     this.playPending = this._paused;
     return Promise.resolve(this.adapter.play()).then(() => undefined);
   }
@@ -235,6 +247,7 @@ export class IframeMediaSurface implements MediaSurface {
 
   destroy(): void {
     this.stopPolling();
+    clearTimeout(this.rateTimer);
     this.adapter.off('ready', this.onAdapterReady);
     this.adapter.off('state', this.onAdapterState);
     this.adapter.off('error', this.onAdapterError);
@@ -276,6 +289,7 @@ export class IframeMediaSurface implements MediaSurface {
         // (e.g. YouTube) buffers as it auto-restarts, which would flicker the
         // loader on top of the ended/restart UI.  Only emit 'waiting' once the
         // user has expressed a new play intent.
+        if (this.heldAfterEnd || this.pauseReported) break;
         if (!this._ended || this._playIntentAfterEnd) this.internalBus.emit('waiting');
         break;
 
@@ -283,6 +297,11 @@ export class IframeMediaSurface implements MediaSurface {
         // Some iframe providers fires a spurious PLAYING state immediately after ENDED.
         // Suppress it unless the user explicitly called play() after the video ended.
         if (this._ended && !this._playIntentAfterEnd) break;
+        if (this.heldAfterEnd) {
+          this.heldAfterEnd = 'pausing';
+          this.pause();
+          break;
+        }
         // It also plays on after buffering, which is no `play`.
         const wasPaused = this._paused;
         this._paused = false;
@@ -290,6 +309,7 @@ export class IframeMediaSurface implements MediaSurface {
         this.playPending = false;
         this._ended = false;
         this._playIntentAfterEnd = false;
+        this.pauseReported = false;
         this.applyPendingTime();
         this.startPolling();
         if (wasPaused) this.internalBus.emit('play');
@@ -300,6 +320,16 @@ export class IframeMediaSurface implements MediaSurface {
       case 'paused':
         // The answer to the pause() sent at the end, below. The viewer paused nothing.
         if (this._ended && !this._playIntentAfterEnd) break;
+        if (this.heldAfterEnd) {
+          if (this.heldAfterEnd === 'pausing') {
+            this.heldAfterEnd = false;
+            this.pauseReported = true;
+          }
+          break;
+        }
+        // It buffered for a seek, and is paused as before.
+        if (this.pauseReported) break;
+        this.pauseReported = true;
         this._paused = true;
         this.playPending = false;
         this.stopPolling();
@@ -385,6 +415,16 @@ export class IframeMediaSurface implements MediaSurface {
     if (r === this._playbackRate) return;
     this._playbackRate = r;
     this.internalBus.emit('ratechange');
+  }
+
+  /** The provider may refuse a speed without a word, and polling, which would notice, stops while paused. */
+  private readRateBack(): void {
+    if (!this.ready || this.pollTimer != null || !this.adapter.getPlaybackRate) return;
+    clearTimeout(this.rateTimer);
+    // Not at once: providers answer with the old one until their iframe has caught up.
+    this.rateTimer = window.setTimeout(() => {
+      this.applyRate(this.safeNum(this.adapter.getPlaybackRate!()));
+    }, this.pollIntervalMs);
   }
 
   private applyVolume(v: number, muted: boolean): void {

@@ -23,6 +23,7 @@ class MockAdapter implements IframeMediaAdapter {
   readonly setPlaybackRateFn = jest.fn();
   getCurrentTimeFn = jest.fn(() => 0);
   getDurationFn = jest.fn(() => 0);
+  getPlaybackRate?: () => number;
 
   mount = this.mountFn;
   destroy = this.destroyFn;
@@ -687,7 +688,7 @@ describe('IframeMediaSurface lifecycle regressions', () => {
     expect(ended).toHaveBeenCalledTimes(1);
   });
 
-  test('seeking back after the end leaves the ended state and accepts playing', () => {
+  test('seeking back after the end leaves the ended state, and stays paused until play()', () => {
     const { adapter, surface } = makeSurface();
     adapter.emit('durationchange', 100);
     adapter.emit('state', 'playing');
@@ -703,9 +704,57 @@ describe('IframeMediaSurface lifecycle regressions', () => {
 
     surface.currentTime = 10;
     expect(surface.ended).toBe(false);
+    // What YouTube does on such a seek. Native media stays paused.
+    const events: string[] = [];
+    for (const e of ['play', 'playing', 'pause', 'waiting'] as const) surface.on(e, () => events.push(e));
+    adapter.pauseFn.mockClear();
+    adapter.emit('state', 'buffering');
+    adapter.emit('state', 'playing');
+    expect(adapter.pauseFn).toHaveBeenCalledTimes(1);
+    adapter.emit('state', 'paused');
+    expect(surface.paused).toBe(true);
+    expect(events).toEqual([]);
+
+    void surface.play();
     adapter.emit('state', 'playing');
     expect(surface.paused).toBe(false);
-    expect(onPlaying).toHaveBeenCalledTimes(1);
+    expect(events).toEqual(['play', 'playing']);
+  });
+
+  test('a seek while paused that buffers is no `waiting`, nor another `pause`', () => {
+    const { adapter, surface } = makeSurface();
+    const events: string[] = [];
+    for (const e of ['pause', 'waiting'] as const) surface.on(e, () => events.push(e));
+    adapter.emit('state', 'playing');
+    adapter.emit('state', 'paused');
+    surface.currentTime = 50;
+    adapter.emit('state', 'buffering');
+    adapter.emit('state', 'paused');
+    expect(events).toEqual(['pause']);
+
+    void surface.play();
+    adapter.emit('state', 'buffering');
+    adapter.emit('state', 'paused');
+    expect(events).toEqual(['pause', 'waiting', 'pause']);
+  });
+
+  test('a speed set while paused is read back, as the provider may have refused it', () => {
+    jest.useFakeTimers();
+    const { adapter, surface } = makeSurface();
+    adapter.getPlaybackRate = () => 2;
+    adapter.emit('ready');
+    adapter.emit('state', 'playing');
+    adapter.emit('state', 'paused');
+    surface.playbackRate = 5;
+    expect(surface.playbackRate).toBe(5);
+    jest.advanceTimersByTime(300);
+    expect(surface.playbackRate).toBe(2);
+
+    surface.playbackRate = 5;
+    surface.destroy();
+    jest.advanceTimersByTime(300);
+    expect(surface.playbackRate).toBe(5);
+    jest.useRealTimers();
   });
 
   test('ended is accepted when the last poll is stale but the adapter is at the end', () => {

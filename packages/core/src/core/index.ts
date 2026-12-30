@@ -56,6 +56,8 @@ export class Core {
   /** Also plays what has no address: a stream in `srcObject`. */
   private readonly nativeEngine: PlayerPlugin = new DefaultMediaEngine();
   private destroyed = false;
+  /** The page's `autoplay` was turned off. It comes back on destroy, for a player created on the element again. */
+  private autoplayTaken = false;
 
   constructor(media: HTMLMediaElement | string, config: PlayerConfig = {}) {
     if (typeof media === 'string') {
@@ -309,8 +311,14 @@ export class Core {
 
   pause() {
     this.playRequested = false;
-    // While loading there may be a play() to call off, so only a player with nothing loaded ignores this.
-    if (this.state.current === 'idle') return;
+    // While loading there may be a play() to call off. With nothing loaded there is only `autoplay`, as with native
+    // media, or an element that the page was playing before there was a player.
+    if (this.state.current === 'idle') {
+      const { autoplay } = this.media;
+      this.takeAutoplay();
+      if (!this.media.paused) this.media.pause();
+      if (!autoplay) return;
+    }
     this.emit('cmd:pause');
   }
 
@@ -320,6 +328,11 @@ export class Core {
     this.events.emit('player:destroy');
     this.detachEngine();
     this.restoreMarkupSources();
+    if (this.autoplayTaken) {
+      this.media.autoplay = true;
+      // Or the browser would start what was just put back.
+      if (this.media.paused) this.media.pause();
+    }
 
     this.createReadyPromise();
     this.readyReject?.(new Error('OpenPlayer: the player was destroyed'));
@@ -444,6 +457,12 @@ export class Core {
     if (this.media.getAttribute('src') === null) return;
     this.clearMarkupSources();
     this.media.load();
+  }
+
+  private takeAutoplay() {
+    if (!this.media.autoplay) return;
+    this.autoplayTaken = true;
+    this.media.autoplay = false;
   }
 
   private clearMarkupSources() {
@@ -818,7 +837,7 @@ export class Core {
       // Disable the autoplay attribute to prevent a native-vs-plugin race, then
       // propagate the play intent through Core's event system so plugins (e.g. AdsPlugin)
       // can intercept the preroll before content begins.
-      this.media.autoplay = false;
+      this.takeAutoplay();
       // Otherwise load() sees to it.
       if (!goesOn) queueMicrotask(() => this.emit('cmd:play'));
     }
