@@ -174,7 +174,8 @@ test('play, pause, seek and end are reported once each', async ({ page }) => {
 
 test('a stream plays in an <audio> element', async ({ page }) => {
   await serveHls(page, { 'index.m3u8': vod() });
-  await open(page, 'index.m3u8', '', 'audio');
+  // Muted, or Firefox reports an error for an <audio> on a machine without audio output, as in CI.
+  await open(page, 'index.m3u8', 'muted', 'audio');
   await play(page);
   // Audio players have no center button.
   await expect(page.locator(sel.play)).toHaveClass(/op-controls__playpause--pause/);

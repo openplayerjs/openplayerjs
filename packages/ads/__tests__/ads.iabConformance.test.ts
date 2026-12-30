@@ -121,6 +121,25 @@ describe('VMAP', () => {
     expect(new Set(ids).size).toBe(4);
   });
 
+  test.each(['start', '0%', ''])('repeatAfter: a break at [%s] is repeated from there', async (offset) => {
+    const t = await withVmap(adBreak(offset, 'repeatAfter="00:00:10"'));
+    Object.defineProperty(t.media, 'duration', { value: 100, configurable: true });
+    await t.contentAt(0);
+    await t.endAd();
+    await t.contentAt(9);
+    expect(t.payloads('ads:break:start')).toHaveLength(1);
+    await t.contentAt(10);
+    expect(t.payloads('ads:break:start')).toHaveLength(2);
+  });
+
+  test('repeatAfter: a post-roll is not repeated', async () => {
+    const t = await withVmap(adBreak('end', 'repeatAfter="00:00:10"'));
+    await t.endContent();
+    await t.endAd();
+    await t.contentAt(70);
+    expect(t.payloads('ads:break:start')).toHaveLength(1);
+  });
+
   test('repeatAfter: no break at or after the end', async () => {
     const t = await withVmap(adBreak('00:00:10', 'repeatAfter="00:00:50"'));
     Object.defineProperty(t.media, 'duration', { value: 60, configurable: true });
@@ -362,6 +381,46 @@ describe('Beside a linear ad', () => {
     expect(tracker().trackURLs.mock.calls).toEqual([[['https://t.test/view']]]);
     await t.endAd();
     expect(shown()).toHaveLength(0);
+  });
+
+  test.each([
+    [
+      { xPosition: 'left', yPosition: 'top' },
+      { left: '0px', top: '0px', right: '', bottom: '' },
+    ],
+    [
+      { xPosition: 'right', yPosition: 'bottom' },
+      { left: '', top: '', right: '0px', bottom: '0px' },
+    ],
+    [
+      { xPosition: 12, yPosition: 34 },
+      { left: '12px', top: '34px', right: '', bottom: '' },
+    ],
+  ])('an icon is placed at %j', async (position, expected) => {
+    vastGetMock.mockResolvedValue(linearVast(undefined, { icons: [{ ...icon, ...position }] }));
+    await start(preroll);
+    at(0);
+    const { left, top, right, bottom } = shown()[0].style;
+    expect({ left, top, right, bottom }).toEqual(expected);
+  });
+
+  test('icons without a program are all shown; without a size, text or trackers they do without', async () => {
+    const open = jest.spyOn(window, 'open').mockReturnValue(null);
+    const bare = { offset: -1, duration: -1, iconClickThroughURLTemplate: 'https://choices.test/' };
+    const icons = [
+      { ...bare, iframeResource: 'https://ads.test/i.html' },
+      { ...bare, iframeResource: 'https://ads.test/j.html', hoverText: 'About', iconClickThroughURLTemplate: null },
+    ];
+    vastGetMock.mockResolvedValue(linearVast(undefined, { icons }));
+    await start(preroll);
+    at(0);
+    const [first, second] = shown();
+    expect([first.getAttribute('aria-label'), first.style.width, first.style.height]).toEqual([null, '', '']);
+    expect([second.title, second.querySelector('iframe')!.title]).toEqual(['About', 'About']);
+    first.click();
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(tracker().trackURLs).not.toHaveBeenCalled();
+    open.mockRestore();
   });
 
   test('an icon keeps to its offset and duration', async () => {
