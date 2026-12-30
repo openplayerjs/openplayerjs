@@ -42,9 +42,7 @@ jest.mock('hls.js', () => {
     swapAudioCodec = jest.fn();
     destroy = jest.fn();
 
-    constructor(_cfg: HlsConfig) {
-      //
-    }
+    constructor(readonly cfg: HlsConfig) {}
 
     on(event: string, handler: (...args: unknown[]) => void) {
       const set = this.handlers.get(event) ?? new Set();
@@ -157,6 +155,32 @@ describe('HlsMediaEngine branch coverage', () => {
     // second emission is a no-op (startedLoad guard)
     ctx.events.emit('cmd:startLoad');
     expect(adapter!.startLoad).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    ['#t=6', 6],
+    ['#t=npt:1:30,120', 90],
+    ['#a=b&t=1:00:01.5', 3601.5],
+    ['#t=,10', undefined],
+    ['#t=x', undefined],
+    ['', undefined],
+  ])('a media fragment [%s] starts the stream at %s', (hash, start) => {
+    const at = (preload: 'auto' | 'none', config = {}) => {
+      const engine = new HlsMediaEngine(config);
+      const ctx = createTestMediaEngineContext({ autoplay: false, preload });
+      ctx.activeSource = { src: `https://example.com/stream.m3u8${hash}`, type: 'application/x-mpegURL' };
+      engine.attach(ctx);
+      const adapter = engine.getAdapter<HlsMockWithEmit & { cfg: HlsConfig }>()!;
+      ctx.events.emit('cmd:startLoad');
+      return { position: adapter.cfg.startPosition, startLoad: adapter.startLoad };
+    };
+    expect(at('auto').position).toBe(start);
+    // The engine config wins.
+    expect(at('auto', { startPosition: 3 }).position).toBe(3);
+    // hls.js does not read the config when loading is deferred.
+    const { startLoad } = at('none');
+    expect(startLoad).toHaveBeenCalledTimes(1);
+    expect(startLoad).toHaveBeenCalledWith(...(start === undefined ? [] : [start]));
   });
 
   test('cmd:startLoad is a no-op when autoStartLoad is true (preload != none)', () => {

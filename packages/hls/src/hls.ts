@@ -105,6 +105,14 @@ export type HlsInterstitialSignal =
 /** Engine config = hls.js config plus an optional injectable Hls class (for tests). */
 type HlsEngineConfig = Partial<HlsConfig> & { hlsClass?: typeof Hls };
 
+/** Seconds at which a media fragment starts: `#t=90`, `#t=npt:1:30`, `#t=90,120`. */
+function fragmentStart(src = ''): number | undefined {
+  const [, hash = ''] = src.split('#');
+  const [, h = 0, m = 0, s] =
+    /^(?:npt:)?(?:(?:(\d+):)?(\d+):)?(\d+(?:\.\d+)?)/.exec(new URLSearchParams(hash).get('t') ?? '') ?? [];
+  return s === undefined ? undefined : Number(h) * 3600 + Number(m) * 60 + Number(s) || undefined;
+}
+
 export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
   name = 'hls-engine';
   version = '1.0.0';
@@ -115,6 +123,8 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
   private attemptedErrorRecovery: number | null = null;
   private recoverSwapAudioCodecTimestamp: number | null = null;
   private startedLoad = false;
+  /** Where the address says to start (`#t=`), until playback has got there. */
+  private fragmentStart?: number;
   private adapterListeners: AdapterListener[] = [];
   private HlsClass: typeof Hls;
   private hlsConfig: Partial<HlsConfig>;
@@ -530,6 +540,11 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
     // Read before hls.js touches it: it disables remote playback under ManagedMediaSource.
     this.remotePlaybackDisabled = ctx.media.disableRemotePlayback;
 
+    // As with a file, a position set on the player wins over the one in the address.
+    this.fragmentStart =
+      ctx.core.currentTime > 0 || this.hlsConfig.startPosition !== undefined
+        ? undefined
+        : fragmentStart(ctx.activeSource?.src);
     this.adapter = new this.HlsClass({
       lowLatencyMode: true,
       backBufferLength: 90,
@@ -546,6 +561,7 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
       // hls.js 1.7 freezes on live streams when it appends an ad to the content's buffer and the resume point
       // is not at a segment boundary.
       interstitialAppendInPlace: false,
+      ...(this.fragmentStart !== undefined && { startPosition: this.fragmentStart }),
       ...this.hlsConfig,
       autoStartLoad,
     });
@@ -586,7 +602,9 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
     if (!autoStartLoad) this.loadWhileSeekingPaused(ctx.media);
     const trackPosition = () => {
       // An emptied `<video>` reports 0.
-      if (ctx.media.readyState > 0) this.position = ctx.media.currentTime;
+      if (ctx.media.readyState === 0) return;
+      this.position = ctx.media.currentTime;
+      if (this.position > 0) this.fragmentStart = undefined;
     };
     this.addMediaListener(ctx.media, 'timeupdate', trackPosition);
     this.addMediaListener(ctx.media, 'seeking', trackPosition);
@@ -833,8 +851,10 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
     if (autoStartLoad) return;
     if (this.startedLoad) return;
     this.startedLoad = true;
+    // A deferred start does not read `startPosition` from the config.
+    if (this.fragmentStart !== undefined && !this.core?.currentTime) this.adapter.startLoad(this.fragmentStart);
     // hls.js places its interstitial schedule from the start position, which a bare startLoad() discards.
-    if (this.hlsConfig.enableInterstitialPlayback) this.adapter.startLoad(this.adapter.startPosition);
+    else if (this.hlsConfig.enableInterstitialPlayback) this.adapter.startLoad(this.adapter.startPosition);
     else this.adapter.startLoad();
   }
 
