@@ -39,6 +39,9 @@ type Options = {
 export const video = (attributes = '', src = CONTENT, id = 'player') =>
   `<video id="${id}" playsinline ${attributes}><source src="${src}" type="video/webm"></video>`;
 
+/** JSON for an inline `<script>`, which a `</script>` in a value would end. */
+const inlineJson = (value: unknown) => JSON.stringify(value).replace(/</g, '\\u003C');
+
 /** Errors of the page, for tests to expect none. */
 export function pageErrors(page: Page): string[] {
   const errors: string[] = [];
@@ -61,7 +64,7 @@ export async function openUmdPage(page: Page, options: Options = {}): Promise<vo
         ${options.head ?? ''}</head><body>${body}
         <script src="/packages/player/dist/openplayer.js"></script>${scripts.join('')}
         <script>
-          window.cores = ${JSON.stringify(targets)}.map((id) => new OpenPlayerJS(id, ${JSON.stringify(config)}).init());
+          window.cores = ${inlineJson(targets)}.map((id) => new OpenPlayerJS(id, ${inlineJson(config)}).init());
           window.core = window.cores[0];
         </script></body></html>`,
     })
