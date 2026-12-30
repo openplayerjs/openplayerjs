@@ -58,7 +58,7 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
     const adapter = new YouTubeIframeAdapter({
       videoId,
       noCookie: this.noCookie,
-      start: this.extractStart(urlOrId),
+      ...this.extractRange(urlOrId),
     });
     // Before the surface subscribes, so that `core.isLive` is right when `playing` is emitted.
     adapter.on('state', (state) => {
@@ -285,13 +285,20 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
     return /^[a-zA-Z0-9_-]{11}$/.test(s) && !NOT_VIDEO_IDS.includes(s);
   }
 
-  /** Seconds at which a link starts: `t` in shared links (`90`, `90s`, `1m30s`), `start` in embed URLs. */
-  private extractStart(urlOrId: string): number | undefined {
-    if (!this.isYouTubeUrl(urlOrId)) return undefined;
+  /**
+   * Seconds at which a link starts and ends: `t` in shared links (`90`, `90s`, `1m30s`), `start` and `end` in embed
+   * URLs. Both count from the beginning of the video.
+   */
+  private extractRange(urlOrId: string): { start?: number; end?: number } {
+    if (!this.isYouTubeUrl(urlOrId)) return {};
     const { searchParams } = new URL(urlOrId, 'https://example.com');
-    const value = searchParams.get('t') ?? searchParams.get('start') ?? '';
-    const [, h = 0, m = 0, s = 0] = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/.exec(value) ?? [];
-    return Number(h) * 3600 + Number(m) * 60 + Number(s) || undefined;
+    const seconds = (value: string | null): number | undefined => {
+      const [, h = 0, m = 0, s = 0] = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/.exec(value ?? '') ?? [];
+      return Number(h) * 3600 + Number(m) * 60 + Number(s) || undefined;
+    };
+    const start = seconds(searchParams.get('t') ?? searchParams.get('start'));
+    const end = seconds(searchParams.get('end'));
+    return { start, end: end && end > (start ?? 0) ? end : undefined };
   }
 
   private extractVideoId(urlOrId: string, type?: string): string | null {

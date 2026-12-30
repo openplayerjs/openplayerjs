@@ -52,6 +52,9 @@ YouTube URLs without a video ID (channels, playlists, also `/embed/videoseries` 
 - `loop` on the `<video>` is read at each end: the surface then starts over without `ended`. `playerVars.loop` only works with a playlist
 - `play()` after the end seeks to 0 first, unless the position was changed. YouTube only pauses otherwise
 - Auto-generated captions (`kind: 'asr'`) may be on by default but are missing from `tracklist`, even next to other tracks; they are taken from the active `track`
+- `play()` returns a promise that waits for YouTube: it resolves on `playing`, and rejects with `NotAllowedError` on `onAutoplayBlocked`. A pause, an error, the end and `destroy()` resolve it, so it never stays pending because of them. `unstarted` does not: YouTube sends it during a normal start. `playVideo()` itself is still called synchronously
+- `end` in an embed URL goes to `playerVars.end`. YouTube's `ENDED` there is sent on as the `ended` event, since the surface ignores an `ended` _state_ that is far from the duration
+- YouTube's behavior around seeking is evened out in core's `IframeMediaSurface`: a seek while paused gives no `waiting` or second `pause`, a seek back from the end stays paused, and a speed set while paused is read back (YouTube refuses some without an error)
 - `onAutoplayBlocked` is reported as `paused`. Otherwise the player stays in `waiting`, e.g. on iOS when loading outlasts the tap
 
 ## Testing patterns

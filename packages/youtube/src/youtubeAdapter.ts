@@ -150,6 +150,7 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
   private readonly videoId: string;
   private readonly noCookie: boolean;
   private readonly start?: number;
+  private readonly end?: number;
   private readonly handlers: HandlerSets = {};
   private iframeEl: HTMLIFrameElement | null = null;
   private mountEl: HTMLElement | null = null;
@@ -162,16 +163,21 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
   private autoCaptions: YTCaptionTrack | null = null;
   private readyTimer: number | undefined;
   private ended = false;
+  /** YouTube's last word was that it plays. */
+  private playing = false;
+  /** A play() that waits for YouTube to say what became of it. */
+  private awaitedPlay: { promise: Promise<void>; resolve(): void; reject(e: unknown): void } | null = null;
 
   /** YT adds most methods to its player object only once it is ready; calling them earlier throws. */
   private get readyPlayer(): YTPlayer | null {
     return this._ready ? this.player : null;
   }
 
-  constructor(options: { videoId: string; noCookie?: boolean; start?: number }) {
+  constructor(options: { videoId: string; noCookie?: boolean; start?: number; end?: number }) {
     this.videoId = options.videoId;
     this.noCookie = options.noCookie ?? false;
     this.start = options.start;
+    this.end = options.end;
   }
 
   // ─── Event emitter ──────────────────────────────────────────────────────
@@ -234,6 +240,7 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
           playsinline: 1,
           cc_load_policy: 1,
           ...(this.start && { start: this.start }),
+          ...(this.end && { end: this.end }),
         },
         events: {
           onReady: () => {
@@ -251,9 +258,16 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
             const state: IframePlaybackState = YT_STATE_MAP[e.data] ?? 'idle';
             if (state === 'ended') this.ended = true;
             else if (state === 'playing') this.ended = false;
-            this.emit('state', state);
+            this.playing = state === 'playing';
+            if (state === 'playing' || state === 'paused' || state === 'ended') this.settlePlay();
+            if (state === 'ended' && this.isAtEndOfLink()) {
+              // Not as a state, which counts only close to the end of the whole video.
+              this.player?.pauseVideo();
+              this.emit('ended');
+            } else this.emit('state', state);
           },
           onError: (e) => {
+            this.settlePlay();
             this.emit('error', e.data);
           },
           onPlaybackRateChange: (e) => {
@@ -262,6 +276,7 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
           // Mobile browsers do this when the video took too long to load after the tap. YouTube has
           // reported buffering by then and reports no other state, so the player would wait forever.
           onAutoplayBlocked: () => {
+            this.settlePlay(new DOMException('YouTube: the browser blocked playback', 'NotAllowedError'));
             this.emit('state', 'paused');
           },
         },
@@ -297,6 +312,7 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
 
   private fail(err: unknown): void {
     this.failed = true;
+    this.settlePlay();
     this.emit('error', err);
   }
 
@@ -314,12 +330,14 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
     this.iframeEl = null;
     this._ready = false;
     this.ended = false;
+    this.playing = false;
   }
 
   destroy(): void {
     this.destroyed = true;
     this.removePlayer();
     this._pendingPlay = false;
+    this.settlePlay();
 
     for (const key of Object.keys(this.handlers) as (keyof IframeMediaAdapterEvents)[]) {
       (this.handlers[key] as Set<unknown> | undefined)?.clear();
@@ -332,7 +350,39 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
 
   // ─── Playback ───────────────────────────────────────────────────────────
 
-  play(): void {
+  /** Resolves once the video plays, or something else came in between, and rejects when the browser blocks it. */
+  play(): Promise<void> {
+    if (!this.playing) this.awaitedPlay ??= this.createAwaitedPlay();
+    const playing = this.awaitedPlay?.promise ?? Promise.resolve();
+    this.requestPlay();
+    return playing;
+  }
+
+  private createAwaitedPlay(): NonNullable<YouTubeIframeAdapter['awaitedPlay']> {
+    let resolve!: () => void;
+    let reject!: (e: unknown) => void;
+    const promise = new Promise<void>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    // Nobody may be waiting for it.
+    promise.catch(() => undefined);
+    return { promise, resolve, reject };
+  }
+
+  private settlePlay(blocked?: DOMException): void {
+    const pending = this.awaitedPlay;
+    this.awaitedPlay = null;
+    if (blocked) pending?.reject(blocked);
+    else pending?.resolve();
+  }
+
+  /** YouTube may stop a little before the time the link gives. */
+  private isAtEndOfLink(): boolean {
+    return !!this.end && this.getCurrentTime() >= this.end - 1;
+  }
+
+  private requestPlay(): void {
     if (!this._ready) {
       this._pendingPlay = true;
       if (this.failed && this.container) {
@@ -350,6 +400,7 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
 
   pause(): void {
     this._pendingPlay = false;
+    this.settlePlay();
     this.readyPlayer?.pauseVideo();
   }
 

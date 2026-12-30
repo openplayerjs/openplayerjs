@@ -1,12 +1,17 @@
 /** @jest-environment jsdom */
 
-import { Core, getCaptionTrackProvider } from '@openplayerjs/core';
+import { getCaptionTrackProvider, type Core } from '@openplayerjs/core';
 import type { YouTubeMediaEngine as Engine } from '../src/youtube';
 
 type Opts = {
   videoId: string;
-  playerVars: { start?: number };
-  events: { onReady: () => void; onStateChange: (e: { data: number }) => void; onAutoplayBlocked: () => void };
+  playerVars: { start?: number; end?: number };
+  events: {
+    onReady: () => void;
+    onError: (e: { data: number }) => void;
+    onStateChange: (e: { data: number }) => void;
+    onAutoplayBlocked: () => void;
+  };
 };
 type Track = { languageCode: string; displayName: string; vss_id?: string };
 
@@ -82,11 +87,13 @@ const iframes = () => [...document.querySelectorAll<HTMLIFrameElement>('iframe')
 
 describe('YouTubeMediaEngine lifecycle', () => {
   let YouTubeMediaEngine: typeof Engine;
+  // The engine's own copy of core, with which it shares module state.
+  let IsolatedCore: typeof Core;
   let container: HTMLElement;
   let core: Core | undefined;
 
   const makeCore = (config: ConstructorParameters<typeof Core>[1] = {}) => {
-    core = new Core(container.querySelector('video')!, { plugins: [new YouTubeMediaEngine()], ...config });
+    core = new IsolatedCore(container.querySelector('video')!, { plugins: [new YouTubeMediaEngine()], ...config });
     return core;
   };
   const load = async (src: string) => {
@@ -109,6 +116,7 @@ describe('YouTubeMediaEngine lifecycle', () => {
     // The API promise is module state.
     await jest.isolateModulesAsync(async () => {
       ({ YouTubeMediaEngine } = await import('../src/youtube'));
+      ({ Core: IsolatedCore } = await import('@openplayerjs/core'));
     });
   });
 
@@ -142,6 +150,79 @@ describe('YouTubeMediaEngine lifecycle', () => {
     await load(src);
     await apiLoaded();
     expect(FakePlayer.all[0].opts.playerVars.start).toBe(start);
+  });
+
+  test.each([
+    ['https://www.youtube.com/embed/aaaaaaaaaaa?start=30&end=32', 32],
+    ['https://www.youtube.com/embed/aaaaaaaaaaa?start=30&end=20', undefined],
+    ['https://youtu.be/aaaaaaaaaaa?t=30', undefined],
+  ])('%s ends at %s', async (src, end) => {
+    win.YT = { Player: FakePlayer };
+    await load(src);
+    expect(FakePlayer.all[0].opts.playerVars.end).toBe(end);
+  });
+
+  test('the end of the link ends the video, though it is long before its duration', async () => {
+    win.YT = { Player: FakePlayer };
+    const c = await load('https://www.youtube.com/embed/aaaaaaaaaaa?end=32');
+    const player = FakePlayer.all[0] as FakePlayer & { getCurrentTime: unknown };
+    player.ready();
+    player.playing();
+    player.getCurrentTime = () => 10;
+    player.opts.events.onStateChange({ data: 0 });
+    expect(c.state.current).toBe('playing');
+    player.getCurrentTime = () => 32;
+    player.opts.events.onStateChange({ data: 0 });
+    expect(c.state.current).toBe('ended');
+    expect(player.pauseVideo).toHaveBeenCalled();
+  });
+
+  describe('play()', () => {
+    const played = async () => {
+      win.YT = { Player: FakePlayer };
+      const c = await load(A);
+      const player = FakePlayer.all[0];
+      player.ready();
+      const outcome = jest.fn();
+      const play = () =>
+        void c.play().then(
+          () => outcome('resolved'),
+          (e: Error) => outcome(e.name)
+        );
+      play();
+      await flush();
+      expect(outcome).not.toHaveBeenCalled();
+      return { c, player, outcome, play, state: (data: number) => player.opts.events.onStateChange({ data }) };
+    };
+
+    test('is resolved once the video plays, and at once when it plays already', async () => {
+      const { player, outcome, play, state } = await played();
+      state(3);
+      await flush();
+      expect(outcome).not.toHaveBeenCalled();
+      player.playing();
+      await flush();
+      expect(outcome.mock.calls).toEqual([['resolved']]);
+      play();
+      await flush();
+      expect(outcome).toHaveBeenCalledTimes(2);
+    });
+
+    test('is rejected when the browser blocks it', async () => {
+      const { player, outcome } = await played();
+      player.opts.events.onAutoplayBlocked();
+      await flush();
+      expect(outcome.mock.calls).toEqual([['NotAllowedError']]);
+    });
+
+    test.each(['pause', 'error', 'destroy'])('does not wait forever after a %s', async (what) => {
+      const { c, player, outcome } = await played();
+      if (what === 'pause') c.pause();
+      else if (what === 'error') player.opts.events.onError({ data: 150 });
+      else c.destroy();
+      await flush();
+      expect(outcome).toHaveBeenCalledTimes(1);
+    });
   });
 
   test('`loop` on the media element starts the video over', async () => {
@@ -300,7 +381,7 @@ describe('YouTubeMediaEngine lifecycle', () => {
     await flush();
     expect(c.state.current).toBe('error');
 
-    await expect(c.play()).resolves.toBeUndefined();
+    const playing = c.play();
     expect(c.state.current).toBe('waiting');
     if (!apiReady) await apiLoaded();
     await flush();
@@ -310,6 +391,8 @@ describe('YouTubeMediaEngine lifecycle', () => {
     expect(iframes()).toEqual(['aaaaaaaaaaa']);
     expect(container.childElementCount).toBe(apiReady ? children : children + 1);
     expect((player as unknown as { playVideo: jest.Mock }).playVideo).toHaveBeenCalledTimes(1);
+    player.playing();
+    await expect(playing).resolves.toBeUndefined();
   });
 
   test('reports the error again when loading fails once more, and does not retry by itself', async () => {
@@ -523,7 +606,7 @@ describe('YouTubeMediaEngine lifecycle', () => {
   test('stops waiting when the browser blocks playback, and plays on the next play()', async () => {
     win.YT = { Player: FakePlayer };
     const c = await load(A);
-    void c.play();
+    void c.play().catch(() => undefined);
     const player = FakePlayer.all[0];
     player.ready();
     player.opts.events.onStateChange({ data: 3 });

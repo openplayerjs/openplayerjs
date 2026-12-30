@@ -179,7 +179,8 @@ new OpenPlayerJS('my-video', { youtube: { noCookie: true } });
 | Legacy embed URL    | `https://www.youtube.com/v/<id>`              |
 | No-cookie embed URL | `https://www.youtube-nocookie.com/embed/<id>` |
 
-A start time in the link is kept: `?t=90`, `?t=90s`, `?t=1m30s`, or `?start=90` in embed URLs. The `loop` attribute of the
+A start time in the link is kept: `?t=90`, `?t=90s`, `?t=1m30s`, or `?start=90` in embed URLs. So is the end in embed
+URLs (`?end=120`, counted from the beginning of the video). The `loop` attribute of the
 `<video>` element works too.
 | Bare video ID | `dQw4w9WgXcQ` (11 characters) |
 
@@ -198,7 +199,7 @@ import { YouTubeIframeAdapter } from '@openplayerjs/youtube';
 
 const adapter = new YouTubeIframeAdapter({ videoId: 'dQw4w9WgXcQ', noCookie: true });
 await adapter.mount(containerEl);
-adapter.play();
+await adapter.play(); // resolves once it plays, rejects with `NotAllowedError` when the browser blocks it
 ```
 
 ---
