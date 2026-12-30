@@ -177,9 +177,13 @@ test('captions added by the page turn on and load', async ({ page }) => {
   await withCore(page, (c) => {
     c.addCaptions({ src: '/examples/captions/captions-en.vtt', srclang: 'en', label: 'English' });
   });
-  await expect(page.locator(sel.captions)).toBeVisible();
-  await page.click(sel.captions);
-  await expect(page.locator(sel.captions)).toHaveAttribute('aria-pressed', 'true');
+  const button = page.locator(sel.captions);
+  await expect(button).toBeVisible();
+  // WebKit may turn them on by itself, before or after the click.
+  await expect(async () => {
+    if ((await button.getAttribute('aria-pressed')) !== 'true') await button.click();
+    await expect(button).toHaveAttribute('aria-pressed', 'true', { timeout: 500 });
+  }).toPass({ timeout: 10_000 });
   await page.click(sel.play);
   await expectPlaying(page);
   await expect
@@ -378,9 +382,10 @@ test('captions: choose among two, off, and on again', async ({ page }) => {
 });
 
 test('audio: 404, then a good file', async ({ page }) => {
+  // Muted, or Firefox reports an error for an <audio> on a machine without audio output, as in CI.
   await page.route('**/missing.webm', (r) => r.fulfill({ status: 404, body: '' }));
   await openUmdPage(page, {
-    body: `<div style="width:640px"><audio id="player" preload="none" src="/missing.webm"></audio></div>`,
+    body: `<div style="width:640px"><audio id="player" muted preload="none" src="/missing.webm"></audio></div>`,
   });
   await page.click(sel.play);
   await expect.poll(() => state(page)).toBe('error');

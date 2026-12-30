@@ -164,11 +164,13 @@ test.describe('A video that plays before there is a player', () => {
     });
 
   test('goes on playing from the same position', async ({ page }) => {
-    await open(page, media(FILE));
+    // On a busy machine WebKit can hold back the click until the short file is over, so it loops.
+    await open(page, media(FILE, 'loop'));
     await playNatively(page);
     await create(page);
+    expect(await currentTime(page)).toBeGreaterThanOrEqual(2);
     await waitForPlayback(page, 2.4);
-    expect(await state(page)).toBe('playing');
+    await expect.poll(() => state(page)).toBe('playing');
     await expect(page.locator(sel.play)).toHaveClass(/op-controls__playpause--pause/);
     await clickPause(page);
     expect(await state(page)).toBe('paused');
