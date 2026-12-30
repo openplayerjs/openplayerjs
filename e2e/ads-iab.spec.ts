@@ -5,6 +5,7 @@ import {
   ADS,
   companionCreative,
   contentTime,
+  eventNames,
   LONG_AD_CLIP,
   nonLinearVast,
   openPlayer,
@@ -689,4 +690,307 @@ test.describe('VAST — what the viewer did, and did not do', () => {
     expect(server.tracked).toContain('ad/complete');
     expect(server.tracked).not.toContain('ad/mute');
   });
+});
+
+const linearAd = (id: string, attributes = '', media = AD_CLIP) =>
+  inline({ media })
+    .replace(/^<VAST[^>]*>|<\/VAST>$/g, '')
+    .replace('<Ad id="ad">', `<Ad id="${id}" ${attributes}>`)
+    .replaceAll(`${TRACK}/ad/`, `${TRACK}/${id}/`);
+const document = (...ads: string[]) => `<VAST version="4.3">${ads.join('')}</VAST>`;
+const played = (server: AdServer) => server.tracked.filter((t) => t.endsWith('/impression'));
+
+/** The `<Ad>` of a document from `wrapper()`, with attributes for its `<Ad>` and `<Wrapper>`. */
+const wrapperAd = (id: string, tag: string, attributes = '', sequence = '') =>
+  wrapper(id, tag)
+    .replace(/^<VAST[^>]*>|<\/VAST>$/g, '')
+    .replace('<Wrapper>', `<Wrapper ${attributes}>`)
+    .replace(`<Ad id="${id}">`, `<Ad id="${id}" ${sequence}>`);
+
+test.describe('VAST — stand-alone ads and wrappers', () => {
+  test('the next stand-alone ad plays, and is tracked, when the first has none to offer', async ({ page }) => {
+    const empty = wrapperAd('wrapper', 'empty');
+    const server = await serveAds(page, { pre: document(empty, linearAd('spare')), empty: document() });
+    await playToContent(page, preroll('pre'));
+
+    expect(played(server)).toEqual(['spare/impression']);
+    expect(server.tracked).toContain('wrapper/error/303');
+  });
+
+  test('a stand-alone ad beside a pod is left out too when the VAST is given as text', async ({ page }) => {
+    const server = await serveAds(page, {});
+    const src = document(linearAd('one', 'sequence="1"'), linearAd('two', 'sequence="2"'), linearAd('spare'));
+    await playToContent(page, { breaks: [{ id: 'pre', at: 'preroll', source: { type: 'VAST', src } }] });
+
+    expect(played(server)).toEqual(['one/impression', 'two/impression']);
+  });
+
+  test('the companion of the ad is shown rather than that of its wrapper', async ({ page }) => {
+    const companion = (id: string) => companionCreative.replaceAll('/companion/', `/${id}/`);
+    const server = await serveAds(page, {
+      pre: wrapper('wrapper', 'ad').replace('</Creatives>', `${companion('outer')}</Creatives>`),
+      ad: inline({ creatives: companion('inner') }),
+    });
+    await openPlayer(page, preroll('pre', { companionSelector: '#companions' }));
+    await page.click(sel.play);
+
+    await expect.poll(() => server.tracked).toContain('ad/impression');
+    expect(server.tracked).toContain('inner/view');
+    expect(server.tracked).not.toContain('outer/view');
+  });
+
+  test('a VMAP break for non-linear ads does not play a linear one (201)', async ({ page }) => {
+    const server = await serveAds(page, {
+      schedule: vmap({ id: 'over', offset: '00:00:00.500', tag: 'ad' }).replace('"linear"', '"nonlinear"'),
+      ad: vast({ id: 'ad' }),
+    });
+    await playToContent(page, schedule);
+    await waitForContent(page, 1.5);
+
+    expect(server.tracked).toContain('ad/error/201');
+    expect(played(server)).toEqual([]);
+    expect(tracked(server, 'over/error')).toBe(1);
+  });
+});
+
+test.describe('VAST — wrappers and pods', () => {
+  const pod = (...ids: string[]) => ids.map((id, i) => linearAd(id, `sequence="${i + 1}"`));
+
+  for (const [fallback, expected] of [
+    ['true', ['spare/impression', 'two/impression']],
+    ['false', ['two/impression']],
+  ] as const) {
+    test(`fallbackOnNoAd="${fallback}" on a wrapper of a pod that gives no ad`, async ({ page }) => {
+      const server = await serveAds(page, {
+        pre: document(
+          wrapperAd('wrapper', 'empty', `fallbackOnNoAd="${fallback}"`, 'sequence="1"'),
+          linearAd('two', 'sequence="2"'),
+          linearAd('spare')
+        ),
+        empty: document(),
+      });
+      await playToContent(page, preroll('pre'));
+
+      expect(played(server)).toEqual(expected);
+      expect(tracked(server, 'wrapper/error/303')).toBe(1);
+    });
+  }
+
+  test('only one of several stand-alone ads plays', async ({ page }) => {
+    const server = await serveAds(page, { pre: document(linearAd('one'), linearAd('two')) });
+    await playToContent(page, preroll('pre'));
+
+    expect(played(server)).toEqual(['one/impression']);
+  });
+
+  test('followAdditionalWrappers="false" allows no wrapper after the next', async ({ page }) => {
+    const server = await serveAds(page, {
+      pre: document(wrapperAd('outer', 'inner', 'followAdditionalWrappers="false"')),
+      inner: wrapper('inner', 'ad'),
+      ad: inline({ media: AD_CLIP }),
+    });
+    await playToContent(page, preroll('pre'));
+
+    expect(server.requested).not.toContain(`${ADS}/ad`);
+    expect(played(server)).toEqual([]);
+  });
+
+  for (const [attributes, expected] of [
+    ['', []],
+    ['allowMultipleAds="true"', ['one/impression', 'two/impression']],
+  ] as const) {
+    test(`a pod behind a wrapper with [${attributes}] plays ${expected.length} ads`, async ({ page }) => {
+      const server = await serveAds(page, {
+        pre: document(wrapperAd('wrapper', 'pod', attributes)),
+        pod: document(...pod('one', 'two')),
+      });
+      await playToContent(page, preroll('pre'));
+
+      // Each ad reports the impression of the wrapper too.
+      expect(played(server).filter((t) => !t.startsWith('wrapper'))).toEqual(expected);
+      expect(tracked(server, 'wrapper/error/303')).toBe(expected.length ? 0 : 1);
+    });
+  }
+
+  test('an ad of a category its wrapper blocks does not play (205)', async ({ page }) => {
+    const server = await serveAds(page, {
+      pre: wrapper('wrapper', 'ad').replace(
+        '<Creatives>',
+        '<BlockedAdCategories authority="iabtechlab.com">232</BlockedAdCategories><Creatives>'
+      ),
+      ad: inline({ ad: '<Category authority="iabtechlab.com">232</Category>' }),
+    });
+    await playToContent(page, preroll('pre'));
+
+    expect([...server.tracked].sort()).toEqual(['ad/error/205', 'wrapper/error/205']);
+  });
+
+  test('the click-through and the icon closest to the ad win', async ({ page }) => {
+    const parts = (
+      id: string
+    ) => `<Icons><Icon program="AdChoices" width="20" height="20" xPosition="right" yPosition="top">
+      <StaticResource creativeType="image/png">${url(`${ADS}/banner.png?${id}`)}</StaticResource></Icon></Icons>
+      <VideoClicks><ClickThrough>${url(`https://advertiser.test/${id}`)}</ClickThrough></VideoClicks>`;
+    const server = await serveAds(page, {
+      pre: wrapper('wrapper', 'ad').replace('</Linear>', `${parts('outer')}</Linear>`),
+      ad: inline({ linear: parts('inner') }),
+    });
+    await openPlayer(page, preroll('pre'));
+    await page.click(sel.play);
+    await expect.poll(() => server.tracked).toContain('ad/impression');
+
+    await expect(page.locator('.op-ads img[src$="?inner"]')).toBeVisible({ timeout: 2000 });
+    await expect(page.locator('.op-ads img[src$="?outer"]')).toHaveCount(0);
+    const popup = page.waitForEvent('popup');
+    await page.locator('.op-ads video').click();
+    expect((await popup).url()).toBe('https://advertiser.test/inner');
+  });
+});
+
+test.describe('VAST — what is reported of an ad', () => {
+  test('a VAST 2.0 ad plays', async ({ page }) => {
+    const server = await serveAds(page, { pre: inline({ media: AD_CLIP }).replace('version="4.3"', 'version="2.0"') });
+    await playToContent(page, preroll('pre'));
+
+    expect(server.tracked).toEqual(['ad/impression']);
+  });
+
+  test('an impression of about:blank is ignored', async ({ page }) => {
+    const server = await serveAds(page, {
+      pre: inline({ media: AD_CLIP, ad: '<Impression>about:blank</Impression>' }),
+    });
+    await playToContent(page, preroll('pre'));
+
+    expect(server.tracked).toEqual(['ad/impression']);
+  });
+
+  test('402: a media file that does not load in time', async ({ page }) => {
+    const server = await serveAds(page, { pre: inline({ media: `${ADS}/slow.webm` }) });
+    await hang(page, 'slow.webm');
+    await playToContent(page, preroll('pre', { mediaLoadTimeout: 500 }));
+
+    expect(server.tracked).toEqual(['ad/error/402']);
+  });
+
+  test('a macro the player has no value for becomes -1', async ({ page }) => {
+    const server = await serveAds(page, {
+      pre: inline({
+        media: AD_CLIP,
+        linear: `<TrackingEvents>${tracking('start', 'start/[MEDIAPLAYHEAD]/[PLAYERSIZE]/[PAGEURL]')}</TrackingEvents>`,
+      }),
+    });
+    await playToContent(page, preroll('pre'));
+
+    expect(server.tracked).toContain('start/-1/-1/-1');
+  });
+
+  const viewability = `<ViewableImpression>${['Viewable', 'NotViewable', 'ViewUndetermined']
+    .map((name) => `<${name}>${url(`${TRACK}/${name}`)}</${name}>`)
+    .join('')}</ViewableImpression>`;
+
+  for (const [where, expected] of [
+    ['on screen', 'Viewable'],
+    ['off screen', 'NotViewable'],
+  ] as const) {
+    test(`an ad ${where} is reported as ${expected}`, async ({ page }) => {
+      const server = await serveAds(page, { pre: inline({ ad: viewability }) });
+      await openPlayer(page, preroll('pre'));
+      await page.click(sel.play);
+      if (expected === 'NotViewable')
+        await page.locator('.op-player').evaluate((el: HTMLElement) => {
+          el.style.transform = 'translateY(5000px)';
+        });
+      await waitForContent(page, 0.3);
+
+      expect(server.tracked.filter((t) => /view/i.test(t))).toEqual([expected]);
+    });
+  }
+
+  test('overlayViewDuration says how long an overlay was up', async ({ page }) => {
+    const server = await serveAds(page, {
+      overlay: nonLinearVast().replace(
+        '<TrackingEvents>',
+        `<TrackingEvents>${tracking('overlayViewDuration', 'shown/[ADPLAYHEAD]')}`
+      ),
+    });
+    await playToContent(page, overlay);
+    await expect.poll(() => server.tracked).toContain('overlay/impression');
+    await page.waitForTimeout(1000);
+    await page.click('.op-ads__nonlinear-close');
+
+    await expect.poll(() => server.tracked.filter((t) => t.startsWith('shown/')).length).toBe(1);
+    const shown = decodeURIComponent(server.tracked.find((t) => t.startsWith('shown/')) ?? '');
+    expect(shown).toMatch(/^shown\/00:00:0[1-3]\.\d{3}$/);
+  });
+});
+
+test.describe('VMAP — the kinds of breaks', () => {
+  const at = '00:00:00.500';
+  const both = { ad: vast({ id: 'ad' }), over: nonLinearVast() };
+
+  test('a linear and a non-linear break at the same time both play', async ({ page }) => {
+    const server = await serveAds(page, {
+      schedule: vmap({ id: 'l', offset: at, tag: 'ad' }, { id: 'n', offset: at, tag: 'over' }).replace(
+        'breakType="linear"\n        breakId="n"',
+        'breakType="nonlinear" breakId="n"'
+      ),
+      ...both,
+    });
+    await playToContent(page, schedule);
+    await expect.poll(() => played(server), { timeout: 15_000 }).toEqual(['ad/impression', 'overlay/impression']);
+  });
+
+  test('a break for linear,nonlinear takes a non-linear ad when there is no linear one', async ({ page }) => {
+    const server = await serveAds(page, {
+      schedule: vmap({ id: 'b', offset: at, tag: 'over' }).replace('"linear"', '"linear,nonlinear"'),
+      ...both,
+    });
+    await playToContent(page, schedule);
+    await expect.poll(() => played(server)).toEqual(['overlay/impression']);
+  });
+
+  test('ads inside the VMAP play', async ({ page }) => {
+    const server = await serveAds(page, {
+      schedule: vmap({ id: 'b', offset: 'start', tag: 'ad' }).replace(
+        /<vmap:AdTagURI.*<\/vmap:AdTagURI>/s,
+        `<vmap:VASTAdData>${inline({ media: AD_CLIP })}</vmap:VASTAdData>`
+      ),
+    });
+    await playToContent(page, schedule);
+
+    expect(played(server)).toEqual(['ad/impression']);
+    expect(server.requested).toEqual([`${ADS}/schedule`]);
+  });
+
+  test('an empty VMAP leaves the content alone', async ({ page }) => {
+    const server = await serveAds(page, { schedule: vmap() });
+    await playToContent(page, schedule);
+
+    expect(server.tracked).toEqual([]);
+    expect((await eventNames(page)).filter((name) => name.startsWith('ads:'))).toEqual([]);
+  });
+
+  for (const [code, what, change] of [
+    [1003, 'a break type', (xml: string) => xml.replace('"linear"', '"display"')],
+    [
+      1005,
+      'an ad template',
+      (xml: string) =>
+        xml.replace(
+          /<vmap:AdTagURI.*<\/vmap:AdTagURI>/s,
+          '<vmap:CustomAdData templateType="own">{}</vmap:CustomAdData>'
+        ),
+    ],
+  ] as const) {
+    test(`${code}: ${what} the player does not support`, async ({ page }) => {
+      const server = await serveAds(page, {
+        schedule: change(vmap({ id: 'b', offset: at, tag: 'ad' })).replace('b/error', 'b/error/[ERROR_CODE]'),
+        ...both,
+      });
+      await playToContent(page, schedule);
+      await waitForContent(page, 1);
+
+      expect(server.tracked).toEqual(['b/breakStart', `b/error/${code}`, 'b/breakEnd']);
+    });
+  }
 });

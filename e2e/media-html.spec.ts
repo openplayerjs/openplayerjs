@@ -253,7 +253,8 @@ test.describe('HTML — positions and values', () => {
       c.playbackRate = 1000;
     });
     await page.click(sel.play);
-    await expectPlaying(page);
+    // WebKit takes any speed, and is soon at the end.
+    await expect.poll(() => time(page)).toBeGreaterThan(0);
 
     const media = await page.locator('video').evaluate((v: HTMLVideoElement) => v.playbackRate);
     expect(await withCore(page, (c) => c.playbackRate)).toBe(media);
@@ -398,5 +399,77 @@ test.describe('HTML — changing what plays', () => {
     );
     expect(outcome).toBe('rejected');
     expect(await state(page)).toBe('error');
+  });
+});
+
+test.describe('HTML — the element stays what the page made of it', () => {
+  test('a <source> added after the player is used by play()', async ({ page }) => {
+    await openUmdPage(page, { body: wrap('<video id="player" playsinline></video>') });
+    await page.evaluate((src) => {
+      const source = Object.assign(document.createElement('source'), { src, type: 'video/webm' });
+      document.querySelector('video')!.append(source);
+    }, CONTENT);
+    await withCore(page, (c) => c.play());
+    await expectPlaying(page);
+  });
+
+  test('poster and crossorigin are kept', async ({ page }) => {
+    const poster = '/e2e/fixtures/ads/banner.png';
+    await openUmdPage(page, { body: wrap(video(`poster="${poster}" crossorigin="anonymous"`)) });
+    await ready(page);
+    const kept = await page.locator('video').evaluate((v: HTMLVideoElement) => [v.poster, v.crossOrigin]);
+    expect(kept).toEqual([expect.stringContaining(poster), 'anonymous']);
+  });
+
+  test('speed 0 holds the picture without pausing', async ({ page }) => {
+    await openUmdPage(page);
+    await ready(page);
+    await page.click(sel.play);
+    await expectPlaying(page);
+    await withCore(page, (c) => {
+      c.playbackRate = 0;
+    });
+    await page.waitForTimeout(300);
+    const held = await time(page);
+    await page.waitForTimeout(500);
+    expect(await time(page)).toBe(held);
+    await expectPlayingUi(page);
+
+    await withCore(page, (c) => {
+      c.playbackRate = 1;
+    });
+    await expectPlaying(page);
+  });
+
+  test('media removed from the page pauses, and the player says so', async ({ page }) => {
+    await openUmdPage(page);
+    await ready(page);
+    await page.click(sel.play);
+    await expectPlaying(page);
+    const paused = await withCore(
+      page,
+      (c) =>
+        new Promise<boolean>((resolve) => {
+          c.on('pause', () => resolve(true));
+          document.querySelector('.op-player')!.remove();
+          setTimeout(() => resolve(false), 2000);
+        })
+    );
+    expect(paused).toBe(true);
+    expect(await state(page)).toBe('paused');
+  });
+
+  test('tracks of descriptions, chapters and metadata are not shown as captions', async ({ page }) => {
+    const track = (kind: string) =>
+      `<track kind="${kind}" srclang="en" label="${kind}" src="data:text/vtt,WEBVTT%0A%0A00:00.000 --> 00:05.000%0A${kind}">`;
+    const tracks = ['captions', 'descriptions', 'chapters', 'metadata'].map(track).join('');
+    await openUmdPage(page, { body: wrap(video().replace('</video>', `${tracks}</video>`)) });
+    await ready(page);
+    await page.click(sel.play);
+    await expectPlaying(page);
+    const modes = await page
+      .locator('video')
+      .evaluate((v: HTMLVideoElement) => [...v.textTracks].map((t) => `${t.kind} ${t.mode}`));
+    expect(modes.slice(1)).toEqual(['descriptions disabled', 'chapters disabled', 'metadata disabled']);
   });
 });

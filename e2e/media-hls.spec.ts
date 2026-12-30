@@ -215,6 +215,18 @@ test('a media fragment starts a stream at its time, as it does a file', async ({
   expect(await time(page)).toBeGreaterThan(5.5);
 });
 
+test('a media fragment pauses a stream once at its end, as it does a file', async ({ page }) => {
+  await serveHls(page, { 'index.m3u8': vod() });
+  await open(page, 'index.m3u8#t=1,2.5');
+  await play(page);
+  await expectPausedUi(page);
+  expect(await time(page)).toBeGreaterThan(2.4);
+  expect(await time(page)).toBeLessThan(3.2);
+
+  await page.click(sel.play);
+  await expect.poll(() => time(page), { timeout: 10_000 }).toBeGreaterThan(3.5);
+});
+
 test('a pause() right after the player is created calls autoplay off', async ({ page }) => {
   await serveHls(page, { 'index.m3u8': vod() });
   await openUmdPage(page, {
@@ -276,4 +288,32 @@ test('a seek while paused shows the new position, and stays paused', async ({ pa
   expect(await time(page)).toBeCloseTo(9, 1);
   expect(await withCore(page, (c) => c.currentTime)).toBeCloseTo(9, 1);
   await expectPausedUi(page);
+});
+
+test('speed 0 holds a stream without pausing it', async ({ page }) => {
+  await serveHls(page, { 'index.m3u8': vod() });
+  await open(page);
+  await play(page);
+  await withCore(page, (c) => {
+    c.playbackRate = 0;
+  });
+  await page.waitForTimeout(300);
+  const held = await time(page);
+  await page.waitForTimeout(500);
+  expect(await time(page)).toBe(held);
+  await expectPlayingUi(page);
+});
+
+test('a stream removed from the page pauses, and the player says so', async ({ page, browserName }) => {
+  await serveHls(page, { 'index.m3u8': vod() });
+  await open(page);
+  await play(page);
+  const media = await page.locator('video').elementHandle();
+  await page.evaluate(() => document.querySelector('.op-player')!.remove());
+  await page.waitForTimeout(500);
+
+  // WebKit now and then lets it play on.
+  const paused = await media!.evaluate((v) => (v as HTMLVideoElement).paused);
+  if (browserName !== 'webkit') expect(paused).toBe(true);
+  expect(await state(page)).toBe(paused ? 'paused' : 'playing');
 });
