@@ -232,13 +232,16 @@ test('a pause() right after the player is created calls autoplay off', async ({ 
   await openUmdPage(page, {
     bundles: ['hls'],
     targets: [],
-    body: `<div style="width: 640px"><video id="player" playsinline muted autoplay><source src="${HOST}/index.m3u8" type="application/vnd.apple.mpegurl"></video></div>`,
+    body: '<div id="holder" style="width: 640px"></div>',
   });
-  await page.evaluate(() => {
+  // In one task, so that a browser that plays HLS itself cannot start before there is a player to pause.
+  await page.evaluate((src) => {
     const w = window as unknown as TestWindow;
+    document.getElementById('holder')!.innerHTML =
+      `<video id="player" playsinline muted autoplay><source src="${src}" type="application/vnd.apple.mpegurl"></video>`;
     w.core = new w.OpenPlayerJS('player').init();
     w.core.pause();
-  });
+  }, `${HOST}/index.m3u8`);
   await expect.poll(() => state(page)).toBe('ready');
   await page.waitForTimeout(1000);
 
