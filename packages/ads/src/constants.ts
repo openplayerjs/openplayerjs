@@ -41,6 +41,13 @@ export const SIMID_DEFAULT_WIDTH_PX = 640;
 /** Default iframe height (px) used as fallback when DOM layout is unavailable. */
 export const SIMID_DEFAULT_HEIGHT_PX = 360;
 
+/** VAST's codes for a companion that is not shown. The ad plays on. */
+export const COMPANION_ERRORS = {
+  601: 'Companion is wider than its slot',
+  603: 'Companion failed to load',
+  604: 'No supported companion resource',
+} as const;
+
 /** How long a finished ad waits for its SIMID creative to acknowledge before unloading it. */
 export const SIMID_UNLOAD_TIMEOUT_MS = 500;
 

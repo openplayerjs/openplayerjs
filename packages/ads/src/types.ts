@@ -194,6 +194,11 @@ export type CsaiAdConfig = {
   nonLinearSelector?: string;
   companionContainer?: HTMLElement;
   companionSelector?: string;
+  /**
+   * Where companions with an `adSlotId` go, by that id: elements or CSS selectors. The others, and those of a slot
+   * that is not listed, go to `companionContainer`. A companion wider than its slot is not shown.
+   */
+  companionSlots?: Record<string, HTMLElement | string>;
   allowNativeControls?: boolean;
   resumeContent?: boolean;
   preferredMediaTypes?: string[];
@@ -332,6 +337,11 @@ export type AdsPluginConfig = {
   nonLinearSelector?: string;
   companionContainer?: HTMLElement;
   companionSelector?: string;
+  /**
+   * Where companions with an `adSlotId` go, by that id: elements or CSS selectors. The others, and those of a slot
+   * that is not listed, go to `companionContainer`. A companion wider than its slot is not shown.
+   */
+  companionSlots?: Record<string, HTMLElement | string>;
   allowNativeControls?: boolean;
   resumeContent?: boolean;
   preferredMediaTypes?: string[];

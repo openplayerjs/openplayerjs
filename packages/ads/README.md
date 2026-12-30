@@ -65,7 +65,9 @@ both read SCTE-35 cues, which come from an HLS stream.
 - **VAST 2.0 / 3.0 / 4.x** linear ads
 - **VMAP** ad break scheduling (pre-roll, mid-roll, post-roll)
 - Non-linear (overlay) ads — static, HTML, iframe or SIMID — shown for the tag's `minSuggestedDuration` (10 s when absent) and never longer than 30 s; the viewer can close static, HTML and iframe overlays
-- Companion ads
+- Companion ads, also in a slot of the page for each `adSlotId`; one that cannot be shown is reported as 601 (wider than its
+  slot), 602 (required), 603 (does not load) or 604 (no supported format)
+- An `InteractiveCreativeFile` that cannot run is reported as 409, and the video plays without it
 - Skip countdown and customisable skip button
 - VAST tracking: impression, quartiles, pause/resume, mute/unmute, skip, click-through, fullscreen
   (`fullscreen`/`exitFullscreen` and VAST 4's `playerExpand`/`playerCollapse`), `creativeView` for companions and
@@ -76,7 +78,7 @@ both read SCTE-35 cues, which come from an HLS stream.
   non-linear image did not load) and 503 (no non-linear resource the player can show)
 - Waterfall and playlist ad source modes
 - VMAP `TrackingEvents` (`breakStart`, `breakEnd`, `error` with `[ERROR_CODE]` and `[ERROR_MESSAGE]`), `repeatAfter`, `allowMultipleAds` and `followRedirects`; a break the player cannot show is reported as 1003 (`display`) or 1005 (`CustomAdData`)
-- `[CACHEBUSTING]` and `[TIMESTAMP]` macros in VAST tags, wrappers and VMAP URLs
+- VAST macros in the URLs of tags, wrappers and VMAP schedules, see [Macros in ad requests](#macros-in-ad-requests)
 - Icons of linear ads (AdChoices), with their view and click tracking
 - Preload-aware VMAP fetching (respects `preload="none"`)
 - **SSAI** — server-side ad stitching via SCTE-35 TextTrack cues
@@ -553,6 +555,7 @@ All fields are optional. When provided under `csai`, these override the flat equ
 | `mountSelector`           | `string`                                                      | —                                  | CSS selector for the ad overlay container (used when `mountEl` is not provided)                                                                                                           |
 | `companionContainer`      | `HTMLElement`                                                 | —                                  | Where companion banners are shown. Companions are only rendered when this or `companionSelector` is set. Without either, an ad whose companions are marked `required="all"` or `"any"` does not play |
 | `companionSelector`       | `string`                                                      | —                                  | CSS selector for the companion container (used when `companionContainer` is not provided)                                                                                                 |
+| `companionSlots` | `Record<string, HTMLElement \| string>` | — | Where companions with an `adSlotId` go, by that id: elements or CSS selectors. The others go to `companionContainer`. A companion wider than its slot is not shown |
 | `nonLinearContainer`      | `HTMLElement`                                                 | —                                  | Where non-linear (overlay) ads are shown                                                                                                                                                  |
 | `nonLinearSelector`       | `string`                                                      | —                                  | CSS selector for the non-linear container (used when `nonLinearContainer` is not provided)                                                                                                |
 | `allowNativeControls`     | `boolean`                                                     | `false`                            | Show the browser's own controls on the ad video                                                                                                                                           |
@@ -665,6 +668,25 @@ adsPlugin.requestSkip('api');
 ```
 
 ---
+
+
+### Macros in ad requests
+
+The player replaces the [VAST macros](https://interactiveadvertisingbureau.github.io/vast/vast4macros/vast4-macros-latest.html)
+(`[PAGEURL]`) in the URLs of ad tags, of the wrappers after them and of VMAP schedules:
+
+| Macro                                                                   | Value                                                                  |
+| ----------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `CACHEBUSTING`, `TIMESTAMP`, `TRANSACTIONID`                             | Made for each request; the wrappers of an ad share its `TRANSACTIONID` |
+| `PAGEURL`, `DOMAIN`                                                      | The top-level page, without the fragment of its URL                    |
+| `BREAKPOSITION`                                                          | `1` pre-roll, `2` mid-roll, `3` post-roll, `0` others                  |
+| `MEDIAPLAYHEAD`, `CONTENTPLAYHEAD`, `CONTENTURI`                         | The content                                                            |
+| `PLAYERSIZE`, `MEDIAMIME`, `VASTVERSIONS`, `APIFRAMEWORKS`, `EXTENSIONS` | What the player supports here                                          |
+| `OMIDPARTNER`                                                            | When the OMID library is loaded                                        |
+| `ADTYPE`, `SERVERSIDE`                                                   | `video`, `0`                                                           |
+
+The others VAST has, such as `DEVICEIP`, `IFA` and `GDPRCONSENT`, become `-1`, "unknown". Fill those in yourself with
+`requestInterceptor`. VMAP schedules only get those that do not depend on the player.
 
 ## Events
 
@@ -909,7 +931,7 @@ A `<NonLinear apiFramework="SIMID">` whose `<IFrameResource>` is the creative ru
 same 30-second cap) and that it draws its own close control (`closeButtonSupport: 'adHandles'`).
 
 - `expandNonlinear` pauses the content, enlarges the creative to the video's size and replies with its position and
-  size. It fires the VAST `expand` tracker.
+  size. It fires the VAST 4 `adExpand` tracker and the older `expand`, and `adCollapse` and `collapse` later.
 - `collapseNonlinear` puts it back and resumes the content if it was playing before (VAST `collapse` tracker). If the viewer resumes the content
   while the ad is expanded, the player collapses it, sending `SIMID:Player:collapseNonlinear` first.
 - An expanded ad is not taken down when its time runs out: the time restarts when it collapses.
@@ -949,8 +971,9 @@ Download the OM SDK for web from [IAB Tech Lab](https://iabtechlab.com/standards
 <script src="/omid/omid-session-client-v1.js"></script>
 ```
 
-The plugin reads `window.OmidSessionClient` at runtime. If it is absent, no script runs, and each vendor's
-`verificationNotExecuted` tracker is told so (reason 2).
+The plugin reads `window.OmidSessionClient` at runtime. A script that cannot run is reported to
+the vendor's `verificationNotExecuted` tracker (reason 2): when the library is absent or its service does not answer, and
+for a resource that is no JavaScript or not made for OMID.
 
 ### How it works
 

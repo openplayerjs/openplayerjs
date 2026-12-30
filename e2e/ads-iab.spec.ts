@@ -96,6 +96,19 @@ test.describe('VMAP — what the ad server is told of a break', () => {
     expect(server.tracked.indexOf('pre/breakEnd')).toBeGreaterThan(server.tracked.indexOf('ad/complete'));
   });
 
+  test('breakEnd of a non-linear ad is sent once it is gone, after its impression', async ({ page }) => {
+    const server = await serveAds(page, {
+      schedule: vmap({ id: 'n', offset: '00:00:00.500', tag: 'over' }).replace('"linear"', '"nonlinear"'),
+      over: nonLinearVast(),
+    });
+    await playToContent(page, schedule);
+    await expect.poll(() => server.tracked).toContain('overlay/impression');
+    expect(server.tracked).not.toContain('n/breakEnd');
+
+    await expect(page.locator('.op-ads__nonlinear-item')).toHaveCount(0, { timeout: 8000 });
+    await expect.poll(() => tracked(server, 'n/breakEnd')).toBe(1);
+  });
+
   test('a break whose ad cannot be loaded is an error', async ({ page }) => {
     const server = await serveAds(page, { schedule: vmap({ id: 'pre', offset: 'start', tag: 'missing' }) });
     await playToContent(page, schedule);
@@ -260,6 +273,37 @@ test.describe('VAST — macros', () => {
       { schedule: vmap({ id: 'pre', offset: 'start', tag: `ad?${MACROS}` }), ad: vast({ id: 'ad' }) },
     ],
   ] as [string, Record<string, unknown>, Record<string, string>][]) {
+    test(`what the player knows of itself is in the URL of ${what}`, async ({ page }) => {
+      const names = [
+        'BREAKPOSITION',
+        'VASTVERSIONS',
+        'PAGEURL',
+        'PLAYERSIZE',
+        'MEDIAMIME',
+        'MEDIAPLAYHEAD',
+        'DEVICEIP',
+      ];
+      const more = names.map((name) => `${name}=[${name}]`).join('&amp;');
+      const add = (text: string) => text.replaceAll(MACROS, `${MACROS}&${more.replaceAll('&amp;', '&')}`);
+      const server = await serveAds(
+        page,
+        Object.fromEntries(Object.entries(tags).map(([tag, xml]) => [tag, add(xml)]))
+      );
+      await playToContent(page, JSON.parse(add(JSON.stringify(config))));
+
+      const { searchParams } = new URL(server.requested.find((r) => r.includes('cb='))!);
+      const values = Object.fromEntries(names.map((name) => [name, searchParams.get(name)]));
+      expect(values).toEqual({
+        BREAKPOSITION: '1',
+        VASTVERSIONS: '2,3,5,6,7,8,11,12,13,14,15,16',
+        PAGEURL: page.url(),
+        PLAYERSIZE: expect.stringMatching(/^[1-9]\d+,[1-9]\d+$/),
+        MEDIAMIME: expect.stringContaining('video/webm'),
+        MEDIAPLAYHEAD: '00:00:00.000',
+        DEVICEIP: '-1',
+      });
+    });
+
     test(`are replaced in the URL of ${what}`, async ({ page }) => {
       const server = await serveAds(page, tags);
       await playToContent(page, config);
@@ -320,6 +364,29 @@ test.describe('VAST — error codes', () => {
     await expect.poll(() => [...server.tracked].sort()).toEqual(['ad/error/405', 'outer/error/405']);
   });
 
+  for (const [what, framework] of [
+    ['a SIMID creative that is missing', 'SIMID'],
+    ['one for a framework the player does not have', 'VPAID'],
+  ] as const) {
+    test(`409: ${what}, and the video of the ad plays`, async ({ page }) => {
+      const file = `<InteractiveCreativeFile apiFramework="${framework}" type="text/html">${url(
+        'https://creative.test/gone.html'
+      )}</InteractiveCreativeFile>`;
+      const server = await serveAds(page, {
+        pre: inline({
+          media: AD_CLIP,
+          linear: `<TrackingEvents>${tracking('complete', 'ad/complete')}</TrackingEvents>`,
+        }).replace('</MediaFiles>', `${file}</MediaFiles>`),
+      });
+      await page.context().route('https://creative.test/gone.html', (route) => route.fulfill({ status: 404 }));
+      await playToContent(page, preroll('pre'));
+
+      await expect.poll(() => tracked(server, 'ad/error/409')).toBe(1);
+      expect(server.tracked).toContain('ad/impression');
+      expect(server.tracked).toContain('ad/complete');
+    });
+  }
+
   const nonLinear = (resource: string) => `<VAST version="4.3"><Ad id="over"><InLine>
     <AdSystem>e2e</AdSystem><AdTitle>over</AdTitle><Impression>${url(`${TRACK}/over/impression`)}</Impression>
     <Error>${url(`${TRACK}/over/error/[ERRORCODE]`)}</Error><Creatives><Creative><NonLinearAds>
@@ -372,6 +439,55 @@ test.describe('VAST — what is shown around a linear ad', () => {
       await expect(page.locator('#companions img')).toHaveCount(0);
     });
   }
+
+  const banner = `<StaticResource creativeType="image/png">${url(`${ADS}/banner.png`)}</StaticResource>`;
+
+  test('the image of a companion has the AltText', async ({ page }) => {
+    await serveAds(page, { pre: inline({ creatives: companion(`${banner}<AltText>Buy now</AltText>`) }) });
+    await openPlayer(page, preroll('pre', companions));
+    await page.click(sel.play);
+
+    await expect(page.locator('#companions').getByAltText('Buy now')).toBeVisible();
+  });
+
+  for (const [code, what, resource] of [
+    [603, 'a companion that cannot be loaded', banner.replace('banner', 'missing')],
+    [604, 'a companion in no supported format', script],
+  ] as const) {
+    test(`${code}: ${what}, and the ad plays`, async ({ page }) => {
+      const server = await serveAds(page, { pre: inline({ media: AD_CLIP, creatives: companion(resource) }) });
+      await page.context().route(`${ADS}/missing.png`, (route) => route.fulfill({ status: 404 }));
+      await playToContent(page, preroll('pre', companions));
+
+      expect(tracked(server, `ad/error/${code}`)).toBe(1);
+      expect(server.tracked).toContain('ad/impression');
+    });
+  }
+
+  test('companionSlots: each goes to its adSlotId, and 601 is one too wide for it', async ({ page }) => {
+    const slotted = (slot: string, width: number, resource: string) =>
+      companion(resource).replace('width="160"', `width="${width}" adSlotId="${slot}"`);
+    const server = await serveAds(page, {
+      pre: inline({
+        creatives: slotted('side', 160, frame) + slotted('top', 728, banner) + slotted('other', 160, banner),
+      }).replaceAll('</CompanionAds></Creative><Creative><CompanionAds>', ''),
+    });
+    await openPlayer(page, preroll('pre', { ...companions, companionSlots: { side: '#side', top: '#top' } }));
+    await page.evaluate(() =>
+      document.body.insertAdjacentHTML(
+        'beforeend',
+        '<div id="side" style="width: 300px"></div><div id="top" style="width: 320px"></div>'
+      )
+    );
+    await page.click(sel.play);
+
+    const inSlot = page.locator('#side iframe');
+    await expect(inSlot).toBeVisible();
+    expect(await inSlot.boundingBox()).toMatchObject({ width: 160, height: 60 });
+    await expect(page.locator('#companions img')).toHaveCount(1);
+    await expect(page.locator('#top')).toBeEmpty();
+    await expect.poll(() => tracked(server, 'ad/error/601')).toBe(1);
+  });
 
   test('a companion is taken down with its ad', async ({ page }) => {
     await serveAds(page, { pre: inline({ media: AD_CLIP, creatives: companionCreative }) });
@@ -628,7 +744,7 @@ test.describe('VAST — companions the ad requires', () => {
     const server = await serveAds(page, { pre: inline({ media: AD_CLIP, creatives: required('none', flash) }) });
     await playToContent(page, preroll('pre', { companionSelector: '#companions' }));
 
-    expect(server.tracked).toEqual(['ad/impression']);
+    expect([...server.tracked].sort()).toEqual(['ad/error/604', 'ad/impression']);
   });
 });
 

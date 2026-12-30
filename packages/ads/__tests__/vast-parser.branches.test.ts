@@ -10,6 +10,7 @@ import {
   collectPodAdsFromXml,
   computeSkipAtSeconds,
   extractAdVerifications,
+  sortAdVerifications,
   extractAdsFromParsed,
   extractClosedCaptions,
   extractSimidUrl,
@@ -427,6 +428,35 @@ describe('extractAdVerifications', () => {
 
     const result = extractAdVerifications({}, mockDoc);
     expect(result).toEqual([]);
+  });
+});
+
+describe('sortAdVerifications', () => {
+  const js = (file: string, attributes = 'apiFramework="omid"') =>
+    `<JavaScriptResource ${attributes}><![CDATA[ https://v.test/${file} ]]></JavaScriptResource>`;
+  const exe = '<ExecutableResource apiFramework="omid" type="x">https://v.test/a.exe</ExecutableResource>';
+  /** What vast-client makes of it: the last resource. */
+  const sorted = (resources: string, last: string) => {
+    const doc = new DOMParser().parseFromString(`<VAST><Verification>${resources}</Verification></VAST>`, 'text/xml');
+    const verification = { vendor: 'v', resource: `https://v.test/${last}`, parameters: 'p' };
+    const { runnable, others } = sortAdVerifications({ adVerifications: [verification] }, [doc]);
+    return others.length ? null : runnable.map(({ script }) => script);
+  };
+  const run = (file: string) => [{ vendor: 'v', scriptUrl: `https://v.test/${file}`, params: 'p' }];
+
+  it('finds the script beside an executable, in either order', () => {
+    expect(sorted(js('a.js') + exe, 'a.exe')).toEqual(run('a.js'));
+    expect(sorted(exe + js('a.js'), 'a.js')).toEqual(run('a.js'));
+    expect(sorted(exe, 'a.exe')).toBeNull();
+  });
+
+  it('prefers a script made for browsers, and passes over other frameworks', () => {
+    const browser = js('b.js', 'apiFramework="omid" browserOptional="false"');
+    const other = js('c.js', 'apiFramework="own"');
+    expect(sorted(js('a.js', 'apiFramework="omid" browserOptional="true"') + browser + other, 'c.js')).toEqual(
+      run('b.js')
+    );
+    expect(sorted(other, 'c.js')).toBeNull();
   });
 });
 

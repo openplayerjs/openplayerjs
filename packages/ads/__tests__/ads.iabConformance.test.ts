@@ -67,6 +67,22 @@ describe('VMAP', () => {
     expect(t.tracked()).toEqual(['breakStart', 'breakEnd']);
   });
 
+  test('breakEnd of a non-linear break waits until its ad is gone; the content does not', async () => {
+    jest.useFakeTimers();
+    try {
+      vastGetMock.mockImplementation(async () => nonLinearVast());
+      const t = await withVmap(adBreak('start').replace('"linear"', '"nonlinear"'));
+      expect(document.querySelector('.op-ads__nonlinear-item')).not.toBeNull();
+      expect(t.tracked()).toEqual(['breakStart']);
+      expect(t.payloads('ads:break:end')).toHaveLength(1);
+      await jest.advanceTimersByTimeAsync(60_000);
+      expect(document.querySelector('.op-ads__nonlinear-item')).toBeNull();
+      expect(t.tracked()).toEqual(['breakStart', 'breakEnd']);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test('a break whose ads fail sends error', async () => {
     vastGetMock.mockRejectedValue(new Error('no ad'));
     const t = await withVmap(adBreak('start'));
@@ -434,6 +450,74 @@ describe('Ad requests', () => {
   });
 });
 
+describe('Macros in an ad request', () => {
+  const at = (kind: 'preroll' | 'postroll' | number) => ({
+    breaks: [{ id: 'b', at: kind, source: { type: 'VAST' as const, src: TAG } }],
+  });
+  const filled = async (url: string, config: Parameters<typeof setupAds>[0] = at('preroll')) => {
+    await start(config);
+    const filter = clientInstances.at(-1)!.addURLTemplateFilter.mock.calls[0][0] as (url: string) => string;
+    return filter(`https://ads.test/?${url}`).slice('https://ads.test/?'.length);
+  };
+
+  test('those the player knows get their value', async () => {
+    expect(await filled('[BREAKPOSITION]&[PAGEURL]&[DOMAIN]&[SERVERSIDE]&[MEDIAPLAYHEAD]&[ADTYPE]')).toBe(
+      `1&${encodeURIComponent(location.href.split('#')[0])}&${location.hostname}&0&00%3A00%3A00.000&video`
+    );
+    expect(await filled('[VASTVERSIONS]')).toBe('2,3,5,6,7,8,11,12,13,14,15,16');
+    expect(await filled('%5BAPIFRAMEWORKS%5D')).toBe('8,9');
+  });
+
+  test('the others that VAST has become -1, unknown', async () => {
+    expect(await filled('ip=[DEVICEIP]&ifa=[IFA]&at=[LATLONG]&size=[PLAYERSIZE]')).toBe('ip=-1&ifa=-1&at=-1&size=-1');
+  });
+
+  test('what VAST does not name is left as it is', async () => {
+    expect(await filled('ids[]=1&x=[custom]&y=[toString]&z=[constructor]')).toBe(
+      'ids[]=1&x=[custom]&y=[toString]&z=[constructor]'
+    );
+  });
+});
+
+describe('Interactive creatives that cannot run', () => {
+  const interactive = (apiFramework: string, fileURL = 'https://ads.test/i.html') => {
+    const vast = linearVast();
+    Object.assign(vast.ads[0].creatives[0], { interactiveCreativeFile: { apiFramework, fileURL } });
+    vastGetMock.mockResolvedValue(vast);
+  };
+  const errors = () => tracker().error.mock.calls;
+
+  test('409: a framework the player does not have; the video plays', async () => {
+    interactive('VPAID');
+    const t = await start(preroll);
+    expect(errors()).toEqual([[{ ERRORCODE: '409' }]]);
+    expect(adVideo()).not.toBeNull();
+    expect(t.payloads('ads:error')).toEqual([]);
+  });
+
+  test('409: a SIMID file that never answers is reported once, when the video has ended', async () => {
+    interactive('SIMID');
+    await start(preroll);
+    const video = adVideo()!;
+    video.dispatchEvent(new Event('playing'));
+    // Until then it may still join in.
+    expect(errors()).toEqual([]);
+    video.dispatchEvent(new Event('ended'));
+    video.dispatchEvent(new Event('ended'));
+    expect(errors()).toEqual([[{ ERRORCODE: '409' }]]);
+  });
+
+  test('a SIMID file that joins in late is no error', async () => {
+    interactive('SIMID');
+    await start(preroll);
+    const iframe = document.querySelector<HTMLIFrameElement>('.op-ads__simid iframe')!;
+    const data = { sessionId: 's', messageId: 0, timestamp: 1, type: 'createSession', args: {} };
+    window.dispatchEvent(new MessageEvent('message', { data, source: iframe.contentWindow }));
+    adVideo()!.dispatchEvent(new Event('ended'));
+    expect(errors()).toEqual([]);
+  });
+});
+
 describe('Tracking of a linear ad', () => {
   test('loaded is sent once, before the impression', async () => {
     await start(preroll);
@@ -580,6 +664,81 @@ describe('Beside a linear ad', () => {
     expect(tracker().error.mock.calls).toEqual(plays ? [] : [[{ ERRORCODE: '602' }]]);
     expect(t.payloads('ads:error')).toHaveLength(plays ? 0 : 1);
     if (!plays) expect(tracker().trackImpression).not.toHaveBeenCalled();
+  });
+
+  const withCompanions = async (variations: unknown[], config: Record<string, unknown> = {}) => {
+    const vast = linearVast();
+    (vast.ads[0].creatives as unknown[]).push({ type: 'companion', variations });
+    vastGetMock.mockResolvedValue(vast);
+    const companionContainer = document.createElement('div');
+    await start({ ...preroll, companionContainer, ...config });
+    return companionContainer;
+  };
+  const codes = () => tracker().error.mock.calls.map(([macros]) => (macros as { ERRORCODE: string }).ERRORCODE);
+
+  test('the image of a companion has the AltText of the ad', async () => {
+    const container = await withCompanions([{ ...image, altText: 'Buy now' }, image]);
+    expect([...container.querySelectorAll('img')].map((i) => i.getAttribute('alt'))).toEqual(['Buy now', '']);
+  });
+
+  test('604: companions in no supported format are reported once, and the ad plays', async () => {
+    await withCompanions([companion, companion, image]);
+    expect(codes()).toEqual(['604']);
+    expect(adVideo()).not.toBeNull();
+  });
+
+  test('603: a companion whose image does not load is reported, and the ad plays', async () => {
+    const container = await withCompanions([image]);
+    container.querySelector('img')!.dispatchEvent(new Event('error'));
+    expect(codes()).toEqual(['603']);
+    expect(adVideo()).not.toBeNull();
+  });
+
+  test('companionSlots puts each companion where its adSlotId says, and the others in the container', async () => {
+    // Outside the body, which the harness replaces.
+    const top = document.documentElement.appendChild(document.createElement('div'));
+    top.id = 'top';
+    const side = document.createElement('div');
+    const container = await withCompanions(
+      [
+        { ...image, adSlotId: 'top' },
+        { iframeResources: ['https://ads.test/c.html'], adSlotId: 'side', width: '300', height: '250' },
+        { ...image, adSlotId: 'elsewhere' },
+        { ...image, adSlotId: 'constructor' },
+        image,
+      ],
+      { companionSlots: { top: '#top', side, gone: '#gone' } }
+    );
+    expect(top.querySelectorAll('img')).toHaveLength(1);
+    top.remove();
+    const frame = side.querySelector('iframe')!;
+    expect([frame.style.width, frame.style.height]).toEqual(['300px', '250px']);
+    expect(container.querySelectorAll('img')).toHaveLength(3);
+    expect(codes()).toEqual([]);
+  });
+
+  test('601: a companion wider than its slot is not shown', async () => {
+    const side = document.createElement('div');
+    Object.defineProperty(side, 'clientWidth', { value: 300, configurable: true });
+    await withCompanions(
+      [
+        { ...image, adSlotId: 'side', width: '728' },
+        { ...image, adSlotId: 'side', width: '300' },
+      ],
+      { companionSlots: { side } }
+    );
+    expect(side.querySelectorAll('img')).toHaveLength(1);
+    expect(codes()).toEqual(['601']);
+  });
+
+  test('a slot is room enough for a required companion', async () => {
+    const vast = linearVast();
+    const variations = [{ ...image, adSlotId: 'side' }];
+    (vast.ads[0].creatives as unknown[]).push({ type: 'companion', required: 'all', variations });
+    vastGetMock.mockResolvedValue(vast);
+    await start({ ...preroll, companionSlots: { side: document.createElement('div') } });
+    expect(adVideo()).not.toBeNull();
+    expect(codes()).toEqual([]);
   });
 
   test('a non-linear ad without its required companion is not shown', async () => {

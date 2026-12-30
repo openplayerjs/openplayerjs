@@ -1,7 +1,17 @@
 // eslint-disable-next-line import/no-extraneous-dependencies
 import { expect, test, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
-import { ADS, LONG_AD_CLIP, openHarness, serveAds, skipAd, vast, waitForAdEvent, waitForContent } from './helpers/ads';
+import {
+  ADS,
+  LONG_AD_CLIP,
+  openHarness,
+  serveAds,
+  skipAd,
+  TRACK,
+  vast,
+  waitForAdEvent,
+  waitForContent,
+} from './helpers/ads';
 import { sel } from './helpers/player';
 
 const OMID = '/e2e/fixtures/ads/omid';
@@ -170,6 +180,48 @@ test.describe("Ads — OMID with IAB's Session Client", () => {
     expect(await page.evaluate(() => 'omidService' in window)).toBe(false);
     expect(errors).toEqual([]);
   });
+
+  const EXECUTABLE = `<ExecutableResource apiFramework="omid" type="application/x-sh">https://verify.test/run</ExecutableResource>`;
+  for (const [what, service, change] of [
+    ['the service does not answer', false, (xml: string) => xml],
+    ['its framework is not OMID', true, (xml: string) => xml.replace('apiFramework="omid"', 'apiFramework="own"')],
+    [
+      'it is no script',
+      true,
+      (xml: string) => xml.replace(/<JavaScriptResource.*<\/JavaScriptResource>/s, () => EXECUTABLE),
+    ],
+  ] as const) {
+    test(`a verification is reported as not run (2) when ${what}`, async ({ page }) => {
+      const notRun = `<TrackingEvents><Tracking event="verificationNotExecuted">${TRACK}/not-run/[REASON]</Tracking></TrackingEvents>`;
+      const pre = change(vast({ id: 'ad', verification: VERIFICATION })).replace(
+        '</Verification>',
+        `${notRun}</Verification>`
+      );
+      const server = await serveAds(page, { pre });
+      await openWithOmid(page, preroll, service);
+      await page.click(sel.play);
+
+      await expect.poll(() => server.tracked).toContain('not-run/2');
+      await expect.poll(() => server.tracked).toContain('ad/impression');
+      if (service) expect(methods(await omidCalls(page))).toEqual([]);
+    });
+  }
+
+  test('the script beside an executable is run, and not reported', async ({ page }) => {
+    const pre = vast({ id: 'ad', verification: VERIFICATION }).replace(
+      '</JavaScriptResource>',
+      `</JavaScriptResource>${EXECUTABLE}<TrackingEvents><Tracking event="verificationNotExecuted">${TRACK}/not-run/[REASON]</Tracking></TrackingEvents>`
+    );
+    const server = await serveAds(page, { pre });
+    await openWithOmid(page, preroll);
+    await page.click(sel.play);
+
+    await expect.poll(async () => methods(await omidCalls(page))).toContain('injectVerificationScriptResources');
+    expect(JSON.stringify(await omidCalls(page))).toContain(VERIFICATION.script);
+    await expect.poll(() => server.tracked).toContain('ad/impression');
+    expect(server.tracked).not.toContain('not-run/2');
+  });
+
   test('each ad of a pod gets its own session, finished before the next starts', async ({ page }) => {
     await serveAds(page, {
       pre: vast(

@@ -3,7 +3,7 @@
 import type { Core, Lease, PluginContext } from '@openplayerjs/core';
 import { DisposableStore, EventBus, StateManager } from '@openplayerjs/core';
 import { AdsPlugin } from '../src/ads';
-import { vastGetMock } from './mocks/vast-client';
+import { trackerInstances, vastGetMock } from './mocks/vast-client';
 
 // How the CSAI strategy fills in the OMID session: content URL, Universal Ad ID, creative type
 // and VAST properties' isAutoPlay.
@@ -14,6 +14,7 @@ type Sdk = {
   VastProperties: jest.Mock;
   VerificationScriptResource: jest.Mock;
   setCreativeType: jest.Mock;
+  AdSession: jest.Mock;
 };
 
 const win = window as unknown as { OmidSessionClient?: unknown };
@@ -118,6 +119,45 @@ beforeEach(() => {
 afterEach(() => {
   delete win.OmidSessionClient;
   jest.useRealTimers();
+});
+
+describe('Verification scripts OMID cannot run', () => {
+  const urls = ['https://t.test/not-executed/[REASON]'];
+  const trackingEvents = { verificationNotExecuted: urls };
+  const omid = { resource: 'https://verify.example/omid.js', apiFramework: 'omid', trackingEvents };
+  const play = async (adVerifications: unknown[], supported = true) => {
+    trackerInstances.length = 0;
+    const sdk = installSdk();
+    if (!supported) sdk.AdSession.mockImplementation(() => ({ isSupported: () => false }));
+    const { ctx } = makeCtx();
+    const plugin = new AdsPlugin({ interceptPlayForPreroll: false });
+    plugin.setup(ctx);
+    const parsed = ad();
+    Object.assign(parsed.ads[0], { adVerifications });
+    await playAd(plugin, parsed, sdk);
+    return {
+      given: sdk.VerificationScriptResource.mock.calls.map(([url]) => url),
+      reported: trackerInstances[0].trackURLs.mock.calls.filter(([sent]) => sent === urls),
+    };
+  };
+  const reason2 = [[urls, { REASON: 2 }]];
+
+  test('one it runs is not reported', async () => {
+    expect(await play([omid])).toEqual({ given: [omid.resource], reported: [] });
+  });
+
+  test('all are reported when its service does not answer', async () => {
+    expect((await play([omid], false)).reported).toEqual(reason2);
+  });
+
+  test.each([
+    ['another framework', { ...omid, apiFramework: 'own' }],
+    ['an executable', { ...omid, resource: 'https://verify.example/a.exe', type: 'application/x-sh' }],
+    ['nothing', { trackingEvents }],
+  ])('%s is reported and not handed to it, unlike the script beside it', async (_what, verification) => {
+    const other = { ...omid, resource: 'https://verify.example/good.js', trackingEvents: {} };
+    expect(await play([verification, other])).toEqual({ given: [other.resource], reported: reason2 });
+  });
 });
 
 describe('AdsPlugin → OMID session', () => {

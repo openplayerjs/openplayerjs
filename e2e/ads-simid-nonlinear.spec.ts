@@ -93,7 +93,12 @@ test.describe('Ads — SIMID non-linear', () => {
     await expect.poll(() => replyTo(collapse).then((m) => m?.type)).toBe('resolve');
     expect(await iframeBox()).toMatchObject({ width: 300, height: 60 });
     await expect.poll(paused).toBe(false);
-    await expect.poll(() => server.tracked).toContain('interactive/collapse');
+    await expect
+      .poll(() => server.tracked)
+      .toEqual(expect.arrayContaining(['interactive/collapse', 'interactive/adCollapse']));
+    expect(server.tracked).toContain('interactive/adExpand');
+    // About the player, which did not change.
+    expect(server.tracked).not.toContain('interactive/playerExpand');
   });
 
   test('resuming the content collapses an expanded ad and tells the creative', async ({ page }) => {

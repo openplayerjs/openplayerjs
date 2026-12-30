@@ -281,6 +281,48 @@ export function extractSimidUrl(creative: VastParsed, rawDoc?: XMLDocument | nul
  * Extracts AdVerification entries from a parsed VAST response or raw XMLDocument.
  * Returns an array of verification resources usable by OmidSession.
  */
+const isOmid = (framework: unknown): boolean => !framework || /^omid$/i.test(String(framework).trim());
+
+/** The script of a parsed `<Verification>` that OMID can run in a browser. `docs`: the responses it may come from. */
+function omidScriptOf(verification: VastParsed, docs: XMLDocument[]): AdVerification | undefined {
+  const [parsed] = extractAdVerifications({ ads: [{ adVerifications: [verification] }] });
+  if (!parsed) return undefined;
+
+  // vast-client keeps the last resource only, and not of which kind it was.
+  const written = docs
+    .flatMap((doc) => Array.from(doc.getElementsByTagNameNS('*', 'Verification')))
+    .map((el) => Array.from(el.children))
+    .find((children) =>
+      children.some((c) => /Resource$/.test(c.localName) && (c.textContent || '').trim() === parsed.scriptUrl)
+    );
+  if (written) {
+    const scripts = written.filter(
+      (c) => c.localName === 'JavaScriptResource' && c.textContent?.trim() && isOmid(c.getAttribute('apiFramework'))
+    );
+    // In a browser, VAST prefers the one that was made for it.
+    const script = scripts.find((c) => c.getAttribute('browserOptional') === 'false') ?? scripts[0];
+    return script && { ...parsed, scriptUrl: script.textContent!.trim() };
+  }
+
+  // Only an `ExecutableResource` has a type.
+  return verification.type || !isOmid(verification.apiFramework) ? undefined : parsed;
+}
+
+/** The verifications of an ad that OMID can run, each with what it was made of, and the others. */
+export function sortAdVerifications(
+  ad: VastParsed,
+  docs: XMLDocument[]
+): { runnable: { script: AdVerification; verification: VastParsed }[]; others: VastParsed[] } {
+  const runnable: { script: AdVerification; verification: VastParsed }[] = [];
+  const others: VastParsed[] = [];
+  for (const verification of (ad?.adVerifications ?? []) as VastParsed[]) {
+    const script = omidScriptOf(verification, docs);
+    if (script) runnable.push({ script, verification });
+    else others.push(verification);
+  }
+  return { runnable, others };
+}
+
 export function extractAdVerifications(parsed: VastParsed, rawDoc?: XMLDocument | Element | null): AdVerification[] {
   const out: AdVerification[] = [];
 

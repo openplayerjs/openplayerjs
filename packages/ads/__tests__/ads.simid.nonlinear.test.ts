@@ -11,7 +11,7 @@ import { vastGetMock } from './mocks/vast-client';
 // SIMID non-linear ads: SIMID 1.2, "Nonlinear Ads" and the expand/collapse messages.
 
 type Posted = { type: string; args: Record<string, unknown> };
-type Tracker = { setExpand: jest.Mock; trackURLs: jest.Mock; error: jest.Mock };
+type Tracker = { track: jest.Mock; trackURLs: jest.Mock; error: jest.Mock };
 
 const CREATIVE = 'https://creative.example/nonlinear.html';
 
@@ -276,13 +276,15 @@ describe('AdsPlugin: SIMID non-linear ads', () => {
   test('expanding pauses the content, covers the video and tracks it; collapsing undoes it', async () => {
     const { send, replyTo, commands, iframe, tracker, wrap } = await showOverlay();
 
+    const tracked = () => tracker().track.mock.calls.map(([name]) => name);
+
     const expand = send(SIMID_CREATIVE.EXPAND_NONLINEAR);
     expect(replyTo(expand)?.type).toBe('resolve');
     expect(commands).toEqual(['pause']);
     expect(wrap()?.classList.contains('op-ads__nonlinear--expanded')).toBe(true);
     expect(wrap()?.style.getPropertyPriority('bottom')).toBe('important');
     expect(iframe.style.height).toBe('100%');
-    expect(tracker().setExpand).toHaveBeenLastCalledWith(true);
+    expect(tracked()).toEqual(['expand', 'adExpand']);
 
     const collapse = send(SIMID_CREATIVE.COLLAPSE_NONLINEAR);
     expect(replyTo(collapse)?.type).toBe('resolve');
@@ -290,7 +292,7 @@ describe('AdsPlugin: SIMID non-linear ads', () => {
     expect(wrap()?.classList.contains('op-ads__nonlinear--expanded')).toBe(false);
     expect(wrap()?.style.bottom).toBe('12px');
     expect(iframe.style.height).toBe('60px');
-    expect(tracker().setExpand).toHaveBeenLastCalledWith(false);
+    expect(tracked()).toEqual(['expand', 'adExpand', 'collapse', 'adCollapse']);
   });
 
   test('collapsing leaves content that was already paused alone', async () => {

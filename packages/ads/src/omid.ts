@@ -26,6 +26,7 @@ import type { AdVerification, OmidAccessMode } from './types';
 
 /** The package version, written in by the Rollup build; source runs (tests) report `dev`. */
 declare const __PACKAGE_VERSION__: string | undefined;
+const PARTNER_NAME = 'OpenPlayerJS';
 const PARTNER_VERSION = typeof __PACKAGE_VERSION__ === 'string' ? __PACKAGE_VERSION__ : 'dev';
 
 /** What the SDK is told about the ad and its page, beyond the verification scripts. */
@@ -135,6 +136,9 @@ export class OmidSession {
   /** Events reported before the SDK confirmed the session, which it would reject. */
   private queue: (() => void)[] = [];
 
+  /** Who integrates OMID here, as the `[OMIDPARTNER]` macro wants it. */
+  static readonly partner = `${PARTNER_NAME}/${PARTNER_VERSION}`;
+
   /**
    * Returns true if the IAB OMID Session Client SDK is present on the page.
    * Call this before constructing OmidSession to avoid unnecessary errors.
@@ -168,7 +172,7 @@ export class OmidSession {
     if (!omid) return; // SDK not loaded — session is a no-op
 
     try {
-      const partner = new omid.Partner('OpenPlayerJS', PARTNER_VERSION);
+      const partner = new omid.Partner(PARTNER_NAME, PARTNER_VERSION);
       const resources = verifications.map(
         (v) =>
           new omid.VerificationScriptResource(v.scriptUrl, v.vendor || undefined, v.params || undefined, accessMode)
@@ -202,6 +206,11 @@ export class OmidSession {
       this.mediaEvents = null;
       this.adEvents = null;
     }
+  }
+
+  /** Whether there is a session. Without one, such as when the OMID service does not answer, no script runs. */
+  get active(): boolean {
+    return this.adSession !== null;
   }
 
   private flush(): void {

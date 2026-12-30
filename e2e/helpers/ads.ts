@@ -127,6 +127,9 @@ export const simidNonLinearVast = (creative: string, seconds = 20) => `<VAST ver
     <TrackingEvents>
       <Tracking event="expand">${track('interactive/expand')}</Tracking>
       <Tracking event="collapse">${track('interactive/collapse')}</Tracking>
+      <Tracking event="adExpand">${track('interactive/adExpand')}</Tracking>
+      <Tracking event="adCollapse">${track('interactive/adCollapse')}</Tracking>
+      <Tracking event="playerExpand">${track('interactive/playerExpand')}</Tracking>
     </TrackingEvents>
   </NonLinearAds></Creative></Creatives>
 </InLine></Ad></VAST>`;

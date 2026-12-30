@@ -76,7 +76,7 @@ export class AdDomManager {
   skipOffsetRaw?: string;
   skipAtSeconds?: number;
 
-  companionWrap?: HTMLDivElement;
+  private companionWraps: HTMLDivElement[] = [];
   nonLinearWrap?: HTMLDivElement;
 
   private resolvedNonLinearContainer?: HTMLElement;
@@ -92,6 +92,7 @@ export class AdDomManager {
       | 'nonLinearSelector'
       | 'companionContainer'
       | 'companionSelector'
+      | 'companionSlots'
       | 'mountEl'
       | 'mountSelector'
       | 'labels'
@@ -307,9 +308,9 @@ export class AdDomManager {
     this.skipWrap?.remove();
     this.skipWrap = undefined;
     this.skipBtn = undefined;
-    this.companionWrap?.remove();
+    for (const wrap of this.companionWraps) wrap.remove();
     this.nonLinearWrap?.remove();
-    this.companionWrap = undefined;
+    this.companionWraps = [];
     this.nonLinearWrap = undefined;
   }
 
@@ -323,45 +324,64 @@ export class AdDomManager {
     );
   }
 
+  /** The slot of the page a companion names with its `adSlotId`. */
+  private slotOf(companion: VastParsed): HTMLElement | null | undefined {
+    const slots = this.cfg.companionSlots ?? {};
+    const id = String(companion?.adSlotId ?? '');
+    const slot = Object.hasOwn(slots, id) ? slots[id] : undefined;
+    return typeof slot === 'string' ? document.querySelector<HTMLElement>(slot) : slot;
+  }
+
+  /** Whether a companion can be shown: `undefined`, or VAST's error code for why not. */
+  private companionError(companion: VastParsed): 601 | 604 | undefined {
+    if (!displayResource(companion)) return 604;
+    // The room in height is not known: a slot without content usually has none yet.
+    const room = this.slotOf(companion)?.clientWidth;
+    return room && Number(companion.width) > room ? 601 : undefined;
+  }
+
   /** `<CompanionAds required>`: whether an ad may play, given the companions that can be shown with it. */
   canShowRequiredCompanions(creative: VastParsed): boolean {
     const required = String(creative?.required ?? '').toLowerCase();
     const companions = this.companionsOf(creative);
     if ((required !== 'all' && required !== 'any') || !Array.isArray(companions) || !companions.length) return true;
-    if (!this.getCompanionContainer()) return false;
-    const displayable = (c: VastParsed) => !!displayResource(c);
+    const displayable = (c: VastParsed) =>
+      !!(this.slotOf(c) ?? this.getCompanionContainer()) && !this.companionError(c);
     return required === 'all' ? companions.every(displayable) : companions.some(displayable);
   }
 
-  mountCompanions(creative: VastParsed) {
-    const container = this.getCompanionContainer();
-    if (!container) return;
-
+  /** `onError` gets VAST's code for each companion that cannot be shown: 601, 603 or 604. */
+  mountCompanions(creative: VastParsed, onError?: (code: 601 | 603 | 604) => void) {
     const companions = this.companionsOf(creative);
-    if (!Array.isArray(companions) || companions.length === 0) return;
+    if (!Array.isArray(companions)) return;
 
-    const wrap = document.createElement('div');
-    wrap.className = 'op-ads__companions';
-    wrap.style.zIndex = '2';
-    wrap.style.display = 'flex';
-    wrap.style.flexDirection = 'column';
-    wrap.style.gap = '8px';
-    wrap.style.maxWidth = '40%';
-    wrap.style.pointerEvents = 'auto';
-
+    // Of those, one is enough.
+    const optional = String(creative?.required ?? '').toLowerCase() === 'any';
+    const wraps = new Map<HTMLElement, HTMLDivElement>();
     const shown: VastParsed[] = [];
     for (const c of companions) {
-      const el = this.renderCompanion(c);
-      if (el) {
-        wrap.appendChild(el);
-        shown.push(c);
+      const slot = this.slotOf(c);
+      const container = slot ?? this.getCompanionContainer();
+      if (!container) continue;
+      const error = this.companionError(c);
+      const el = error ? null : this.renderCompanion(c);
+      if (!el) {
+        if (error && !optional) onError?.(error);
+        continue;
       }
+      if (slot) this.fitToSize(el, c);
+      el.querySelector(':scope > img')?.addEventListener('error', () => onError?.(603), { once: true });
+      const wrap = wraps.get(container) ?? this.createCompanionWrap(slot ? '100%' : '40%');
+      wraps.set(container, wrap);
+      wrap.appendChild(el);
+      shown.push(c);
     }
 
-    if (!wrap.childElementCount) return;
-    container.appendChild(wrap);
-    this.companionWrap = wrap;
-    this.sessionUnsubs.push(() => wrap.remove());
+    for (const [container, wrap] of wraps) {
+      container.appendChild(wrap);
+      this.companionWraps.push(wrap);
+      this.sessionUnsubs.push(() => wrap.remove());
+    }
     // A companion's creativeView is its own tracker: the active tracker belongs to the linear creative.
     for (const c of shown) {
       const urls = c?.trackingEvents?.creativeView;
@@ -369,10 +389,31 @@ export class AdDomManager {
     }
   }
 
-  private renderResource(resource: DisplayResource): HTMLElement {
+  /** In a slot, a frame takes the size of its companion: without one it would be as tall as an empty slot. */
+  private fitToSize(el: HTMLElement, companion: VastParsed) {
+    const frame = el.querySelector<HTMLIFrameElement>(':scope > iframe');
+    if (!frame) return;
+    if (Number(companion.width) > 0) frame.style.width = `${Number(companion.width)}px`;
+    if (Number(companion.height) > 0) frame.style.height = `${Number(companion.height)}px`;
+  }
+
+  private createCompanionWrap(maxWidth: string): HTMLDivElement {
+    const wrap = document.createElement('div');
+    wrap.className = 'op-ads__companions';
+    wrap.style.zIndex = '2';
+    wrap.style.display = 'flex';
+    wrap.style.flexDirection = 'column';
+    wrap.style.gap = '8px';
+    wrap.style.maxWidth = maxWidth;
+    wrap.style.pointerEvents = 'auto';
+    return wrap;
+  }
+
+  private renderResource(resource: DisplayResource, alt = ''): HTMLElement {
     if (resource.kind === 'image') {
       const img = document.createElement('img');
       img.src = resource.url;
+      img.alt = alt;
       img.style.maxWidth = '100%';
       img.style.height = 'auto';
       return img;
@@ -404,7 +445,7 @@ export class AdDomManager {
 
     const resource = displayResource(companion);
     if (!resource) return null;
-    wrap.appendChild(this.renderResource(resource));
+    wrap.appendChild(this.renderResource(resource, String(companion.altText ?? '')));
 
     if (click) {
       const onClick = (e: PointerEvent) => {
