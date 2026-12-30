@@ -511,6 +511,31 @@ test.describe('VAST — ad pods', () => {
     expect(server.tracked).toContain('spare/complete');
   });
 
+  test('a stand-alone ad stands in, in its place, for one without media the player supports (403)', async ({
+    page,
+  }) => {
+    const pod = vast(
+      { id: 'first', sequence: 1 },
+      { id: 'flash', sequence: 2 },
+      { id: 'last', sequence: 3 },
+      { id: 'spare' }
+    );
+    const [before, ad, after] = pod.split(/(<Ad id="flash".*?<\/Ad>)/s);
+    const server = await serveAds(page, {
+      schedule: vmap({ id: 'pre', offset: 'start', tag: 'pod' }),
+      pod: before + ad.replace(/type="video\/\w+"/g, 'type="application/x-shockwave-flash"') + after,
+    });
+    await playToContent(page, schedule);
+
+    expect(server.tracked.filter((t) => t.endsWith('/impression'))).toEqual([
+      'first/impression',
+      'spare/impression',
+      'last/impression',
+    ]);
+    expect(server.tracked).toContain('flash/error/403');
+    expect(tracked(server, 'pre/error')).toBe(1);
+  });
+
   test('a stand-alone ad is left out when the whole pod plays', async ({ page }) => {
     const server = await serveAds(page, {
       pre: vast({ id: 'second', sequence: 2 }, { id: 'spare' }, { id: 'first', sequence: 1 }),

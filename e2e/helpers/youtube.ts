@@ -96,6 +96,8 @@ function fakeApi(duration: number, readyAfter: number, refusesSound: boolean, li
       const to = s > duration ? 0 : s;
       this.at = to;
       this.since = performance.now();
+      // From the end, the real one says that it paused before it plays.
+      if (state === 0) setTimeout(() => this.opts.events.onStateChange({ data: 2 }), 5);
       if (state !== 2) this.set(1, to);
     }
     getCurrentTime() {

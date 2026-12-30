@@ -196,6 +196,24 @@ test.describe('YouTube — onStateChange', () => {
   });
 });
 
+test.describe('YouTube — playing again after the end', () => {
+  test('no pause is reported, and play() waits for playback', async ({ page }) => {
+    await serveYouTube(page, { duration: 2 });
+    await open(page);
+    await ready(page);
+    await play(page);
+    await expect.poll(() => state(page)).toBe('ended');
+    await record(page);
+
+    const after = await withCore(page, async (c) => {
+      await c.play();
+      return c.state.current;
+    });
+    expect(after).toBe('playing');
+    expect(await seen(page)).toEqual(['play']);
+  });
+});
+
 test.describe('YouTube — playback rate', () => {
   test('a speed that is not available gives the one YouTube chose', async ({ page }) => {
     await serveYouTube(page);
