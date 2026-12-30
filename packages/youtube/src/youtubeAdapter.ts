@@ -150,6 +150,8 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
   private readonly videoId: string;
   private readonly noCookie: boolean;
   private readonly start?: number;
+  private readonly language?: string;
+  private readonly captionsLanguage?: string;
   private readonly end?: number;
   private readonly handlers: HandlerSets = {};
   private iframeEl: HTMLIFrameElement | null = null;
@@ -175,11 +177,20 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
     return this._ready ? this.player : null;
   }
 
-  constructor(options: { videoId: string; noCookie?: boolean; start?: number; end?: number }) {
+  constructor(options: {
+    videoId: string;
+    noCookie?: boolean;
+    start?: number;
+    end?: number;
+    language?: string;
+    captionsLanguage?: string;
+  }) {
     this.videoId = options.videoId;
     this.noCookie = options.noCookie ?? false;
     this.start = options.start;
     this.end = options.end;
+    this.language = options.language;
+    this.captionsLanguage = options.captionsLanguage;
   }
 
   // ─── Event emitter ──────────────────────────────────────────────────────
@@ -243,6 +254,8 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
           cc_load_policy: 1,
           ...(this.start && { start: this.start }),
           ...(this.end && { end: this.end }),
+          ...(this.language && { hl: this.language }),
+          ...(this.captionsLanguage && { cc_lang_pref: this.captionsLanguage }),
         },
         events: {
           onReady: () => {

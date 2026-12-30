@@ -5,7 +5,7 @@ import type { YouTubeMediaEngine as Engine } from '../src/youtube';
 
 type Opts = {
   videoId: string;
-  playerVars: { start?: number; end?: number };
+  playerVars: { start?: number; end?: number; hl?: string; cc_lang_pref?: string };
   events: {
     onReady: () => void;
     onError: (e: { data: number }) => void;
@@ -160,6 +160,17 @@ describe('YouTubeMediaEngine lifecycle', () => {
     win.YT = { Player: FakePlayer };
     await load(src);
     expect(FakePlayer.all[0].opts.playerVars.end).toBe(end);
+  });
+
+  test.each([
+    ['https://www.youtube.com/embed/aaaaaaaaaaa?hl=es&cc_lang_pref=fr', 'es', 'fr'],
+    ['https://www.youtube.com/embed/aaaaaaaaaaa', undefined, undefined],
+    ['aaaaaaaaaaa', undefined, undefined],
+  ])('%s asks for interface language %s and captions in %s', async (src, hl, captions) => {
+    win.YT = { Player: FakePlayer };
+    await load(src);
+    const { playerVars } = FakePlayer.all[0].opts;
+    expect([playerVars.hl, playerVars.cc_lang_pref]).toEqual([hl, captions]);
   });
 
   test('the end of the link ends the video, though it is long before its duration', async () => {

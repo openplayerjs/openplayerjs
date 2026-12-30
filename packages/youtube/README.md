@@ -180,7 +180,8 @@ new OpenPlayerJS('my-video', { youtube: { noCookie: true } });
 | No-cookie embed URL | `https://www.youtube-nocookie.com/embed/<id>` |
 
 A start time in the link is kept: `?t=90`, `?t=90s`, `?t=1m30s`, or `?start=90` in embed URLs. So is the end in embed
-URLs (`?end=120`, counted from the beginning of the video). The `loop` attribute of the
+URLs (`?end=120`, counted from the beginning of the video), and the languages of the interface (`hl=es`) and of the
+captions (`cc_lang_pref=es`). The `loop` attribute of the
 `<video>` element works too.
 | Bare video ID | `dQw4w9WgXcQ` (11 characters) |
 

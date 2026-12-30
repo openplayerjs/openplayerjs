@@ -16,7 +16,7 @@ YouTube playback engine. Embeds the YouTube IFrame Player API, maps its state to
 
 YouTube URLs without a video ID (channels, playlists, also `/embed/videoseries` and `/embed/live_stream`) are refused, so that the next source is tried. `extractVideoId()` returns nothing but valid IDs: `YT.Player` throws on others.
 
-`extractStart()` reads where the link starts (`t`, or `start` in embed URLs) into `playerVars.start`. A position set on the player replaces it.
+`extractStart()` reads where the link starts (`t`, or `start` in embed URLs) into `playerVars.start`. A position set on the player replaces it. `extractLanguages()` passes on `hl` and `cc_lang_pref`.
 
 ## Attach lifecycle
 1. Create `YouTubeIframeAdapter(videoId, options)` — defers YT API script load to first attach

@@ -59,6 +59,7 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
       videoId,
       noCookie: this.noCookie,
       ...this.extractRange(urlOrId),
+      ...this.extractLanguages(urlOrId),
     });
     // Before the surface subscribes, so that `core.isLive` is right when `playing` is emitted.
     adapter.on('state', (state) => {
@@ -283,6 +284,16 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
 
   private looksLikeYouTubeId(s: string): boolean {
     return /^[a-zA-Z0-9_-]{11}$/.test(s) && !NOT_VIDEO_IDS.includes(s);
+  }
+
+  /** Languages of the interface (`hl`) and of the captions (`cc_lang_pref`) that a link asks for. */
+  private extractLanguages(urlOrId: string): { language?: string; captionsLanguage?: string } {
+    if (!this.isYouTubeUrl(urlOrId)) return {};
+    const { searchParams } = new URL(urlOrId, 'https://example.com');
+    return {
+      language: searchParams.get('hl') || undefined,
+      captionsLanguage: searchParams.get('cc_lang_pref') || undefined,
+    };
   }
 
   /**
