@@ -473,3 +473,24 @@ test.describe('HTML — the element stays what the page made of it', () => {
     expect(modes.slice(1)).toEqual(['descriptions disabled', 'chapters disabled', 'metadata disabled']);
   });
 });
+
+test('how the loading goes is told by the player as by the element', async ({ page }) => {
+  await openUmdPage(page, { body: wrap('<video id="player" playsinline muted></video>') });
+  await page.evaluate((src) => {
+    const w = window as unknown as EventLogWindow;
+    w.onElement = [];
+    w.onPlayer = [];
+    for (const name of ['loadeddata', 'canplay', 'canplaythrough', 'progress', 'suspend', 'emptied', 'resize']) {
+      document.querySelector('video')!.addEventListener(name, () => w.onElement.push(name));
+      w.core.on(name, () => w.onPlayer.push(name));
+    }
+    w.core.src = src;
+  }, CONTENT);
+  await page.evaluate(() => (window as unknown as TestWindow).core.play());
+  await expect
+    .poll(async () => (await recorded(page)).onPlayer)
+    .toEqual(expect.arrayContaining(['loadeddata', 'canplay', 'canplaythrough', 'resize']));
+
+  const { onElement, onPlayer } = await recorded(page);
+  expect(onPlayer).toEqual(onElement);
+});

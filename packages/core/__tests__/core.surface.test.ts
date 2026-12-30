@@ -209,4 +209,27 @@ describe('bridgeSurfaceEvents', () => {
     expect(offs.length).toBeGreaterThan(0);
     offs.forEach((off) => off()); // remove listeners without error
   });
+
+  test.each([
+    'progress',
+    'suspend',
+    'stalled',
+    'abort',
+    'emptied',
+    'loadeddata',
+    'canplay',
+    'canplaythrough',
+    'resize',
+  ] as const)('forwards %s, until it is told to stop', (name) => {
+    const media = document.createElement('video');
+    const bus = new EventBus();
+    const listener = jest.fn();
+    bus.on(name, listener);
+    const offs = bridgeSurfaceEvents(new HtmlMediaSurface(media), bus);
+    media.dispatchEvent(new Event(name));
+    expect(listener).toHaveBeenCalledTimes(1);
+    offs.forEach((off) => off());
+    media.dispatchEvent(new Event(name));
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
 });

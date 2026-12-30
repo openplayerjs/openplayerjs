@@ -161,6 +161,15 @@ core.on('error', (err) => console.error('media error', err));
 | ---------------------- | ---------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | `loadstart`            | —                                  | The browser begins loading the media source                                                                    |
 | `loadedmetadata`       | —                                  | Duration and dimensions are known; safe to call `play()`                                                       |
+| `loadeddata` | — | The first frame is there |
+| `canplay` | — | There is enough to start playing |
+| `canplaythrough` | — | The browser expects to play to the end without a stop |
+| `progress` | — | The browser loaded more of the media |
+| `suspend` | — | The browser stopped loading on purpose, having enough |
+| `stalled` | — | The browser tries to load, and nothing arrives |
+| `abort` | — | Loading was given up, as for another source |
+| `emptied` | — | The element has no media any more, as before another source |
+| `resize` | — | The size of the video changed, as between HLS renditions |
 | `durationchange`       | —                                  | The reported duration changes (common during HLS live streams)                                                 |
 | `play`                 | —                                  | A play request was made (may fire before any frames are displayed)                                             |
 | `playing`              | —                                  | The first frame is rendered; playback is actually running                                                      |
@@ -181,6 +190,8 @@ core.on('error', (err) => console.error('media error', err));
 | `texttrack:remove`     | `HTMLTrackElement`                 | A caption/subtitle track was removed                                                                           |
 | `texttrack:listchange` | —                                  | The list of available tracks changed                                                                           |
 | `overlay:changed`      | —                                  | The overlay state changed (used by ads, loaders, etc.)                                                         |
+
+> `loadeddata` to `resize` come from the `<video>` or `<audio>` element. Players in an iframe, such as YouTube's, do not send them.
 
 > **HTML5 command events** (`cmd:play`, `cmd:pause`, `cmd:seek`, etc.) are lower-level bus messages intended for engines and plugins. In most cases you should use the higher-level `play` / `pause` / `timeupdate` / `ended` events instead.
 

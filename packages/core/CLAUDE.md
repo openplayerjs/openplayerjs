@@ -19,6 +19,7 @@ The foundational runtime. No runtime dependencies. Every other package peer-depe
 ## Critical rules
 - **Never** add runtime dependencies to this package.
 - **Core is agnostic of every other package.** `PlayerEventPayloadMap` declares ONLY kernel events (lifecycle, commands, HTML5 media, tracks). Never add `hls:*`, `ads:*`, `ui:*`, or any package-specific keys here — those live in the owning package's `src/events.ts` augmentation (see "Adding a new event").
+- **`LOADING_EVENTS`** (`loadeddata`, `canplay`, `progress`, …) are passed on from media elements for the page to listen to. Nothing in the player may depend on them: iframe surfaces do not send them.
 - **`cmd:startLoad`** must stay in `PlayerEventPayloadMap` — it is emitted by `Core.load()` and handled by both `DefaultMediaEngine` and `HlsMediaEngine`.
 - **`cmd:play` is emitted synchronously** in `Core.play()` before any `await`. This preserves the browser user-gesture activation context for autoplay. Engines must call `surface.play()` in their `cmd:play` handler immediately.
 - **`StateManager` has no guard rail** — all transition calls succeed. Do not add transitions that skip states (e.g. idle → ended).

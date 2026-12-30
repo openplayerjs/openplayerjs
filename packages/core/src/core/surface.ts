@@ -16,6 +16,15 @@ export type MediaSurfaceEventMap = {
   pause: void;
   volumechange: void;
   ratechange: void;
+  progress: void;
+  suspend: void;
+  stalled: void;
+  abort: void;
+  emptied: void;
+  loadeddata: void;
+  canplay: void;
+  canplaythrough: void;
+  resize: void;
 };
 
 export type MediaSurfaceEvent = keyof MediaSurfaceEventMap;
@@ -141,8 +150,22 @@ export class HtmlMediaSurface implements MediaSurface {
   }
 }
 
+/** How the loading of a media element goes. Nothing in the player depends on them. */
+const LOADING_EVENTS = [
+  'progress',
+  'suspend',
+  'stalled',
+  'abort',
+  'emptied',
+  'loadeddata',
+  'canplay',
+  'canplaythrough',
+  'resize',
+] as const;
+
 export function bridgeSurfaceEvents(surface: MediaSurface, events: EventBus): (() => void)[] {
   return [
+    ...LOADING_EVENTS.map((event) => surface.on(event, () => events.emit(event), EVENT_OPTIONS)),
     surface.on('loadstart', () => events.emit('loadstart'), EVENT_OPTIONS),
     surface.on('loadedmetadata', () => events.emit('loadedmetadata'), EVENT_OPTIONS),
     surface.on('durationchange', () => events.emit('durationchange'), EVENT_OPTIONS),

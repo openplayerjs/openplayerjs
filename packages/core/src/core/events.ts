@@ -48,6 +48,16 @@ export interface PlayerEventPayloadMap {
   // HTML5-like media notifications (no payload; read from player/media)
   'loadstart': void;
   'loadedmetadata': void;
+  /** This and the next eight: from media elements only, not from players in an iframe. */
+  'progress': void;
+  'suspend': void;
+  'stalled': void;
+  'abort': void;
+  'emptied': void;
+  'loadeddata': void;
+  'canplay': void;
+  'canplaythrough': void;
+  'resize': void;
   'durationchange': void;
   'timeupdate': void;
   'play': void;
