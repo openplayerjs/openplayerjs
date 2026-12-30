@@ -14,6 +14,7 @@ type Sdk = {
   VastProperties: jest.Mock;
   VerificationScriptResource: jest.Mock;
   setCreativeType: jest.Mock;
+  MediaEvents: jest.Mock;
   AdSession: jest.Mock;
 };
 
@@ -157,6 +158,65 @@ describe('Verification scripts OMID cannot run', () => {
   ])('%s is reported and not handed to it, unlike the script beside it', async (_what, verification) => {
     const other = { ...omid, resource: 'https://verify.example/good.js', trackingEvents: {} };
     expect(await play([verification, other])).toEqual({ given: [other.resource], reported: reason2 });
+  });
+});
+
+describe('Non-linear ads', () => {
+  const urls = ['https://t.test/not-executed/[REASON]'];
+  const play = async (supported = true) => {
+    trackerInstances.length = 0;
+    const sdk = installSdk();
+    const setSlotElement = jest.fn();
+    const setVideoElement = jest.fn();
+    sdk.Context.mockImplementation(() => ({ setSlotElement, setVideoElement }));
+    const session = {
+      isSupported: () => supported,
+      start: jest.fn(),
+      finish: jest.fn(),
+      setCreativeType: sdk.setCreativeType,
+      setImpressionType: jest.fn(),
+      registerSessionObserver: (observer: (e: { type: string }) => void) => observer({ type: 'sessionStart' }),
+    };
+    sdk.AdSession.mockImplementation(() => session);
+    const events = { loaded: jest.fn(), impressionOccurred: jest.fn() };
+    Object.assign((win.OmidSessionClient as { default: object }).default, { AdEvents: jest.fn(() => events) });
+    const { ctx } = makeCtx();
+    const plugin = new AdsPlugin({ interceptPlayForPreroll: false });
+    plugin.setup(ctx);
+    vastGetMock.mockResolvedValueOnce({
+      ads: [
+        {
+          adVerifications: [
+            { resource: 'https://v.test/a.js', trackingEvents: { verificationNotExecuted: urls }, vendor: 'v' },
+          ],
+          creatives: [{ type: 'nonlinear', variations: [{ htmlResource: '<b>Ad</b>' }] }],
+        },
+      ],
+    });
+    void plugin.playAds('https://ads.example/vast.xml');
+    await flush();
+    const item = document.querySelector<HTMLElement>('.op-ads__nonlinear-item')!;
+    return { sdk, session, events, setSlotElement, setVideoElement, item };
+  };
+
+  test('one is measured as a display ad, until it is closed', async () => {
+    const t = await play();
+    expect(t.setSlotElement).toHaveBeenCalledWith(t.item);
+    expect(t.setVideoElement).not.toHaveBeenCalled();
+    expect(t.sdk.setCreativeType).toHaveBeenCalledWith('htmlDisplay');
+    expect(t.sdk.MediaEvents).not.toHaveBeenCalled();
+    expect(t.events.loaded.mock.calls).toEqual([[null]]);
+    expect(t.events.impressionOccurred).toHaveBeenCalledTimes(1);
+    expect(trackerInstances[0].trackURLs).not.toHaveBeenCalledWith(urls, expect.anything());
+    expect(t.session.finish).not.toHaveBeenCalled();
+    t.item.querySelector('button')!.click();
+    expect(t.session.finish).toHaveBeenCalledTimes(1);
+  });
+
+  test('its scripts are reported as not run when the service does not answer', async () => {
+    const t = await play(false);
+    expect(t.events.impressionOccurred).not.toHaveBeenCalled();
+    expect(trackerInstances[0].trackURLs).toHaveBeenCalledWith(urls, { REASON: 2 });
   });
 });
 

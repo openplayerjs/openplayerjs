@@ -66,7 +66,11 @@ both read SCTE-35 cues, which come from an HLS stream.
 - **VMAP** ad break scheduling (pre-roll, mid-roll, post-roll)
 - Non-linear (overlay) ads — static, HTML, iframe or SIMID — shown for the tag's `minSuggestedDuration` (10 s when absent) and never longer than 30 s; the viewer can close static, HTML and iframe overlays
 - Companion ads, also in a slot of the page for each `adSlotId`; one that cannot be shown is reported as 601 (wider than its
-  slot), 602 (required), 603 (does not load) or 604 (no supported format)
+  slot), 602 (required), 603 (does not load) or 604 (no supported format). Of those of an ad with `required="any"`, only
+  the one that fits its place best is shown
+- End-cards: a companion with `renderingMode="end-card"` covers the player after its video ad. See [End-cards](#end-cards)
+- Non-linear ads with `scalable="true"` grow and shrink with the player, by its width unless the ad says
+  `maintainAspectRatio="false"`; others keep their size where it fits
 - An `InteractiveCreativeFile` that cannot run is reported as 409, and the video plays without it
 - Skip countdown and customisable skip button
 - VAST tracking: impression, quartiles, pause/resume, mute/unmute, skip, click-through, fullscreen
@@ -575,6 +579,7 @@ All fields are optional. When provided under `csai`, these override the flat equ
 | `seekPastMidrolls`        | `'all' \| 'last'`                                             | `'all'`                            | Mid-rolls the viewer seeks or starts past: play every one, or only the latest (the others are marked played)                                                                              |
 | `nonLinearMaxDuration`    | `number` (s)                                                  | `30`                               | Longest a non-linear ad stays up when its tag suggests longer                                                                                                                             |
 | `simidMaxExtension`       | `number` (s)                                                  | `30`                               | Longest a SIMID creative can keep a linear ad up after its media ends. `0`: no limit                                                                                                      |
+| `endCardDuration`         | `number` (s)                                                  | `10`                               | How long an end-card covers the player after its ad. `Infinity`: until the viewer closes it; `0`: shown beside the ad. See [End-cards](#end-cards)                                        |
 | `eventSink`               | `(event: AdLifecycleEvent) => void`                           | —                                  | Receives structured lifecycle events (`request`, `impression`, `quartile`, `complete`, `skip`, `error`)                                                                                   |
 
 ### `SsaiAdConfig`
@@ -930,8 +935,8 @@ A `<NonLinear apiFramework="SIMID">` whose `<IFrameResource>` is the creative ru
 `<NonLinear>` size, with the same handshake. `SIMID:Player:init` tells it how long it stays (`nonlinearDuration`, the
 same 30-second cap) and that it draws its own close control (`closeButtonSupport: 'adHandles'`).
 
-- `expandNonlinear` pauses the content, enlarges the creative to the video's size and replies with its position and
-  size. It fires the VAST 4 `adExpand` tracker and the older `expand`, and `adCollapse` and `collapse` later.
+- `expandNonlinear` pauses the content, enlarges the creative to the video's size (no larger than the ad's `expandedWidth` and
+  `expandedHeight`, then in the middle) and replies with its position and size. It fires the VAST 4 `adExpand` tracker and the older `expand`, and `adCollapse` and `collapse` later.
 - `collapseNonlinear` puts it back and resumes the content if it was playing before (VAST `collapse` tracker). If the viewer resumes the content
   while the ad is expanded, the player collapses it, sending `SIMID:Player:collapseNonlinear` first.
 - An expanded ad is not taken down when its time runs out: the time restarts when it collapses.
@@ -958,6 +963,19 @@ new AdsPlugin({
 
 ---
 
+## End-cards
+
+A companion with `renderingMode="end-card"` covers the player once the video of its ad has ended, and the content waits.
+It needs no `companionContainer`. It goes away when the viewer closes it or plays the content, or after
+`endCardDuration` seconds (10 by default), and the ad's `closeLinear` trackers are then called. There is none after an ad
+that was skipped or failed.
+
+```ts
+new AdsPlugin({ breaks, endCardDuration: 5 });
+```
+
+`Infinity` leaves it up until the viewer closes it. With `0` an end-card is shown beside the ad, like other companions.
+
 ## OMID — Open Measurement
 
 [OMID](https://iabtechlab.com/standards/open-measurement-sdk/) enables third-party viewability and verification measurement.
@@ -979,6 +997,8 @@ for a resource that is no JavaScript or not made for OMID.
 
 Each ad with `<AdVerifications>` gets its own session, registered on the ad video. The verification scripts are handed to the OM SDK, which loads them; the player never adds them to your page. The plugin reports `loaded`, `impression`, `start`, `firstQuartile`, `midpoint`, `thirdQuartile`, `complete`, `pause`, `resume`, `skipped`, `volumeChange`, `bufferStart`/`bufferFinish` (the ad video stalls and recovers), `playerStateChange` (`fullscreen`/`normal`), `adUserInteraction` (`click` on the ad video, or on a SIMID click-through) and a `media` session error when the ad video fails, once the SDK has confirmed the session.
 
+A non-linear ad is measured as a display ad, on its own element: only `loaded` and `impression` are reported, and the session ends when the ad goes away.
+
 When the Session Client is on the page but cannot reach the service script, no session is started.
 
 What the SDK is told about each ad:
@@ -986,7 +1006,7 @@ What the SDK is told about each ad:
 | Field                    | Value                                                                                                                                           |
 | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | Partner                  | `OpenPlayerJS` and the version of `@openplayerjs/ads` in use. Not an IAB-registered partner name.                                               |
-| Creative type            | `audio` when the ad's media file is audio (`audio/*`), otherwise `video`.                                                                       |
+| Creative type            | `audio` when the ad's media file is audio (`audio/*`), `htmlDisplay` for a non-linear ad, otherwise `video`.                                     |
 | Impression type          | `beginToRender`.                                                                                                                                |
 | Universal Ad ID          | The creative's first `<UniversalAdId>`, when it has a value and a registry.                                                                     |
 | Content URL              | `omid.contentUrl`, only when you set it.                                                                                                        |

@@ -546,6 +546,24 @@ export function extractSimidNonLinear(nl: VastParsed): { url: string; adParamete
   return { url, adParameters: String((typeof params === 'object' ? params?.value : params) ?? '') };
 }
 
+const isTrue = (value: string | null): boolean => /^(true|1)$/i.test(value?.trim() ?? '');
+
+/**
+ * Whether a non-linear ad may lose its proportions when it is scaled: only if it says so. vast-client gives `false`
+ * for a `maintainAspectRatio` that is not there too, so the responses are asked.
+ */
+export function mayStretch(nl: VastParsed, responses: string[]): boolean {
+  const resource = displayResource(nl) ?? extractSimidNonLinear(nl);
+  if (nl?.maintainAspectRatio !== false || !resource) return false;
+  const content = 'url' in resource ? resource.url : resource.html;
+  return responses
+    .flatMap((xml) => Array.from(toXmlDocument(xml).getElementsByTagNameNS('*', 'NonLinear')))
+    .some(
+      (el) =>
+        el.textContent?.includes(content) && /^(false|0)$/i.test(el.getAttribute('maintainAspectRatio')?.trim() ?? '')
+    );
+}
+
 export type DisplayResource =
   { kind: 'image'; url: string } | { kind: 'iframe'; url: string } | { kind: 'html'; html: string };
 
@@ -711,6 +729,10 @@ export function collectNonLinearFromXml(doc: XMLDocument): XmlNonLinearItem[] {
       width: w || undefined,
       height: h || undefined,
       minSuggestedDuration,
+      expandedWidth: Number(nl.getAttribute('expandedWidth')) || undefined,
+      expandedHeight: Number(nl.getAttribute('expandedHeight')) || undefined,
+      scalable: isTrue(nl.getAttribute('scalable')),
+      maintainAspectRatio: isTrue(nl.getAttribute('maintainAspectRatio')),
       staticResource: staticRes
         ? { value: staticRes, creativeType: byLocalName(nl, 'StaticResource')[0]?.getAttribute('creativeType') }
         : undefined,

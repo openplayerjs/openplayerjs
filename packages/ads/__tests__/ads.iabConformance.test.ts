@@ -587,6 +587,59 @@ describe('Non-linear ads', () => {
     expect(tracker().trackURLs.mock.calls).toContainEqual([urls, { REASON: 2 }]);
   });
 
+  describe('scaling with the player', () => {
+    let resize: () => void;
+    let size = [640, 360];
+    const sizeOf = () => {
+      const { width, height } = document.querySelector<HTMLElement>('.op-ads__nonlinear-item > img')!.style;
+      return [width, height];
+    };
+    const resizeTo = (...to: number[]) => {
+      size = to;
+      resize();
+    };
+    beforeEach(() => {
+      size = [640, 360];
+      Object.assign(globalThis, {
+        ResizeObserver: class {
+          constructor(callback: () => void) {
+            resize = callback;
+          }
+          observe() {
+            resize();
+          }
+          disconnect() {
+            resize = () => undefined;
+          }
+        },
+      });
+      jest.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => size[0]);
+      jest.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => size[1]);
+    });
+    afterEach(() => {
+      jest.restoreAllMocks();
+      delete (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
+    });
+    const ad = { staticResource: 'https://ads.test/b.png', width: '320', height: '50' };
+
+    test('a scalable ad grows and shrinks with it, and keeps its proportions', async () => {
+      await withNonLinear({ ...ad, scalable: true, maintainAspectRatio: false });
+      expect(sizeOf()).toEqual(['320px', 'auto']);
+      resizeTo(1280, 1000);
+      expect(sizeOf()).toEqual(['640px', 'auto']);
+      resizeTo(320, 180);
+      expect(sizeOf()).toEqual(['160px', 'auto']);
+    });
+
+    test('one that is not scalable, or has no size, does not', async () => {
+      await withNonLinear({ ...ad, scalable: false });
+      expect(sizeOf()).toEqual(['', 'auto']);
+      document.body.innerHTML = '';
+      await withNonLinear({ ...ad, scalable: true, width: null });
+      expect(sizeOf()).toEqual(['', 'auto']);
+    });
+  });
+
   test('an image is an impression once it has loaded', async () => {
     const t = await withNonLinear({ staticResource: 'https://ads.test/b.png' });
     expect(tracker().trackImpression).not.toHaveBeenCalled();
@@ -739,6 +792,161 @@ describe('Beside a linear ad', () => {
     await start({ ...preroll, companionSlots: { side: document.createElement('div') } });
     expect(adVideo()).not.toBeNull();
     expect(codes()).toEqual([]);
+  });
+
+  const sized = (width: number, height: number, name = `${width}`) => ({
+    staticResources: [{ url: `https://ads.test/${name}.png`, creativeType: 'image/png' }],
+    width,
+    height,
+  });
+  const withRequired = async (required: string | null, variations: unknown[], width: number) => {
+    const vast = linearVast();
+    (vast.ads[0].creatives as unknown[]).push({ type: 'companion', required, variations });
+    vastGetMock.mockResolvedValue(vast);
+    const companionContainer = document.createElement('div');
+    Object.defineProperty(companionContainer, 'clientWidth', { value: width });
+    await start({ ...preroll, companionContainer });
+    const shown = () =>
+      [...companionContainer.querySelectorAll('img')].map((i) => /(\w+)\.png/.exec(i.getAttribute('src')!)![1]);
+    return { companionContainer, shown };
+  };
+
+  test.each([
+    ['the largest that fits', 400, ['300']],
+    ['the largest of all where the room is not known', 0, ['970']],
+    ['the narrowest where none fits', 100, ['160']],
+  ])('required="any" shows one companion: %s', async (_what, width, expected) => {
+    const { shown } = await withRequired('any', [sized(160, 60), sized(970, 250), sized(300, 250)], width);
+    expect(shown()).toEqual(expected);
+  });
+
+  test('required="any": when the image of the best one fails, the next one takes its place', async () => {
+    const { companionContainer, shown } = await withRequired('any', [sized(160, 60), sized(300, 250)], 400);
+    companionContainer.querySelector('img')!.dispatchEvent(new Event('error'));
+    expect(shown()).toEqual(['160']);
+    expect(tracker().error).not.toHaveBeenCalled();
+    companionContainer.querySelector('img')!.dispatchEvent(new Event('error'));
+    expect(tracker().error).toHaveBeenCalledWith({ ERRORCODE: '603' });
+  });
+
+  test.each(['all', null])('required="%s" shows all of them', async (required) => {
+    const { shown } = await withRequired(required, [sized(160, 60), sized(300, 250)], 400);
+    expect(shown()).toEqual(['160', '300']);
+  });
+
+  describe('end-cards', () => {
+    const endCard = {
+      ...sized(640, 360, 'card'),
+      renderingMode: 'end-card',
+      trackingEvents: { creativeView: ['view'] },
+    };
+    const card = () => document.querySelector<HTMLElement>('.op-ads__end-card');
+    const withEndCard = async (variations: unknown[] = [endCard], config = {}, required: string | null = null) => {
+      const vast = linearVast();
+      (vast.ads[0].creatives as unknown[]).push({ type: 'companion', required, variations });
+      vastGetMock.mockResolvedValue(vast);
+      const companionContainer = document.createElement('div');
+      const t = await start({ ...preroll, companionContainer, ...config });
+      adVideo()?.dispatchEvent(new Event('playing'));
+      return { ...t, companionContainer };
+    };
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
+    test('one covers the player after the ad, not beside it, until the viewer closes it', async () => {
+      const t = await withEndCard([sized(160, 60), endCard]);
+      expect(t.companionContainer.querySelectorAll('img')).toHaveLength(1);
+      expect(card()).toBeNull();
+      await t.endAd();
+      expect(t.payloads('ads:break:end')).toHaveLength(0);
+      card()!.querySelector('img')!.dispatchEvent(new Event('load'));
+      expect(tracker().trackURLs).toHaveBeenCalledWith(['view']);
+      card()!.querySelector('button')!.click();
+      await flush();
+      expect(card()).toBeNull();
+      expect(tracker().close).toHaveBeenCalledTimes(1);
+      expect(t.payloads('ads:break:end')).toHaveLength(1);
+    });
+
+    test.each([
+      [undefined, 9_000, 2_000],
+      [3, 2_000, 2_000],
+    ])('endCardDuration %s: it goes by itself', async (endCardDuration, before, after) => {
+      const t = await withEndCard([endCard], { endCardDuration });
+      await t.endAd();
+      await jest.advanceTimersByTimeAsync(before);
+      expect(card()).not.toBeNull();
+      await jest.advanceTimersByTimeAsync(after);
+      expect(card()).toBeNull();
+      expect(tracker().close).toHaveBeenCalledTimes(1);
+    });
+
+    test('Infinity leaves it to the viewer, who can also play the content', async () => {
+      const t = await withEndCard([endCard], { endCardDuration: Infinity });
+      await t.endAd();
+      await jest.advanceTimersByTimeAsync(3_600_000);
+      expect(card()).not.toBeNull();
+      t.bus.emit('cmd:play');
+      await flush();
+      expect(card()).toBeNull();
+      expect(tracker().close).toHaveBeenCalledTimes(1);
+    });
+
+    test('0 shows it beside the ad', async () => {
+      const t = await withEndCard([endCard], { endCardDuration: 0 });
+      expect(t.companionContainer.querySelectorAll('img')).toHaveLength(1);
+      await t.endAd();
+      expect(card()).toBeNull();
+    });
+
+    test('of several, the one that fills the player best is shown', async () => {
+      jest.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(640);
+      jest.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(360);
+      const t = await withEndCard([{ ...endCard, ...sized(300, 600, 'tall') }, endCard]);
+      await t.endAd();
+      expect(card()!.querySelector('img')!.getAttribute('src')).toBe('https://ads.test/card.png');
+      jest.restoreAllMocks();
+    });
+
+    test('none comes after an ad that was skipped or failed', async () => {
+      const t = await withEndCard();
+      t.plugin.requestSkip();
+      await flush();
+      expect(card()).toBeNull();
+      expect(t.payloads('ads:break:end')).toHaveLength(1);
+      document.body.innerHTML = '';
+      const failed = await withEndCard();
+      adVideo()!.dispatchEvent(new Event('error'));
+      await flush();
+      expect(card()).toBeNull();
+      expect(failed.payloads('ads:break:end')).toHaveLength(1);
+    });
+
+    test('one whose image does not load is 603, and does not hold the content', async () => {
+      const t = await withEndCard();
+      await t.endAd();
+      card()!.querySelector('img')!.dispatchEvent(new Event('error'));
+      await flush();
+      expect(card()).toBeNull();
+      expect(tracker().error).toHaveBeenCalledWith({ ERRORCODE: '603' });
+      expect(tracker().close).not.toHaveBeenCalled();
+      expect(t.payloads('ads:break:end')).toHaveLength(1);
+    });
+
+    test('a new source takes it down', async () => {
+      const t = await withEndCard();
+      await t.endAd();
+      t.bus.emit('source:set', { src: 'https://e.test/next.mp4' } as never);
+      await flush();
+      expect(card()).toBeNull();
+      expect(tracker().close).not.toHaveBeenCalled();
+    });
+
+    test('a required one needs no container', async () => {
+      await withEndCard([endCard], { companionContainer: undefined }, 'all');
+      expect(tracker().error).not.toHaveBeenCalled();
+      expect(adVideo()).not.toBeNull();
+    });
   });
 
   test('a non-linear ad without its required companion is not shown', async () => {

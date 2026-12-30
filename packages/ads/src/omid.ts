@@ -1,5 +1,5 @@
 /**
- * OmidSession — IAB OMID (Open Measurement) session for one video ad.
+ * OmidSession — IAB OMID (Open Measurement) session for one ad.
  *
  * The page must load the OM SDK service script and the OMID JS Session Client before
  * ads play. The player uses `window.OmidSessionClient`, which the published client
@@ -35,8 +35,8 @@ export type OmidSessionOptions = {
   contentUrl?: string;
   /** The creative's VAST `<UniversalAdId>`. */
   universalAdId?: { value: string; idRegistry: string };
-  /** `audio` when the ad's media is audio-only. Default `video`. */
-  creativeType?: 'video' | 'audio';
+  /** `audio` when the ad's media is audio-only, `display` for an ad without media. Default `video`. */
+  creativeType?: 'video' | 'audio' | 'display';
 };
 
 // ─── Loose typing for the OMID SDK (loaded at runtime) ───────────────────────
@@ -65,7 +65,7 @@ type OmidAdSession = {
 
 type OmidAdEvents = {
   impressionOccurred(): void;
-  loaded(vastProperties: OmidObject): void;
+  loaded(vastProperties: OmidObject | null): void;
 };
 
 type OmidMediaEvents = {
@@ -104,7 +104,7 @@ type OmidSessionClientNamespace = {
     accessMode?: string
   ) => OmidObject;
   VastProperties: new (isSkippable: boolean, skipOffset: number, isAutoPlay: boolean, position: string) => OmidObject;
-  CreativeType?: { VIDEO: string; AUDIO?: string };
+  CreativeType?: { VIDEO: string; AUDIO?: string; HTML_DISPLAY?: string };
   ImpressionType?: { BEGIN_TO_RENDER: string };
 };
 
@@ -163,7 +163,8 @@ export class OmidSession {
   }
 
   constructor(
-    adVideo: HTMLVideoElement,
+    /** The ad's video, or the element of a `display` ad. */
+    adElement: HTMLElement,
     verifications: AdVerification[],
     accessMode: OmidAccessMode = 'limited',
     options: OmidSessionOptions = {}
@@ -184,17 +185,22 @@ export class OmidSession {
         null,
         universalAdIdFor(omid, options.universalAdId)
       );
-      context.setVideoElement(adVideo);
+      const isDisplay = options.creativeType === 'display';
+      if (isDisplay) context.setSlotElement(adElement);
+      else context.setVideoElement(adElement);
 
       const adSession = new omid.AdSession(context);
       // No service script to talk to: nothing would reach the verification scripts.
       if (adSession.isSupported?.() === false) return;
-      adSession.setCreativeType(
-        options.creativeType === 'audio' ? (omid.CreativeType?.AUDIO ?? 'audio') : (omid.CreativeType?.VIDEO ?? 'video')
-      );
+      const creativeTypes = {
+        video: omid.CreativeType?.VIDEO ?? 'video',
+        audio: omid.CreativeType?.AUDIO ?? 'audio',
+        display: omid.CreativeType?.HTML_DISPLAY ?? 'htmlDisplay',
+      };
+      adSession.setCreativeType(creativeTypes[options.creativeType ?? 'video']);
       adSession.setImpressionType(omid.ImpressionType?.BEGIN_TO_RENDER ?? 'beginToRender');
       this.adEvents = new omid.AdEvents(adSession);
-      this.mediaEvents = new omid.MediaEvents(adSession);
+      if (!isDisplay) this.mediaEvents = new omid.MediaEvents(adSession);
       this.adSession = adSession;
       adSession.registerSessionObserver((event) => {
         if (event.type === 'sessionStart') this.flush();
@@ -236,6 +242,11 @@ export class OmidSession {
 
   impression(): void {
     this.report(() => this.adEvents?.impressionOccurred());
+  }
+
+  /** `loaded` of a `display` ad, which has none of the properties of a video. */
+  displayLoaded(): void {
+    this.report(() => this.adEvents?.loaded(null));
   }
 
   loaded(isSkippable = false, skipOffset = 0, isAutoPlay = false, position = 'preroll'): void {

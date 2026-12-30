@@ -70,6 +70,12 @@ export function setSafeHTMLFn(el: HTMLElement, html: string) {
 
 type SkipCallback = () => void;
 
+const isEndCard = (companion: VastParsed): boolean =>
+  String(companion?.renderingMode ?? '').toLowerCase() === 'end-card';
+
+/** How much a scalable ad is larger than its own size. */
+type Scale = { x: number; y: number };
+
 export class AdDomManager {
   private skipWrap?: HTMLDivElement;
   private skipBtn?: HTMLButtonElement;
@@ -340,53 +346,162 @@ export class AdDomManager {
     return room && Number(companion.width) > room ? 601 : undefined;
   }
 
-  /** `<CompanionAds required>`: whether an ad may play, given the companions that can be shown with it. */
-  canShowRequiredCompanions(creative: VastParsed): boolean {
+  /** The end-card of an ad: of several, the one that fills the player best. */
+  endCardOf(creative: VastParsed): VastParsed | undefined {
+    const companions = this.companionsOf(creative);
+    if (!Array.isArray(companions)) return undefined;
+    const { clientWidth, clientHeight } = this.overlay;
+    const filled = (c: VastParsed) => {
+      const [width, height] = [Number(c.width) || 0, Number(c.height) || 0];
+      const scale = Math.min(clientWidth / width, clientHeight / height);
+      return Number.isFinite(scale) ? width * scale * height * scale : 0;
+    };
+    return companions
+      .filter((c: VastParsed) => isEndCard(c) && displayResource(c))
+      .sort((a: VastParsed, b: VastParsed) => filled(b) - filled(a))[0];
+  }
+
+  /**
+   * `<CompanionAds required>`: whether an ad may play, given the companions that can be shown with it. `endCards`:
+   * whether those have a place of their own, after the ad.
+   */
+  canShowRequiredCompanions(creative: VastParsed, endCards = false): boolean {
     const required = String(creative?.required ?? '').toLowerCase();
     const companions = this.companionsOf(creative);
     if ((required !== 'all' && required !== 'any') || !Array.isArray(companions) || !companions.length) return true;
     const displayable = (c: VastParsed) =>
-      !!(this.slotOf(c) ?? this.getCompanionContainer()) && !this.companionError(c);
+      endCards && isEndCard(c)
+        ? !!displayResource(c)
+        : !!(this.slotOf(c) ?? this.getCompanionContainer()) && !this.companionError(c);
     return required === 'all' ? companions.every(displayable) : companions.some(displayable);
   }
 
-  /** `onError` gets VAST's code for each companion that cannot be shown: 601, 603 or 604. */
-  mountCompanions(creative: VastParsed, onError?: (code: 601 | 603 | 604) => void) {
-    const companions = this.companionsOf(creative);
-    if (!Array.isArray(companions)) return;
+  /**
+   * The companions that fit their place come first, the largest of them at the top: with `required="any"` one is shown,
+   * the one that fits the page best (VAST 4.3, 3.13.1).
+   */
+  private bestFirst(companions: VastParsed[]): VastParsed[] {
+    const room = (c: VastParsed) => (this.slotOf(c) ?? this.getCompanionContainer())?.clientWidth || Infinity;
+    const excess = (c: VastParsed) => Math.max(0, (Number(c?.width) || 0) - room(c));
+    const area = (c: VastParsed) => (Number(c?.width) || 0) * (Number(c?.height) || 0);
+    return [...companions].sort((a, b) => excess(a) - excess(b) || area(b) - area(a));
+  }
 
-    // Of those, one is enough.
-    const optional = String(creative?.required ?? '').toLowerCase() === 'any';
+  /**
+   * `onError` gets VAST's code for each companion that cannot be shown: 601, 603 or 604. `endCards`: whether those are
+   * left out, to be shown after the ad.
+   */
+  mountCompanions(creative: VastParsed, onError?: (code: 601 | 603 | 604) => void, endCards = false) {
+    let companions = this.companionsOf(creative);
+    if (!Array.isArray(companions)) return;
+    if (endCards) companions = companions.filter((c: VastParsed) => !isEndCard(c));
+
     const wraps = new Map<HTMLElement, HTMLDivElement>();
-    const shown: VastParsed[] = [];
-    for (const c of companions) {
+    const show = (c: VastParsed, onFailed: () => void): 'shown' | 601 | 604 | undefined => {
       const slot = this.slotOf(c);
       const container = slot ?? this.getCompanionContainer();
-      if (!container) continue;
+      if (!container) return undefined;
       const error = this.companionError(c);
       const el = error ? null : this.renderCompanion(c);
-      if (!el) {
-        if (error && !optional) onError?.(error);
-        continue;
-      }
+      if (!el) return error;
       if (slot) this.fitToSize(el, c);
-      el.querySelector(':scope > img')?.addEventListener('error', () => onError?.(603), { once: true });
+      el.querySelector(':scope > img')?.addEventListener('error', onFailed, { once: true });
       const wrap = wraps.get(container) ?? this.createCompanionWrap(slot ? '100%' : '40%');
-      wraps.set(container, wrap);
       wrap.appendChild(el);
-      shown.push(c);
+      if (!wraps.has(container)) {
+        wraps.set(container, wrap);
+        container.appendChild(wrap);
+        this.companionWraps.push(wrap);
+        this.sessionUnsubs.push(() => wrap.remove());
+      }
+      this.trackCompanionView(c);
+      return 'shown';
+    };
+
+    // Of those, one is enough.
+    if (String(creative?.required ?? '').toLowerCase() === 'any') {
+      const left = this.bestFirst(companions);
+      const showNext = (): boolean => {
+        for (let c = left.shift(); c; c = left.shift()) {
+          const shown = show(c, () => {
+            wraps.forEach((wrap) => wrap.replaceChildren());
+            if (!showNext()) onError?.(603);
+          });
+          if (shown === 'shown') return true;
+        }
+        return false;
+      };
+      showNext();
+      return;
     }
 
-    for (const [container, wrap] of wraps) {
-      container.appendChild(wrap);
-      this.companionWraps.push(wrap);
-      this.sessionUnsubs.push(() => wrap.remove());
+    for (const c of companions) {
+      const result = show(c, () => onError?.(603));
+      if (typeof result === 'number') onError?.(result);
     }
-    // A companion's creativeView is its own tracker: the active tracker belongs to the linear creative.
-    for (const c of shown) {
-      const urls = c?.trackingEvents?.creativeView;
-      if (Array.isArray(urls) && urls.length) this.getTracker()?.trackURLs?.(urls);
+  }
+
+  /** A companion's creativeView is its own tracker: the active tracker belongs to the linear creative. */
+  private trackCompanionView(companion: VastParsed) {
+    const urls = companion?.trackingEvents?.creativeView;
+    if (Array.isArray(urls) && urls.length) this.getTracker()?.trackURLs?.(urls);
+  }
+
+  /**
+   * An end-card, over the whole player. `onClose` is for the viewer's close button, `onFailed` for an image that does
+   * not load. Returns what takes it down.
+   */
+  mountEndCard(companion: VastParsed, onClose: () => void, onFailed: () => void): () => void {
+    const el = this.renderCompanion(companion)!;
+    const wrap = document.createElement('div');
+    wrap.className = 'op-ads__end-card';
+    Object.assign(wrap.style, {
+      position: 'absolute',
+      inset: '0',
+      zIndex: '4',
+      background: '#000',
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      pointerEvents: 'auto',
+    });
+    const content = el.firstElementChild as HTMLElement;
+    const [width, height] = [Number(companion.width) || 0, Number(companion.height) || 0];
+    if (content instanceof HTMLImageElement) {
+      Object.assign(el.style, { width: '100%', height: '100%' });
+      Object.assign(content.style, { width: '100%', height: '100%', objectFit: 'contain' });
+      content.addEventListener('load', () => this.trackCompanionView(companion), { once: true });
+      content.addEventListener('error', onFailed, { once: true });
+    } else {
+      Object.assign(el.style, {
+        width: width ? `${width}px` : '100%',
+        height: height ? `${height}px` : '100%',
+        maxWidth: '100%',
+        maxHeight: '100%',
+      });
+      this.trackCompanionView(companion);
     }
+    const close = this.createCloseButton((e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+    });
+    // The stylesheet puts it outside the corner, for ads smaller than the player.
+    Object.assign(close.style, { top: '12px', right: '12px' });
+    wrap.append(el, close);
+    this.overlay.appendChild(wrap);
+    return () => wrap.remove();
+  }
+
+  private createCloseButton(onClick: (e: MouseEvent) => void): HTMLButtonElement {
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'op-ads__nonlinear-close';
+    close.setAttribute('aria-label', this.cfg.labels?.closeAd || 'Close ad');
+    close.textContent = '\u00d7';
+    close.addEventListener('click', onClick);
+    this.sessionUnsubs.push(() => close.removeEventListener('click', onClick));
+    return close;
   }
 
   /** In a slot, a frame takes the size of its companion: without one it would be as tall as an empty slot. */
@@ -614,8 +729,29 @@ export class AdDomManager {
     this.sessionUnsubs.push(() => wrap.remove());
   }
 
+  /**
+   * Calls `apply` now and whenever the player changes size, if the ad is `scalable`: with how much the player has grown
+   * since. Not in a container of the page, which has a size of its own. Without its own size an ad cannot be scaled.
+   */
+  private scaleWithPlayer(nl: VastParsed, stretch: boolean, apply: (scale: Scale) => void) {
+    if (nl?.scalable !== true || !(Number(nl.width) > 0) || !(Number(nl.height) > 0)) return;
+    if (this.getNonLinearContainer() || typeof ResizeObserver === 'undefined') return;
+    const player = this.overlay.parentElement;
+    if (!player) return;
+    let first: { width: number; height: number } | undefined;
+    const observer = new ResizeObserver(() => {
+      const { clientWidth: width, clientHeight: height } = player;
+      if (!width || !height) return;
+      first ??= { width, height };
+      const x = width / first.width;
+      apply({ x, y: stretch ? height / first.height : x });
+    });
+    observer.observe(player);
+    this.sessionUnsubs.push(() => observer.disconnect());
+  }
+
   /** `onClose`, when given, adds a close button that removes the ad and then calls it. */
-  renderNonLinear(nl: VastParsed, onClose?: () => void): HTMLElement | null {
+  renderNonLinear(nl: VastParsed, onClose?: () => void, stretch = false): HTMLElement | null {
     const click =
       nl?.nonlinearClickThroughURLTemplate ||
       nl?.nonLinearClickThroughURLTemplate ||
@@ -631,22 +767,22 @@ export class AdDomManager {
 
     const resource = displayResource(nl);
     if (!resource) return null;
-    container.appendChild(this.renderResource(resource));
+    const content = this.renderResource(resource);
+    container.appendChild(content);
+    this.scaleWithPlayer(nl, stretch, ({ x, y }) => {
+      content.style.width = `${Number(nl.width) * x}px`;
+      // An image keeps its proportions by itself, also where it is too wide.
+      if (stretch || resource.kind === 'iframe') content.style.height = `${Number(nl.height) * y}px`;
+      content.style.maxWidth = '100%';
+    });
 
     if (onClose) {
-      const close = document.createElement('button');
-      close.type = 'button';
-      close.className = 'op-ads__nonlinear-close';
-      close.setAttribute('aria-label', this.cfg.labels?.closeAd || 'Close ad');
-      close.textContent = '\u00d7';
-      const onCloseClick = (e: MouseEvent) => {
+      const close = this.createCloseButton((e) => {
         e.preventDefault();
         e.stopPropagation();
         container.remove();
         onClose();
-      };
-      close.addEventListener('click', onCloseClick);
-      this.sessionUnsubs.push(() => close.removeEventListener('click', onCloseClick));
+      });
       container.appendChild(close);
     }
 
@@ -713,7 +849,8 @@ export class AdDomManager {
    * the player (false where it is mounted in a custom container, outside the player); `collapse()`
    * puts it back.
    */
-  mountSimidNonLinear(url: string, nl: VastParsed) {
+  /** `onScaled`: the ad took another size because the player did. */
+  mountSimidNonLinear(url: string, nl: VastParsed, stretch = false, onScaled?: () => void) {
     this.ensureNonLinearDom();
     const wrap = this.nonLinearWrap!;
     const item = document.createElement('div');
@@ -723,12 +860,21 @@ export class AdDomManager {
     const iframe = this.createSimidIframe(url);
     const width = Number(nl?.width) || 0;
     const height = Number(nl?.height) || 0;
+    let scale: Scale = { x: 1, y: 1 };
+    let isExpanded = false;
     const collapsedSize = () => {
-      iframe.style.width = width ? `${width}px` : '100%';
-      iframe.style.height = height ? `${height}px` : '';
+      iframe.style.width = width ? `${width * scale.x}px` : '100%';
+      iframe.style.height = height ? `${height * scale.y}px` : '';
       iframe.style.maxWidth = '100%';
+      iframe.style.maxHeight = '';
     };
     collapsedSize();
+    this.scaleWithPlayer(nl, stretch, (next) => {
+      const isChanged = next.x !== scale.x || next.y !== scale.y;
+      scale = next;
+      if (!isExpanded) collapsedSize();
+      if (isChanged) onScaled?.();
+    });
     item.appendChild(iframe);
     wrap.appendChild(item);
 
@@ -750,16 +896,22 @@ export class AdDomManager {
         wrap.classList.add('op-ads__nonlinear--expanded');
         item.style.width = '100%';
         item.style.height = '100%';
+        Object.assign(item.style, { display: 'flex', alignItems: 'center', justifyContent: 'center' });
+        // The whole video, unless the ad has a largest size.
+        const [maxWidth, maxHeight] = [Number(nl?.expandedWidth) || 0, Number(nl?.expandedHeight) || 0];
         iframe.style.width = '100%';
         iframe.style.height = '100%';
+        iframe.style.maxWidth = maxWidth ? `min(100%, ${maxWidth}px)` : '100%';
+        iframe.style.maxHeight = maxHeight ? `min(100%, ${maxHeight}px)` : '';
+        isExpanded = true;
         return true;
       },
       collapse: () => {
         wrap.style.removeProperty('bottom');
         Object.assign(wrap.style, collapsedWrap);
         wrap.classList.remove('op-ads__nonlinear--expanded');
-        item.style.width = '';
-        item.style.height = '';
+        Object.assign(item.style, { width: '', height: '', display: '', alignItems: '', justifyContent: '' });
+        isExpanded = false;
         collapsedSize();
       },
     };

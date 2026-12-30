@@ -27,6 +27,9 @@ export const NON_LINEAR_DISMISS_MAX_WAIT_S = 30;
 /** Longest (seconds) a SIMID creative can keep a linear ad up after its media ends (`simidMaxExtension`). */
 export const SIMID_MAX_EXTENSION_S = 30;
 
+/** How long (seconds) an end-card stays up unless the viewer closes it (`endCardDuration`). */
+export const END_CARD_DURATION_S = 10;
+
 // ─── Viewability ──────────────────────────────────────────────────────────────
 
 /** How long half of the ad must be on screen to count as viewable (MRC), for a video and for a banner. */

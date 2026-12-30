@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import {
   ADS,
   LONG_AD_CLIP,
+  nonLinearVast,
   openHarness,
   serveAds,
   skipAd,
@@ -71,6 +72,25 @@ const methods = (calls: Call[]) => calls.map((call) => call.method);
 const after = (calls: Call[], method: string) => methods(calls).slice(methods(calls).indexOf(method));
 
 test.describe("Ads — OMID with IAB's Session Client", () => {
+  test('a non-linear ad is measured as a display ad until it is closed', async ({ page }) => {
+    const verification = /<AdVerifications>.*<\/AdVerifications>/s.exec(
+      vast({ id: 'x', verification: VERIFICATION })
+    )![0];
+    await serveAds(page, { over: nonLinearVast().replace('</Impression>', `</Impression>${verification}`) });
+    await openWithOmid(page, { breaks: [{ at: 0.5, source: { type: 'NONLINEAR', src: `${ADS}/over` } }] });
+    await page.click(sel.play);
+    await expect.poll(async () => methods(await omidCalls(page)), { timeout: 15_000 }).toContain('impressionOccurred');
+    const calls = await omidCalls(page);
+
+    expect(calls.find((c) => c.method === 'setSlotElement')?.args).toEqual(['<DIV>']);
+    expect(calls.find((c) => c.method === 'setCreativeType')?.args).toEqual(['htmlDisplay']);
+    expect(methods(calls)).not.toContain('setVideoElement');
+    expect(after(calls, 'startSession')).toEqual(['startSession', 'loaded', 'impressionOccurred']);
+
+    await page.locator('.op-ads__nonlinear-close').click();
+    await expect.poll(async () => methods(await omidCalls(page)).at(-1)).toBe('finishSession');
+  });
+
   test('an ad is reported to the SDK from session start to finish', async ({ page }) => {
     await serveAds(page, { pre: vast({ id: 'ad', media: LONG_AD_CLIP, verification: VERIFICATION }) });
     await openWithOmid(page, preroll);

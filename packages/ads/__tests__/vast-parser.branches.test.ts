@@ -10,6 +10,7 @@ import {
   collectPodAdsFromXml,
   computeSkipAtSeconds,
   extractAdVerifications,
+  mayStretch,
   sortAdVerifications,
   extractAdsFromParsed,
   extractClosedCaptions,
@@ -428,6 +429,26 @@ describe('extractAdVerifications', () => {
 
     const result = extractAdVerifications({}, mockDoc);
     expect(result).toEqual([]);
+  });
+});
+
+describe('mayStretch', () => {
+  const nl = { maintainAspectRatio: false, staticResource: 'https://a.test/1.png' };
+  const response = (attributes: string, file = '1.png') =>
+    `<VAST><NonLinear ${attributes}><StaticResource>https://a.test/${file}</StaticResource></NonLinear></VAST>`;
+
+  it.each([
+    [true, 'maintainAspectRatio="false"', '1.png'],
+    [false, '', '1.png'],
+    [false, 'maintainAspectRatio="false"', '2.png'],
+  ])('is %s for %j on the one with %s', (expected, attributes, file) => {
+    expect(mayStretch(nl, [response(attributes, file)])).toBe(expected);
+  });
+
+  it('is false for an ad that keeps its proportions, or shows nothing', () => {
+    const responses = [response('maintainAspectRatio="false"')];
+    expect(mayStretch({ ...nl, maintainAspectRatio: true }, responses)).toBe(false);
+    expect(mayStretch({ maintainAspectRatio: false }, responses)).toBe(false);
   });
 });
 

@@ -17,8 +17,13 @@ type Received = { type: string; messageId: number; args: Record<string, unknown>
 type Dimensions = { x: number; y: number; width: number; height: number };
 
 /** Plays content with a SIMID non-linear ad at 1 s and waits for its creative to start. */
-async function showInteractiveOverlay(page: Page, seconds?: number, config: Record<string, unknown> = {}) {
-  const server = await serveAds(page, { overlay: simidNonLinearVast(CREATIVE, seconds) });
+async function showInteractiveOverlay(
+  page: Page,
+  seconds?: number,
+  config: Record<string, unknown> = {},
+  attributes = ''
+) {
+  const server = await serveAds(page, { overlay: simidNonLinearVast(CREATIVE, seconds, attributes) });
   // The creative logs every message it gets; this outlives its iframe.
   const logged: string[] = [];
   page.on('console', (message) => {
@@ -99,6 +104,22 @@ test.describe('Ads — SIMID non-linear', () => {
     expect(server.tracked).toContain('interactive/adExpand');
     // About the player, which did not change.
     expect(server.tracked).not.toContain('interactive/playerExpand');
+  });
+
+  test('expanding stops at the largest size the ad gives, in the middle of the video', async ({ page }) => {
+    const { reply, iframeBox, videoBox } = await showInteractiveOverlay(
+      page,
+      undefined,
+      {},
+      'expandedWidth="400" expandedHeight="150"'
+    );
+    const video = await videoBox();
+    const reported = (await reply('SIMID:Creative:expandNonlinear')).args.value as { creativeDimensions: Dimensions };
+    const box = await iframeBox();
+    expect(box).toMatchObject({ width: 400, height: 150 });
+    expect(Math.abs(box.x - video.x - (video.width - 400) / 2)).toBeLessThanOrEqual(1);
+    expect(Math.abs(box.y - video.y - (video.height - 150) / 2)).toBeLessThanOrEqual(1);
+    expect(reported.creativeDimensions).toMatchObject(box);
   });
 
   test('resuming the content collapses an expanded ad and tells the creative', async ({ page }) => {

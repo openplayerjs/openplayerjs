@@ -227,6 +227,11 @@ export type CsaiAdConfig = {
   nonLinearMaxDuration?: number;
   /** Longest a SIMID creative can keep a linear ad up after its media ends, in seconds (default 30; 0: no limit). */
   simidMaxExtension?: number;
+  /**
+   * Seconds a companion with `renderingMode="end-card"` covers the player after its video ad, unless the viewer closes
+   * it before (default 10). `Infinity` leaves it to the viewer; `0` shows it beside the ad, like other companions.
+   */
+  endCardDuration?: number;
   eventSink?: (event: AdLifecycleEvent) => void;
 };
 
@@ -372,6 +377,11 @@ export type AdsPluginConfig = {
   nonLinearMaxDuration?: number;
   /** Longest a SIMID creative can keep a linear ad up after its media ends, in seconds (default 30; 0: no limit). */
   simidMaxExtension?: number;
+  /**
+   * Seconds a companion with `renderingMode="end-card"` covers the player after its video ad, unless the viewer closes
+   * it before (default 10). `Infinity` leaves it to the viewer; `0` shows it beside the ad, like other companions.
+   */
+  endCardDuration?: number;
 
   /** Optional sink for structured ad lifecycle events. */
   eventSink?: (event: AdLifecycleEvent) => void;

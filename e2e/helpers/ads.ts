@@ -114,11 +114,15 @@ export const nonLinearVast = () => `<VAST version="4.1"><Ad id="overlay"><InLine
 </InLine></Ad></VAST>`;
 
 /** A non-linear ad whose creative is SIMID, with expand/collapse trackers. */
-export const simidNonLinearVast = (creative: string, seconds = 20) => `<VAST version="4.1"><Ad id="interactive"><InLine>
+export const simidNonLinearVast = (
+  creative: string,
+  seconds = 20,
+  attributes = ''
+) => `<VAST version="4.1"><Ad id="interactive"><InLine>
   <AdSystem>e2e</AdSystem><AdTitle>interactive</AdTitle>
   <Impression>${track('interactive/impression')}</Impression>
   <Creatives><Creative><NonLinearAds>
-    <NonLinear width="300" height="60" minSuggestedDuration="00:00:${String(seconds).padStart(2, '0')}" apiFramework="SIMID">
+    <NonLinear width="300" height="60" minSuggestedDuration="00:00:${String(seconds).padStart(2, '0')}" apiFramework="SIMID" ${attributes}>
       <IFrameResource><![CDATA[${creative}]]></IFrameResource>
       <AdParameters><![CDATA[{"e2e":true}]]></AdParameters>
       <NonLinearClickThrough><![CDATA[https://advertiser.test/interactive]]></NonLinearClickThrough>

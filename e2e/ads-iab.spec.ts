@@ -10,6 +10,7 @@ import {
   nonLinearVast,
   openPlayer,
   serveAds,
+  skipAd,
   TRACK,
   vast,
   waitForAdEvent,
@@ -727,7 +728,128 @@ test.describe('VAST — icons', () => {
   });
 });
 
+test.describe('VAST — end-cards', () => {
+  const endCard = companionCreative.replace('<Companion ', '<Companion renderingMode="end-card" ');
+  const card = '.op-ads__end-card';
+  const config = (extra = {}) => preroll('pre', { companionSelector: '#companions', ...extra });
+  const start = async (page: Page, extra = {}, media = AD_CLIP) => {
+    const linear = `<TrackingEvents>${tracking('closeLinear', 'ad/closeLinear')}</TrackingEvents>`;
+    const server = await serveAds(page, { pre: inline({ media, linear, creatives: endCard, skipoffset: '00:00:00' }) });
+    await openPlayer(page, config(extra));
+    await page.click(sel.play);
+    await expect(page.locator('video.op-ads__media')).toBeVisible();
+    return server;
+  };
+
+  test('one covers the player after the ad, and the content waits until the viewer closes it', async ({ page }) => {
+    const server = await start(page);
+    await expect(page.locator(card)).toHaveCount(0);
+    await expect(page.locator('#companions img')).toHaveCount(0);
+
+    await expect(page.locator(card)).toBeVisible({ timeout: 10_000 });
+    const [box, player] = [await page.locator(card).boundingBox(), await page.locator('#player').boundingBox()];
+    expect([Math.round(box!.width), Math.round(box!.height)]).toEqual([
+      Math.round(player!.width),
+      Math.round(player!.height),
+    ]);
+    await expect.poll(() => tracked(server, 'companion/view')).toBe(1);
+    const held = await contentTime(page);
+    expect(held).toBeLessThan(0.1);
+    const popup = page.waitForEvent('popup');
+    await page.locator(`${card} img`).click();
+    expect((await popup).url()).toBe('https://advertiser.test/companion');
+    await page.bringToFront();
+    expect(await contentTime(page)).toBe(held);
+    expect(server.tracked).not.toContain('ad/closeLinear');
+
+    await page.locator(`${card} button`).click();
+    await expect(page.locator(card)).toHaveCount(0);
+    await expect.poll(() => tracked(server, 'ad/closeLinear')).toBe(1);
+    await waitForContent(page, 0.5);
+  });
+
+  test('it goes by itself after endCardDuration', async ({ page }) => {
+    await start(page, { endCardDuration: 2 });
+    await expect(page.locator(card)).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator(card)).toHaveCount(0, { timeout: 4000 });
+    await waitForContent(page, 0.5);
+  });
+
+  test('the play button closes it too', async ({ page }) => {
+    await start(page, { endCardDuration: 60 });
+    await expect(page.locator(card)).toBeVisible({ timeout: 10_000 });
+    await page.click(sel.play);
+    await expect(page.locator(card)).toHaveCount(0);
+    await waitForContent(page, 0.5);
+  });
+
+  test('who skips the ad gets the content', async ({ page }) => {
+    await start(page, {}, LONG_AD_CLIP);
+    await skipAd(page);
+    await waitForContent(page, 0.5);
+    await expect(page.locator(card)).toHaveCount(0);
+  });
+});
+
+test.describe('VAST — the size of non-linear ads', () => {
+  const sized = (attributes: string, width: number) =>
+    nonLinearVast()
+      .replace('width="160" height="60"', `width="${width}" height="60" ${attributes}`)
+      .replace('00:00:04', '00:00:20');
+  const shown = async (page: Page, attributes: string) => {
+    await serveAds(page, { overlay: sized(attributes, 160) });
+    await openPlayer(page, overlay);
+    await page.click(sel.play);
+    const image = page.locator('.op-ads__nonlinear-item img');
+    await expect(image).toBeVisible({ timeout: 10_000 });
+    const box = async () => {
+      const { width, height } = (await image.boundingBox())!;
+      return { width, height };
+    };
+    const playerWidth = () => page.locator('#player').evaluate((v) => v.clientWidth);
+    const before = { ...(await box()), player: await playerWidth() };
+    await page
+      .locator('.op-player')
+      .first()
+      .evaluate((el, w) => {
+        const parent = el.parentElement!;
+        parent.style.width = `${w}px`;
+        el.style.width = `${w}px`;
+      }, before.player / 2);
+    await expect.poll(playerWidth).toBeLessThan(before.player * 0.6);
+    return { before, box, playerWidth };
+  };
+
+  test('a scalable one follows the size of the player, in its proportions', async ({ page }) => {
+    const { before, box, playerWidth } = await shown(page, 'scalable="true" maintainAspectRatio="true"');
+    const scale = (await playerWidth()) / before.player;
+    await expect.poll(async () => Math.abs((await box()).width - before.width * scale)).toBeLessThan(2);
+    const after = await box();
+    expect(Math.abs(after.width / after.height - before.width / before.height)).toBeLessThan(0.1);
+  });
+
+  test('one that is not keeps its size', async ({ page }) => {
+    const { before, box } = await shown(page, 'scalable="false"');
+    expect((await box()).width).toBeCloseTo(before.width, 0);
+  });
+});
+
 test.describe('VAST — companions the ad requires', () => {
+  test('required="any": the one that fits the page best is shown, alone', async ({ page }) => {
+    const banner = (width: number, name: string) => `<Companion width="${width}" height="60">
+      <StaticResource creativeType="image/png">${url(`${ADS}/banner.png`)}</StaticResource>
+      <AltText>${name}</AltText></Companion>`;
+    await serveAds(page, {
+      pre: inline({
+        creatives: `<Creative><CompanionAds required="any">${banner(100, 'small')}${banner(9000, 'huge')}${banner(200, 'best')}</CompanionAds></Creative>`,
+      }),
+    });
+    await openPlayer(page, preroll('pre', { companionSelector: '#companions' }));
+    await page.click(sel.play);
+    await expect(page.locator('#companions').getByAltText('best')).toBeVisible();
+    await expect(page.locator('#companions img')).toHaveCount(1);
+  });
+
   const required = (value: string, resource: string) => `<Creative><CompanionAds required="${value}">
     <Companion width="160" height="60">${resource}</Companion></CompanionAds></Creative>`;
   const flash = `<StaticResource creativeType="application/x-shockwave-flash">${url(`${ADS}/c.swf`)}</StaticResource>`;

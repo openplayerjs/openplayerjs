@@ -179,7 +179,7 @@ vast-client puts the companions of wrappers before the ad's own, outermost first
 
 The player mutes an ad itself when the browser only lets it start that way (`muteForPolicy()`). That is no `mute`: nobody muted the ad. `userInteracted` does not tell, since a browser can refuse sound after a click too.
 
-Icons are requested when they are first due, and moved sideways past others that show at the same place. Non-linear ads never get an OMID session, so their verification scripts are always reported as not run (reason 2).
+Icons are requested when they are first due, and moved sideways past others that show at the same place.
 
 Tracker calls use optional chaining, so a misspelled or non-existent method is a silent no-op and the pixel never fires. Use only the real API: `load()`, `trackImpression()`, `setDuration()`/`setProgress()` (these fire `start` and the quartiles), `complete()`, `click()` (ClickTracking from the InLine and every Wrapper), `skip()`, `track('pause'|'resume'|'mute'|'unmute'|'playerExpand'|'playerCollapse')`, `setFullscreen()`, `setExpand()`, `close()` (fires `close` for a non-linear creative, `closeLinear` for a linear one), `error({ ERRORCODE })` (never the deprecated `errorWithCode()`), `trackURLs()`. There is no `trackClick`/`trackComplete`/`trackSkip`/`trackMute`/etc. The active tracker belongs to the linear creative, so companion/non-linear clicks pass their own `*ClickTrackingURLTemplates` to `trackURLs()`, and a companion's `creativeView` passes `companion.trackingEvents.creativeView` (a non-linear ad's `creativeView` comes from its own tracker's `trackImpression()`). `__tests__/mocks/vast-client.ts` must mirror the real surface; never add methods the library doesn't have.
 
@@ -259,7 +259,7 @@ Check behaviour against the IAB sources, not against existing fakes: the SIMID s
 
 - The OMID client is `OmidSessionClient.default` (or a version key), never flat. `MediaEvents` carries playback events; `AdEvents` carries `loaded`/`impression`. Events sent before `sessionStart` throw, so `OmidSession` queues them.
 - Access mode is the 4th argument of `VerificationScriptResource` (SDK default: full). Never inject verification scripts into the page. The player defaults to `limited`; `full` is passed only when the integrator sets `omid.accessMode: 'full'`. Never make it a default.
-- One `OmidSession` per ad, on the ad video (not content), torn down with that ad's session.
+- One `OmidSession` per ad, on the ad video (not content), torn down with that ad's session. A non-linear ad gets one of `creativeType: 'display'` on its element (`setSlotElement`, no `MediaEvents`), ended by `watchOverlay()` when the ad goes away.
 - `SimidRpcChannel` accepts messages only from the creative iframe's `contentWindow`. Keep it that way: any frame can `postMessage` the page.
 - Creative requests get `resolve`/`reject`. An ad with an initialized creative waits up to `SIMID_UNLOAD_TIMEOUT_MS` for the reply to `adStopped`/`adSkipped` before unloading.
 - An iframe URL from an ad tag goes through `frameUrl()` (http/https only): the SIMID sandbox needs `allow-same-origin`, so a `javascript:` URL would run as the page.
@@ -286,4 +286,8 @@ Check behaviour against the IAB sources, not against existing fakes: the SIMID s
 
 `e2e/ads-*.spec.ts` run the built packages with the real `vast-client`; the unit tests use a mock of it, which has hidden shape mismatches before. Add a browser test for any new ad format or tracking path. Ad tags, tracking and creatives are served from `e2e/helpers/ads.ts` and `e2e/fixtures/ads/`.
 
-VAST companions are their own creative beside the linear one, and render only when `companionContainer`, `companionSelector` or a slot in `companionSlots` for its `adSlotId` is set. An ad with `<CompanionAds required="all">` or `"any"` whose companions cannot be shown, also for want of a container, does not play (602): VAST asks for that, so do not relax it. With `required="any"`, one that cannot be shown is no error if another is.
+VAST companions are their own creative beside the linear one, and render only when `companionContainer`, `companionSelector` or a slot in `companionSlots` for its `adSlotId` is set. An ad with `<CompanionAds required="all">` or `"any"` whose companions cannot be shown, also for want of a container, does not play (602): VAST asks for that, so do not relax it. With `required="any"`, one that cannot be shown is no error if another is, and only the best fitting one is shown (`bestFirst()`); the next takes over if its image fails.
+
+End-cards (`renderingMode="end-card"`) are left out of `mountCompanions()` unless `endCardDuration` is `0`. `showEndCard()` runs after the promise of the ad's media, still inside the ad, so the break ends and the content resumes only once the card is gone. It needs `adPlayedOut` (no card after a failure) and no skip. `closeLinear` is sent however it goes, except on a new source or a failed image.
+
+`scalable` non-linear ads are sized by a `ResizeObserver` on the player (`scaleWithPlayer()`), never inside a `nonLinearContainer`. vast-client gives `false` for a missing `maintainAspectRatio` too, so `mayStretch()` looks in the response before an ad loses its proportions.

@@ -203,7 +203,7 @@ function makeCtx() {
   return { ctx, bus, commands };
 }
 
-function simidNonLinearParsed(duration = '00:00:03') {
+function simidNonLinearParsed(duration = '00:00:03', extra: Record<string, unknown> = {}) {
   return {
     ads: [
       {
@@ -221,6 +221,7 @@ function simidNonLinearParsed(duration = '00:00:03') {
                   minSuggestedDuration: duration,
                   nonlinearClickThroughURLTemplate: 'https://advertiser.example',
                   nonlinearClickTrackingURLTemplates: [{ id: null, url: 'https://track.example/click' }],
+                  ...extra,
                 },
               ],
             },
@@ -231,10 +232,15 @@ function simidNonLinearParsed(duration = '00:00:03') {
   };
 }
 
-async function showOverlay(config: Record<string, unknown> = {}, duration?: string, contentPaused = false) {
+async function showOverlay(
+  config: Record<string, unknown> = {},
+  duration?: string,
+  contentPaused = false,
+  extra: Record<string, unknown> = {}
+) {
   jest.useFakeTimers();
   vastGetMock.mockReset();
-  vastGetMock.mockResolvedValueOnce(simidNonLinearParsed(duration));
+  vastGetMock.mockResolvedValueOnce(simidNonLinearParsed(duration, extra));
   const { ctx, bus, commands } = makeCtx();
   Object.defineProperty(ctx.core.media, 'paused', { value: contentPaused, configurable: true });
   const plugin = new AdsPlugin({ allowNativeControls: false, resumeContent: true, ...config });
@@ -293,6 +299,44 @@ describe('AdsPlugin: SIMID non-linear ads', () => {
     expect(wrap()?.style.bottom).toBe('12px');
     expect(iframe.style.height).toBe('60px');
     expect(tracked()).toEqual(['expand', 'adExpand', 'collapse', 'adCollapse']);
+  });
+
+  test('a scalable one grows with the player, tells the creative, and collapses to its scaled size', async () => {
+    let resize: () => void = () => undefined;
+    let size = [640, 360];
+    const holder = globalThis as { ResizeObserver?: unknown };
+    holder.ResizeObserver = class {
+      constructor(callback: () => void) {
+        resize = callback;
+      }
+      observe() {
+        resize();
+      }
+      disconnect = jest.fn();
+    };
+    const spies = [
+      jest.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => size[0]),
+      jest.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => size[1]),
+    ];
+    try {
+      const { iframe, send, posted } = await showOverlay({}, undefined, false, { scalable: true });
+      const resized = () => posted().filter((m) => m.type === SIMID_PLAYER.RESIZE).length;
+      send('createSession');
+      expect(resized()).toBe(0);
+      size = [1280, 1000];
+      resize();
+      expect([iframe.style.width, iframe.style.height]).toEqual(['600px', '120px']);
+      expect(resized()).toBe(1);
+      send(SIMID_CREATIVE.EXPAND_NONLINEAR);
+      size = [320, 180];
+      resize();
+      expect(iframe.style.width).toBe('100%');
+      send(SIMID_CREATIVE.COLLAPSE_NONLINEAR);
+      expect([iframe.style.width, iframe.style.height]).toEqual(['150px', '30px']);
+    } finally {
+      delete holder.ResizeObserver;
+      spies.forEach((spy) => spy.mockRestore());
+    }
   });
 
   test('collapsing leaves content that was already paused alone', async () => {
