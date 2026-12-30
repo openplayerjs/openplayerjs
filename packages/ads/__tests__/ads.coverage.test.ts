@@ -270,7 +270,7 @@ describe('AdsPlugin additional coverage', () => {
     }) as unknown as AdsPluginInternals;
     p.setup(ctx);
 
-    const spy = jest.spyOn(p, 'startBreak').mockResolvedValue(undefined);
+    const spy = jest.spyOn(p, 'startBreak').mockResolvedValue(false);
 
     bus.emit('cmd:play');
     await Promise.resolve();
@@ -1048,7 +1048,7 @@ describe('AdsPlugin gap coverage – rebuildSchedule, preload, bumper, postroll,
     }) as unknown as AdsPluginInternals;
     plugin.setup(ctx);
 
-    const startBreakSpy = jest.spyOn(plugin, 'startBreak').mockResolvedValue(undefined);
+    const startBreakSpy = jest.spyOn(plugin, 'startBreak').mockResolvedValue(false);
 
     // Group: main ad + post-bumper (identified by id, not URL)
     const mainBreak: AdsBreakConfig = {
@@ -1085,7 +1085,7 @@ describe('AdsPlugin gap coverage – rebuildSchedule, preload, bumper, postroll,
     }) as unknown as AdsPluginInternals;
     plugin.setup(ctx);
 
-    const startBreakSpy = jest.spyOn(plugin, 'startBreak').mockResolvedValue(undefined);
+    const startBreakSpy = jest.spyOn(plugin, 'startBreak').mockResolvedValue(false);
 
     // Group: pre-bumper first, then main ad
     const preBumper: AdsBreakConfig = {

@@ -58,6 +58,7 @@ import {
   getVastXmlText,
   type MediaFileEnv,
   toXmlDocument,
+  pickNonLinearItems,
 } from '../vast-parser';
 
 type BreakMeta = {
@@ -279,6 +280,9 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   private adStarted = false;
   /** The mounted ad's media failed before its first frame. */
   private adFailed = false;
+  /** The content ended while a break was loading or playing: its post-rolls come after that break. */
+  private endedDuringBreak = false;
+  private contentEnded?: () => void;
   /** The source `autoPlayOnReady` already ran for. */
   private autoPlayedGeneration = -1;
   /** @internal */ forcedMuteUntilInteraction = false;
@@ -292,8 +296,8 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   _dispatchStartBreak!: (
     b: AdsBreakConfig,
     kind: 'preroll' | 'midroll' | 'postroll' | 'auto',
-    opts?: { suppressResume?: boolean }
-  ) => Promise<void>;
+    opts?: { suppressResume?: boolean; nested?: boolean }
+  ) => Promise<boolean>;
   _dispatchStartBreakGroup!: (
     breaks: AdsBreakConfig[],
     kind: 'preroll' | 'midroll' | 'postroll' | 'auto'
@@ -307,7 +311,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   _dispatchBuildParsedForNonLinear!: (xmlText: string) => XMLDocument | null;
   _dispatchMountAdVideo!: (
     contentMedia: HTMLMediaElement,
-    mediaFile: { fileURL: string; raw: VastParsed },
+    mediaFile: { fileURL: string; type?: string; raw: VastParsed },
     creative?: VastParsed
   ) => void;
   _dispatchStartAdPlayback!: () => void;
@@ -369,7 +373,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     );
 
     this.globalUnsubs.push(
-      ctx.events.on('source:set', () => {
+      ctx.events.on('source:set', (src) => {
         this.abandonWork();
         this.scheduler.reset();
         this.startingBreak = false;
@@ -389,7 +393,8 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         this.playAwaitsVmap = false;
         this.captionMgr.forgetActiveCaptionTrack();
         this.playbackStartedByUser = undefined;
-        this.scheduler.rebuild();
+        // Without a source, no ads are needed until something plays.
+        this.scheduler.rebuild(src === '');
       }),
       ctx.events.on('playing', () => {
         if (!this.active) this.playbackStartedByUser ??= !!ctx.core.userInteracted;
@@ -410,6 +415,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     this.bindBreakScheduler();
 
     if (this.cfg.interceptPlayForPreroll) this.bindPrerollInterceptors();
+    else this.bindDeferredVmap();
     if (this.cfg.autoPlayOnReady) {
       // `Core.load()` emits it before the engine attaches.
       this.globalUnsubs.push(ctx.events.on('loadstart', () => queueMicrotask(() => void this.autoPlayPrerolls())));
@@ -442,6 +448,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   }
 
   private abandonWork(): void {
+    this.endedDuringBreak = false;
     this.sourceGeneration++;
     this.contentHeld = false;
     if (this.announcer) this.announcer.textContent = '';
@@ -652,6 +659,15 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     }
   }
 
+  /** Without the pre-roll interceptors, which do it otherwise: mid-rolls and post-rolls need the schedule too. */
+  private bindDeferredVmap(): void {
+    const { events, core } = this.ctx;
+    const onPlay = () => this.maybeStartDeferredVmap();
+    this.globalUnsubs.push(events.on('cmd:play', onPlay));
+    core.media.addEventListener('play', onPlay);
+    this.globalUnsubs.push(() => core.media.removeEventListener('play', onPlay));
+  }
+
   private async playPrerolls(generation: number): Promise<void> {
     this.userPlayIntent = !!this.ctx.core.userInteracted;
     let guard = 0;
@@ -763,7 +779,11 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     this.globalUnsubs.push(() => content.removeEventListener('timeupdate', onTime));
 
     const onEnded = () => {
-      if (this.active || this.startingBreak || this.contentSuspended()) return;
+      if (this.contentSuspended()) return;
+      if (this.active || this.startingBreak) {
+        this.endedDuringBreak = true;
+        return;
+      }
       this.scheduler.contentEnded(content.currentTime || 0);
       const generation = this.sourceGeneration;
       void (async () => {
@@ -775,6 +795,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         }
       })();
     };
+    this.contentEnded = onEnded;
     content.addEventListener('ended', onEnded);
     this.globalUnsubs.push(() => content.removeEventListener('ended', onEnded));
   }
@@ -794,16 +815,25 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     return keep;
   }
 
+  /** The post-rolls of content that ended while another break was loading or playing. */
+  private playPostrollsLeft(): void {
+    if (!this.endedDuringBreak) return;
+    this.endedDuringBreak = false;
+    if (this.ctx.core.media.ended) this.contentEnded?.();
+  }
+
   // ─── Break control ────────────────────────────────────────────────────────
 
-  /** @internal */ async startBreak(
+  /** @internal Resolves to whether an ad played. */
+  async startBreak(
     b: AdsBreakConfig,
     kind: 'preroll' | 'midroll' | 'postroll' | 'auto',
-    opts?: { suppressResume?: boolean }
-  ): Promise<void> {
-    if (this.active || this.startingBreak || this.clientAdsBlocked) return;
+    opts?: { suppressResume?: boolean; nested?: boolean }
+  ): Promise<boolean> {
+    if (this.active || this.startingBreak || this.clientAdsBlocked) return false;
     const id = this.scheduler.getBreakId(b);
-    if (this.scheduler.isSpent(b, id)) return;
+    if (this.scheduler.isSpent(b, id)) return false;
+    let played = false;
     const generation = this.sourceGeneration;
 
     const waterfallSources = b.sources?.filter((s) => s.type !== 'VMAP');
@@ -819,28 +849,29 @@ export class CsaiAdStrategy implements AdSessionStrategy {
           const input: VastInput = this.scheduler.isXmlString(src.src)
             ? { kind: 'xml', value: src.src }
             : { kind: 'url', value: src.src };
-          const success = await this._dispatchPlayBreakFromVast(
+          played = await this._dispatchPlayBreakFromVast(
             input,
             { kind, id, sourceType: src.type as AdsSourceType },
             { suppressResumeOnError: !isLastWaterfall, suppressResumeOnSuccess: opts?.suppressResume }
           );
-          if (success || generation !== this.sourceGeneration) break;
+          if (played || generation !== this.sourceGeneration) break;
         }
       } finally {
         if (generation === this.sourceGeneration) this.startingBreak = false;
         this.bus.emit('ads:break:end', { id, kind, at: b.at });
       }
-      return;
+      if (!opts?.suppressResume && !opts?.nested) this.playPostrollsLeft();
+      return played;
     }
 
     const { input, sourceType } = this.scheduler.getVastInputFromBreak(b);
-    if (!input) return;
+    if (!input) return false;
     this.scheduler.markPlayed(b);
     this.startingBreak = true;
     this.startingBreakAt = b.at;
     this.bus.emit('ads:break:start', { id, kind, at: b.at });
     try {
-      await this._dispatchPlayBreakFromVast(
+      played = await this._dispatchPlayBreakFromVast(
         input,
         { kind, id, sourceType },
         { suppressResumeOnSuccess: opts?.suppressResume }
@@ -849,6 +880,8 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       if (generation === this.sourceGeneration) this.startingBreak = false;
       this.bus.emit('ads:break:end', { id, kind, at: b.at });
     }
+    if (!opts?.suppressResume && !opts?.nested) this.playPostrollsLeft();
+    return played;
   }
 
   /** @internal */ async startBreakGroup(breaks: AdsBreakConfig[], kind: 'preroll' | 'midroll' | 'postroll' | 'auto') {
@@ -938,12 +971,15 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         let url = input.value;
         // Only awaited when configured: the waterfall walks sources on microtask timing.
         if (hasAdTagHooks(this.cfg)) {
-          const resolved = await resolveAdTagUrl(url, this.cfg, {
-            breakId: meta.id,
-            at: (this.startingBreak ? this.startingBreakAt : undefined) ?? 'preroll',
-            adType: meta.sourceType ?? 'VAST',
-            contentSrc: media?.currentSrc,
-          });
+          const resolved = await withTimeout(
+            resolveAdTagUrl(url, this.cfg, {
+              breakId: meta.id,
+              at: (this.startingBreak ? this.startingBreakAt : undefined) ?? 'preroll',
+              adType: meta.sourceType ?? 'VAST',
+              contentSrc: media?.currentSrc,
+            }),
+            this.cfg.adRequestTimeout
+          );
           assertCurrent();
           if (resolved === null) {
             this.finishUnplayed(meta, suppressResumeOnFailure);
@@ -1027,6 +1063,8 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       }
 
       this.emitLoaded(meta, pod.length);
+      // The viewer started the content over while its post-roll loaded.
+      if (meta.kind === 'postroll' && !media.paused) this.resumeAfter = this.cfg.resumeContent !== false;
       if (!this.pauseContentAndAcquireLease(media)) {
         // Nothing will finish this break. The content is still held for the next waterfall source or ad of the group.
         if (!suppressResumeOnFailure) this.contentHeld = false;
@@ -1056,6 +1094,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       this.finish({
         resume: this.resumeAfter,
         suppressResume: opts?.suppressResumeOnSuccess,
+        kind: meta.kind,
       });
       return true;
     } catch (err) {
@@ -1124,10 +1163,9 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
   /** Ends a break that never started playing: the content the viewer asked for plays, whatever `resumeContent` says. */
   private finishUnplayed(meta: BreakMeta, suppressResume?: boolean) {
-    this.finish({
-      resume: meta.kind !== 'postroll' && (this.userPlayIntent || this.resumeAfter),
-      suppressResume,
-    });
+    // After a post-roll there is nothing to resume, unless the viewer started the content over meanwhile.
+    const resume = meta.kind === 'postroll' ? !this.ctx.core.media.paused : this.userPlayIntent || this.resumeAfter;
+    this.finish({ resume, suppressResume, kind: meta.kind });
   }
 
   private async handleAdBlockerFallback(
@@ -1162,13 +1200,13 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     const generation = this.sourceGeneration;
     this.startingBreak = false;
     try {
-      await this._dispatchStartBreak(first, meta.kind === 'manual' ? 'auto' : meta.kind, {
+      return await this._dispatchStartBreak(first, meta.kind === 'manual' ? 'auto' : meta.kind, {
         suppressResume: opts?.suppressResumeOnSuccess,
+        nested: true,
       });
     } finally {
       if (generation === this.sourceGeneration) this.startingBreak = wasStarting;
     }
-    return true;
   }
 
   private emitLoaded(meta: BreakMeta, count: number) {
@@ -1191,9 +1229,14 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     return true;
   }
 
+  /** The non-linear ads to show: one per creative, and only what the player can display. */
+  private nonLinearItems(parsed: VastParsed) {
+    return pickNonLinearItems(collectNonLinearCreatives(parsed), (i) => i.creative);
+  }
+
   /** Starts the break's non-linear creatives, if vast-client found any; `null` otherwise. */
   private playParsedNonLinear(parsed: VastParsed, meta: BreakMeta): Promise<void> | null {
-    const items = collectNonLinearCreatives(parsed);
+    const items = this.nonLinearItems(parsed);
     if (!items.length) return null;
     this.emitLoaded(meta, items.length);
     return this.playNonLinearOnlyBreak(parsed, meta);
@@ -1201,7 +1244,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
   /** Same, from the raw XML (creatives vast-client's parse drops); `null` if there are none. */
   private playXmlNonLinear(doc: XMLDocument, meta: BreakMeta): Promise<void> | null {
-    const items = collectNonLinearFromXml(doc);
+    const items = pickNonLinearItems(collectNonLinearFromXml(doc), (i) => i.creative);
     if (!items.length) return null;
     this.emitLoaded(meta, items.length);
     return this.playNonLinearOnlyBreakFromXml(items, meta);
@@ -1560,7 +1603,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     this.announce('advertisement');
     this.active = true;
 
-    const items = collectNonLinearCreatives(parsed);
+    const items = this.nonLinearItems(parsed);
     if (!items.length) return;
     let maxDuration = 0;
 
@@ -1674,7 +1717,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
   private mountAdVideo(
     contentMedia: HTMLMediaElement,
-    mediaFile: { fileURL: string; raw: VastParsed },
+    mediaFile: { fileURL: string; type?: string; raw: VastParsed },
     creative?: VastParsed
   ) {
     this.dom.ensureOverlayMounted(contentMedia);
@@ -1698,10 +1741,11 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     v.style.height = '100%';
 
     const hlsEngine = this.ctx.core.getPlugin?.<{
-      canPlay(s: { src: string }): boolean;
+      canPlay(s: { src: string; type?: string }): boolean;
       attachMedia(v: HTMLVideoElement, src: string): () => void;
     }>('hls-engine');
-    if (hlsEngine?.canPlay({ src: mediaFile.fileURL }) && hlsEngine.attachMedia) {
+    const { fileURL: src, type } = mediaFile;
+    if (hlsEngine?.canPlay({ src, ...(type && { type }) }) && hlsEngine.attachMedia) {
       this.adEngineDetach = hlsEngine.attachMedia(v, mediaFile.fileURL);
     } else {
       v.src = mediaFile.fileURL;
@@ -1735,8 +1779,8 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         if (done) return;
         done = true;
         this.cancelAdDurationChange();
-        this.ctx.events.emit('ended');
         cleanup();
+        this.reportAdStopped();
         resolve();
       };
       // Skip, stop and fatal error cancel the SIMID duration first, so their `ended` ends the ad.
@@ -1766,6 +1810,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         this.omidSession?.error(message);
         this.bus.emit('ads:error', { reason: 'media_error', message });
         cleanup();
+        this.reportAdStopped();
         resolve();
       };
       const onLoadTimeout = () => {
@@ -1799,10 +1844,27 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     this.overlay.appendChild(v);
     this.adVideo = v;
 
+    // Browsers pause media in a hidden page; the ad goes on when the page is back, unless it was paused on purpose.
+    let pausedOnPurpose = false;
+    const onAdPause = () => {
+      if (v.controls && !v.ended && document.visibilityState === 'visible') pausedOnPurpose = true;
+    };
+    const onAdPlay = () => {
+      pausedOnPurpose = false;
+    };
+    v.addEventListener('pause', onAdPause);
+    v.addEventListener('play', onAdPlay);
+    this.sessionUnsubs.push(this.ctx.events.on('cmd:pause', () => (pausedOnPurpose = true)));
+    this.sessionUnsubs.push(this.ctx.events.on('cmd:play', onAdPlay));
+    this.sessionUnsubs.push(() => {
+      v.removeEventListener('pause', onAdPause);
+      v.removeEventListener('play', onAdPlay);
+    });
+
     const onVisibility = () => {
       if (document.visibilityState !== 'visible') return;
       const cur = this.adVideo;
-      if (!cur || !cur.paused || cur.ended) return;
+      if (!cur || !cur.paused || cur.ended || pausedOnPurpose) return;
       try {
         const p = cur.play?.();
         if (p && typeof p.catch === 'function') p.catch(() => undefined);
@@ -2362,8 +2424,17 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     this.overlay.replaceChildren();
   }
 
-  private finish(opts: { resume: boolean; suppressResume?: boolean }): void {
+  /** An ad that was skipped or failed is taken down before its own `pause`, so the player would go on as playing. */
+  private reportAdStopped(): void {
+    const { state, events } = this.ctx;
+    if (this.adStarted && (state.current === 'playing' || state.current === 'waiting')) events.emit('pause');
+  }
+
+  private finish(opts: { resume: boolean; suppressResume?: boolean; kind?: string }): void {
     const { events, leases } = this.ctx;
+    // The content had ended, and has said so: its state comes back without a second `ended`, and playing it would
+    // start it over. A pre-roll only plays there when the viewer does start it over.
+    const contentOver = opts.kind === 'postroll' ? !opts.resume : opts.kind !== 'preroll' && this.ctx.core.media.ended;
     this.clearSession();
     if (this.contentMedia && this.contentHadControls) this.contentMedia.setAttribute('controls', '');
     this.contentMedia = undefined;
@@ -2374,6 +2445,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     this.active = false;
     this.userPlayIntent = false;
     this.captionMgr.restoreActiveTextTrack(this.ctx?.core?.media);
+    if (contentOver && !opts.suppressResume) this.ctx.state.transition('ended');
     try {
       getOverlayManager(this.ctx.core).deactivate(this.overlayId);
     } catch {
@@ -2382,7 +2454,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
     if (!opts.suppressResume) {
       this.contentHeld = false;
-      if (opts.resume) events.emit('cmd:play');
+      if (opts.resume && !contentOver) events.emit('cmd:play');
       else events.emit('cmd:pause');
     }
   }

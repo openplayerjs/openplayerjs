@@ -30,7 +30,7 @@ Ad delivery plugin supporting CSAI (client-side), SSAI (server-side), and Hybrid
 
 ### Timeouts
 
-`adRequestTimeout` races the whole `vastClient.get()` (wrapper chain included) and the VMAP fetch through `withTimeout()`, not vast-client's own `timeout` option: that one throws an uncaught error from inside its timer. The race adds one microtask on the URL path (waterfall tests flush accordingly). A timed-out tag is not fetched again for the raw-XML fallback. `mediaLoadTimeout` fires VAST 402 unless the ad video reaches `loadeddata`/`playing`; autoplay being refused is not a load failure, so such an ad waits for the viewer.
+`adRequestTimeout` races the whole `vastClient.get()` (wrapper chain included) and the VMAP fetch through `withTimeout()`, not vast-client's own `timeout` option: that one throws an uncaught error from inside its timer. The race adds one microtask on the URL path (waterfall tests flush accordingly). A timed-out tag is not fetched again for the raw-XML fallback. The ad tag hooks get the same limit of their own, or a promise that never settles would hold the content for good. `mediaLoadTimeout` fires VAST 402 unless the ad video reaches `loadeddata`/`playing`; autoplay being refused is not a load failure, so such an ad waits for the viewer.
 
 ### Impression timing
 
@@ -56,6 +56,8 @@ An ad's `play()` can be pending for a while (WebKit), and a pause then rejects i
 
 When `preload="none"`, the VMAP fetch starts **synchronously** at the top of the `cmd:play` handler (not in `rebuildSchedule()`). This ensures `vmapPending = true` is set before the eager-pause check runs.
 
+With `interceptPlayForPreroll: false` there is no such handler, so `bindDeferredVmap()` starts the fetch: mid-rolls and post-rolls need the schedule too. A `source:set` with an empty source also defers it (`scheduler.rebuild(true)`).
+
 ### source:set handler
 
 Must call `clearSession()` AND reset: `active=false`, `contentMedia=undefined`, overlay hidden, lease released, overlayManager deactivated, `vmapLoadPromise=null`, `vmapPending=false`, `pendingVmapSrc=undefined`. Missing any of these causes stuck `active=true` state after source switches.
@@ -68,7 +70,25 @@ Must call `clearSession()` AND reset: `active=false`, `contentMedia=undefined`, 
 
 ### Resuming the content
 
-Whether content resumes is decided by `resumeAfter` alone (`resumeContent`, never after a post-roll). `userPlayIntent` only counts in `finishUnplayed()`, when no ad played. A non-linear ad emits `cmd:play` only if ads held the content (`contentHeld`), never after a post-roll: otherwise it would start content the viewer paused. An expanded SIMID one resumes the content on collapse only if it was playing before.
+Whether content resumes is decided by `resumeAfter` alone (`resumeContent`; not after a post-roll, except as under "The end of the content"). `userPlayIntent` only counts in `finishUnplayed()`, when no ad played. A non-linear ad emits `cmd:play` only if ads held the content (`contentHeld`), never after a post-roll: otherwise it would start content the viewer paused. An expanded SIMID one resumes the content on collapse only if it was playing before.
+
+### The end of the content
+
+`ended` on the shared bus means the content ended. An ad never emits it; one skipped or failed after its first frame emits `pause` (`reportAdStopped()`). `cmd:play` on ended media starts it over, so:
+
+- `finish()` does not play content that has ended. It restores the `ended` state with a transition, not a second event, and before it deactivates the overlay: the play button shows Replay from that state.
+- Content that ends while a scheduled break loads or plays sets `endedDuringBreak`; `startBreak()` then plays the post-rolls (`playPostrollsLeft()`), except between the breaks of a group and for a nested house break.
+- A post-roll resumes the content in one case: the viewer started it over while the post-roll loaded (`media.paused` is false by then).
+
+Locked by `ads.review.regressions.test.ts` and `e2e/ads-scenarios.spec.ts`.
+
+### Returning to the tab
+
+Browsers pause media in a hidden page, so an ad is played again on `visibilitychange`, unless it was paused on purpose (`pausedOnPurpose`: `cmd:pause`, or the native controls while the page was visible).
+
+### One non-linear per creative
+
+The `<NonLinear>` elements of one creative are alternatives (VAST 3.0): `pickNonLinearItems()` shows the first the player can display. An ad with none to show has not played.
 
 ### eventSink
 
@@ -76,7 +96,7 @@ CSAI reports through `reportToSink()`, called by `PluginBus` for every event the
 
 ### playedBreaks deduplication
 
-`playedBreaks.add(id)` is called after `startBreak()` regardless of success. This prevents infinite retry on VAST error.
+`playedBreaks.add(id)` is called after `startBreak()` regardless of success. This prevents infinite retry on VAST error. `startBreak()` resolves to whether an ad played.
 
 Go through `scheduler.markPlayed()`/`isSpent()`, never `playedBreaks` directly: a `once: false` break is held in `playedThisPass` until the playhead is before its cue point again, or the ended content is replayed (`contentPlays()`: the play button rewinds before it plays, so `media.ended` is already false; locked by `e2e/ads-break-repeat.spec.ts`). Otherwise it is due again as soon as it ends. Never give the scheduler the `<video>` clock while `contentClockSuspended()`: it is an interstitial's. `startBreakGroup` drops spent and duplicate breaks first, because only its last break resumes the content.
 
@@ -158,7 +178,7 @@ All ad events (`ads:X`) are emitted on the **shared EventBus** (`ctx.events`) re
 - Breaks are matched by event id first (splice_event_id / segmentation_event_id), then cue id (`-in` suffix), then segmentation type (end = start + 1). Cancelled event ids are remembered so a later OUT for them is ignored.
 - Provider/distributor advertisement segments (0x30–0x33) inside an open break are its ads (`ads:ad:start`/`ads:impression`/`ads:ad:end`); a splice_insert break, or a 0x30 break on its own, is one ad.
 - `cuechange` lists every active cue again, so an ad segment is an ad once: `adSegments` (cue id + event id) and the break's `adEvents`.
-- Finished break ids are remembered: re-entering a cue (seek back, cue re-activation) is not a new impression. `seeked` outside a break ends it as `skip`; inside, the quartiles jumped over are marked fired without being reported. Progress is ignored between `seeking` and `seeked`: browsers fire `timeupdate` at the target first, which would report skipped quartiles or complete a break the viewer seeked past.
+- Finished break ids are remembered: re-entering a cue (seek back, cue re-activation) is not a new impression. `seeked` outside a break ends it as `skip`; inside, the quartiles jumped over are marked fired without being reported. Progress is ignored between `seeking` and `seeked`: browsers fire `timeupdate` at the target first, which would report skipped quartiles or complete a break the viewer seeked past. A new source drops a seek in progress without a `seeked`, so `source:set` clears that flag.
 - `source:set` ends open breaks (`skip`, reason `source`) and forgets finished/cancelled ids.
 - The overlay (`ads-ssai`, `canSeek: false`, countdown) is what disables the seek bar; it is removed when the last break ends and on `destroy()`.
 

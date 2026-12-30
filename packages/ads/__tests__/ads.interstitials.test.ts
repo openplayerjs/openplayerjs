@@ -402,7 +402,7 @@ describe('AdsPlugin — HLS Interstitials', () => {
       ],
     });
     plugin.setup(ctx);
-    const startBreak = jest.spyOn(plugin, 'startBreak').mockResolvedValue();
+    const startBreak = jest.spyOn(plugin, 'startBreak').mockResolvedValue(false);
 
     engine.fire(start());
     video.currentTime = 3.5;

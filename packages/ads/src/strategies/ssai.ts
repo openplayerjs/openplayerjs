@@ -157,6 +157,8 @@ export class SsaiAdStrategy implements AdSessionStrategy {
     this.cleanups.push(
       ctx.on('source:set', (src) => {
         this.beacons?.load(src);
+        // A seek in progress is dropped with the old source, without a `seeked`.
+        seeking = false;
         for (const id of [...this.activeBreaks.keys()]) this.endBreak(id, 'source');
         this.finishedBreaks.clear();
         this.cancelledEvents.clear();

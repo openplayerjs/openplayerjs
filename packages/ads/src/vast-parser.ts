@@ -388,6 +388,11 @@ export function collectUnplayableLinearAds(
   return out;
 }
 
+/** Ads without a sequence come last. Equal ones keep the order they have in the document (the sort is stable). */
+function bySequence(a: PodAd, b: PodAd): number {
+  return (a.sequence ?? Number.MAX_SAFE_INTEGER) - (b.sequence ?? Number.MAX_SAFE_INTEGER);
+}
+
 export function collectPodAds(parsed: VastParsed, preferredMediaTypes: string[], env?: MediaFileEnv): PodAd[] {
   const ads = extractAdsFromParsed(parsed);
   const out: PodAd[] = [];
@@ -427,12 +432,7 @@ export function collectPodAds(parsed: VastParsed, preferredMediaTypes: string[],
     }
   }
 
-  return out.sort((a, b) => {
-    const as = a.sequence ?? Number.MAX_SAFE_INTEGER;
-    const bs = b.sequence ?? Number.MAX_SAFE_INTEGER;
-    if (as !== bs) return as - bs;
-    return (a.creativeIndex ?? 0) - (b.creativeIndex ?? 0);
-  });
+  return out.sort(bySequence);
 }
 
 export function collectPodAdsFromXml(doc: XMLDocument, preferredMediaTypes: string[], env?: MediaFileEnv): PodAd[] {
@@ -481,12 +481,7 @@ export function collectPodAdsFromXml(doc: XMLDocument, preferredMediaTypes: stri
     }
   }
 
-  return out.sort((a, b) => {
-    const as = a.sequence ?? Number.MAX_SAFE_INTEGER;
-    const bs = b.sequence ?? Number.MAX_SAFE_INTEGER;
-    if (as !== bs) return as - bs;
-    return (a.creativeIndex ?? 0) - (b.creativeIndex ?? 0);
-  });
+  return out.sort(bySequence);
 }
 
 // ─── Non-linear collection ────────────────────────────────────────────────────
@@ -502,6 +497,63 @@ export function extractSimidNonLinear(nl: VastParsed): { url: string; adParamete
   if (!url) return undefined;
   const params = nl?.adParameters;
   return { url, adParameters: String((typeof params === 'object' ? params?.value : params) ?? '') };
+}
+
+type NonLinearResource =
+  { kind: 'image'; url: string } | { kind: 'iframe'; url: string } | { kind: 'html'; html: string };
+
+/** Script, Flash or HTML in a `<StaticResource>` (VPAID, mostly): an `<img>` cannot show it. */
+function isImageResource(url: string, type: unknown): boolean {
+  const mime = String(type || '')
+    .trim()
+    .toLowerCase();
+  if (mime.includes('/')) return mime.startsWith('image/');
+  return !/\.(js|swf|html?)(?:[?#]|$)/i.test(url);
+}
+
+/** What a non-linear ad shows, its image first; undefined when it has nothing the player can display. */
+export function nonLinearResource(nl: VastParsed): NonLinearResource | undefined {
+  const first = (v: VastParsed) => (Array.isArray(v) ? v[0] : v);
+  const urlOf = (v: VastParsed) => v?.url || v?.uri || v?.value || v;
+
+  const image = first(nl?.staticResource ?? nl?.StaticResource ?? nl?.staticResources ?? nl?.StaticResources);
+  if (image) {
+    const url = String(urlOf(image));
+    if (isImageResource(url, image?.creativeType ?? nl?.type)) return { kind: 'image', url };
+  }
+  const iframe = first(
+    nl?.iframeResource ?? nl?.iFrameResource ?? nl?.IFrameResource ?? nl?.iFrameResources ?? nl?.IFrameResources
+  );
+  const url = iframe && frameUrl(urlOf(iframe));
+  if (url) return { kind: 'iframe', url };
+  const html = first(nl?.htmlResource ?? nl?.HTMLResource ?? nl?.htmlResources ?? nl?.HTMLResources);
+  return html ? { kind: 'html', html: String(html?.value || html) } : undefined;
+}
+
+/**
+ * The `<NonLinear>` elements of a creative are alternatives, for the player to show the first one it
+ * supports (VAST 3.0, 2.3.4). Undefined when it supports none.
+ */
+export function pickNonLinear(nonLinears: VastParsed[]): VastParsed | undefined {
+  return nonLinears.find((nl) => extractSimidNonLinear(nl) || nonLinearResource(nl));
+}
+
+/** One item per creative: the alternative that `pickNonLinear` chooses. */
+export function pickNonLinearItems<T extends { nonLinear: VastParsed }>(
+  items: T[],
+  creativeOf: (i: T) => unknown
+): T[] {
+  const groups = new Map<unknown, T[]>();
+  for (const item of items) {
+    const key = creativeOf(item);
+    const group = groups.get(key);
+    if (group) group.push(item);
+    else groups.set(key, [item]);
+  }
+  return [...groups.values()].flatMap((group) => {
+    const picked = pickNonLinear(group.map((i) => i.nonLinear));
+    return group.filter((i) => i.nonLinear === picked);
+  });
 }
 
 export function collectNonLinearCreatives(
@@ -606,12 +658,14 @@ export function collectNonLinearFromXml(doc: XMLDocument): XmlNonLinearItem[] {
       width: w || undefined,
       height: h || undefined,
       minSuggestedDuration,
-      staticResource: staticRes ? { value: staticRes } : undefined,
+      staticResource: staticRes
+        ? { value: staticRes, creativeType: byLocalName(nl, 'StaticResource')[0]?.getAttribute('creativeType') }
+        : undefined,
       iFrameResource: iframeRes ? { value: iframeRes } : undefined,
       htmlResource: htmlRes ? { value: htmlRes } : undefined,
       nonLinearClickThrough: click || undefined,
     };
-    out.push({ nonLinear, companions: companions.length ? companions : undefined });
+    out.push({ nonLinear, companions: companions.length ? companions : undefined, creative: nl.parentNode });
   }
 
   return out;

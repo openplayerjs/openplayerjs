@@ -189,7 +189,7 @@ describe('seekPastMidrolls', () => {
 
   function seekTo(policy: 'all' | 'last' | undefined) {
     const t = setup({ breaks, seekPastMidrolls: policy, interceptPlayForPreroll: false });
-    const started = jest.spyOn(t.plugin, 'startBreak').mockResolvedValue(undefined);
+    const started = jest.spyOn(t.plugin, 'startBreak').mockResolvedValue(false);
     Object.defineProperty(t.video, 'currentTime', { configurable: true, value: 35 });
     t.video.dispatchEvent(new Event('timeupdate'));
     return { started, t };

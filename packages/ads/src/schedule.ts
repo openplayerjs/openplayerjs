@@ -352,7 +352,8 @@ export class AdScheduler {
     return this.getDueMidrollBreaks(currentTime)[0];
   }
 
-  rebuild() {
+  /** `deferVmap`: the VMAP is requested when the content plays, as with `preload="none"`. */
+  rebuild(deferVmap = false) {
     const combined: AdsBreakConfig[] = [...(this.cfg.breaks || [])];
 
     if (combined.length === 0) {
@@ -380,7 +381,7 @@ export class AdScheduler {
     if (vmap?.src) {
       const media = this.ctx?.core?.media;
       const preload = media ? (media.getAttribute('preload') || media.preload || '').toLowerCase() : '';
-      if (preload === 'none') {
+      if (preload === 'none' || deferVmap) {
         this.pendingVmapSrc = vmap.src;
       } else {
         this.vmapPending = true;

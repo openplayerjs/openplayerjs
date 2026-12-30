@@ -290,8 +290,8 @@ export class AdsPlugin implements PlayerPlugin {
   /** @internal */ shouldInterceptPreroll() {
     return this.csai?.shouldInterceptPreroll();
   }
-  /** @internal */ startBreak(...args: Parameters<CsaiAdStrategy['startBreak']>): Promise<void> {
-    return this.csai?.startBreak(...args) ?? Promise.resolve();
+  /** @internal */ startBreak(...args: Parameters<CsaiAdStrategy['startBreak']>): Promise<boolean> {
+    return this.csai?.startBreak(...args) ?? Promise.resolve(false);
   }
   /** @internal */ startBreakGroup(...args: Parameters<CsaiAdStrategy['startBreakGroup']>): Promise<void> {
     return this.csai?.startBreakGroup(...args) ?? Promise.resolve();
