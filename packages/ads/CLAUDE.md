@@ -138,7 +138,7 @@ Waterfall mode walks sources on microtask timing, and tests flush a fixed number
 - `loadVmapAndMerge()` finishes before it returns for an inline document: assign `resolvedBreaks` before calling it, never after.
 - `breakType` may list several types, preferred first (VMAP 1.0): `sourceTypeForBreakType()` picks the first playable one.
 - An offset of zero (`00:00:00`, `0%`) is a pre-roll. As a mid-roll it would start after the content's first frames.
-- The `error` tracker is sent once per break that had an `ads:error`, also when other ads of it played. `[ERROR_CODE]` is the VAST code of the first one, or VMAP's own when the response could not be had (`BREAK_ERROR_CODES` in `csai.ts`). A new `reason` of `ads:error` needs its code there.
+- The `error` tracker is sent for each error of a break, when it happens, also when other ads of the break play. `[ERROR_CODE]` is what the ad's own VAST `<Error>` got (403 and 503 have no `ads:error`), or VMAP's own when the response could not be had. A new `reason` of `ads:error` needs its code in `BREAK_ERROR_CODES` (`csai.ts`).
 - What a VMAP asks of a break besides its ads (`TrackingEvents`, `repeatAfter`, `allowMultipleAds`, `followRedirects`) is kept beside the break in `vmapRules`, not in `AdsBreakConfig`, which is public. A break object that is copied loses it.
 - A break without an ad source is in `emptyBreaks`: it sends `breakStart` and `breakEnd` when the content gets there, and emits no `ads:*` event.
 - `repeatAfter` adds the next repeat when the break plays (`scheduleRepeat()`), after the playhead: a seek ahead must not make it catch up on all of them.
@@ -167,7 +167,7 @@ vast-client fires 303 (no ads) and parsing/wrapper errors itself. The player fir
 
 ### VASTTracker API (vast-client 6.x)
 
-An ad of a pod that fails before its first frame is replaced by a stand-alone ad of the same response, if there is one (`nextStandAloneAd()`). vast-client leaves those out of the response and resolves them one at a time.
+An ad of a pod that fails before its first frame, or has no supported media (403), is replaced in its place by a stand-alone ad of the same response, if there is one (`nextStandAloneAd()`). vast-client leaves those out of the response and resolves them one at a time.
 
 The player mutes an ad itself when the browser only lets it start that way (`muteForPolicy()`). That is no `mute`: nobody muted the ad. `userInteracted` does not tell, since a browser can refuse sound after a click too.
 

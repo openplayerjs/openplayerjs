@@ -390,8 +390,13 @@ export function collectUnplayableLinearAds(
 }
 
 /** Ads without a sequence come last. Equal ones keep the order they have in the document (the sort is stable). */
-function bySequence(a: PodAd, b: PodAd): number {
+export function bySequence(a: PodAd, b: PodAd): number {
   return (a.sequence ?? Number.MAX_SAFE_INTEGER) - (b.sequence ?? Number.MAX_SAFE_INTEGER);
+}
+
+export function sequenceOf(ad: VastParsed): number | undefined {
+  const sequence = Number(ad?.sequence || ad?.attributes?.sequence || undefined);
+  return Number.isFinite(sequence) ? sequence : undefined;
 }
 
 export function collectPodAds(parsed: VastParsed, preferredMediaTypes: string[], env?: MediaFileEnv): PodAd[] {
@@ -400,8 +405,7 @@ export function collectPodAds(parsed: VastParsed, preferredMediaTypes: string[],
 
   for (const ad of ads) {
     const creatives = ad?.creatives || ad?.Creatives || [];
-    const seqRaw = ad?.sequence || ad?.attributes?.sequence || undefined;
-    const seq = seqRaw != null ? Number(seqRaw) : undefined;
+    const sequence = sequenceOf(ad);
 
     for (let cidx = 0; cidx < creatives.length; cidx++) {
       const creative = creatives[cidx];
@@ -424,7 +428,7 @@ export function collectPodAds(parsed: VastParsed, preferredMediaTypes: string[],
         ad,
         creative,
         mediaFile: mf,
-        sequence: Number.isFinite(seq) ? seq : undefined,
+        sequence,
         creativeIndex: cidx,
         skipOffset,
         companions: Array.isArray(companions) ? companions : undefined,

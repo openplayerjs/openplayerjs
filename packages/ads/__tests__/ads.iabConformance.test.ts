@@ -94,10 +94,53 @@ describe('VMAP', () => {
     const t = await withErrorMacros();
     adVideo()!.dispatchEvent(new Event('error'));
     await flush();
-    expect(t.errors()).toHaveLength(0);
-    await t.endAd();
     expect(t.errors()).toHaveLength(1);
+    await t.endAd();
     expect(t.tracked()).toEqual(['breakStart', 'error', 'breakEnd']);
+  });
+
+  test('each error of a break is reported, with the code its ad got', async () => {
+    const bad = {
+      creatives: [{ mediaFiles: [{ type: 'application/x-shockwave-flash', fileURL: 'https://ads.test/a.swf' }] }],
+    };
+    vastGetMock.mockResolvedValue({
+      ads: [bad, ...linearVast('https://ads.test/1.mp4').ads, ...linearVast('https://ads.test/2.mp4').ads],
+    });
+    const t = await withErrorMacros();
+    for (let i = 0; i < 2; i++) {
+      adVideo()!.dispatchEvent(new Event('error'));
+      await flush();
+    }
+    expect(t.errors().map((e) => e.split('/')[4])).toEqual(['403', '405', '405']);
+  });
+
+  test.each([
+    ['no ads', [], '303'],
+    [
+      'only unsupported media',
+      [{ creatives: [{ mediaFiles: [{ type: 'application/x-shockwave-flash', fileURL: 'https://ads.test/a.swf' }] }] }],
+      '403',
+    ],
+  ])('a response with %s is one error, with the code of VAST', async (_what, ads, code) => {
+    (globalThis as unknown as { fetch: unknown }).fetch = jest.fn(async () => ({
+      ok: true,
+      text: async () => '<VAST/>',
+    }));
+    vastGetMock.mockResolvedValue({ ads });
+    const t = await withErrorMacros();
+    expect(t.errors().map((e) => e.split('/')[4])).toEqual([code]);
+    expect(t.payloads('ads:error')).toHaveLength(1);
+  });
+
+  test('an ad the page starts itself is no part of the break before it', async () => {
+    const t = await withErrorMacros();
+    await t.endAd();
+    void t.plugin.playAds('https://ads.test/other');
+    await flush();
+    adVideo()!.dispatchEvent(new Event('error'));
+    await flush();
+    expect(t.payloads('ads:error')).toHaveLength(1);
+    expect(t.errors()).toHaveLength(0);
   });
 
   test.each(['00:00:00', '0%'])('a break at %s is a pre-roll', async (offset) => {
@@ -250,9 +293,38 @@ describe('Stand-alone ads next to a pod', () => {
     expect(t.playing()).toBe('pod2');
   });
 
+  const unsupported = (id: string, sequence?: number) => ({
+    id,
+    sequence,
+    creatives: [{ mediaFiles: [{ type: 'application/x-shockwave-flash', fileURL: `https://ads.test/${id}.swf` }] }],
+  });
+
+  test('one takes the place of an ad without supported media (403), and is itself passed over without any', async () => {
+    vastGetMock.mockImplementation(async () => {
+      clientInstances[clientInstances.length - 1].remaining = [unsupported('spare1'), ...vast('spare2').ads];
+      const [first, last] = [...vast('pod1').ads, ...vast('pod3').ads];
+      return { ads: [{ ...first, sequence: 1 }, unsupported('pod2', 2), { ...last, sequence: 3 }] };
+    });
+    const t = await start(preroll);
+    const played: (string | undefined)[] = [];
+    while (adVideo()) {
+      played.push(/(\w+)\.mp4/.exec(adVideo()!.src)?.[1]);
+      await t.endAd();
+    }
+    expect(played).toEqual(['pod1', 'spare2', 'pod3']);
+    expect(trackerInstances.flatMap((i) => i.error.mock.calls)).toEqual([
+      [{ ERRORCODE: '403' }],
+      [{ ERRORCODE: '403' }],
+    ]);
+  });
+
   test('one that cannot be resolved is skipped', async () => {
     const t = await withSpares('spare');
-    clientInstances[clientInstances.length - 1].getNextAds.mockRejectedValue(new Error('no'));
+    const client = clientInstances[clientInstances.length - 1];
+    client.getNextAds.mockImplementation(async () => {
+      client.remaining.shift();
+      throw new Error('no');
+    });
     await t.fail();
     expect(t.playing()).toBe('pod2');
   });

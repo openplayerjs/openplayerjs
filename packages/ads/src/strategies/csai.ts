@@ -49,6 +49,8 @@ import { PluginBus } from '../types';
 import {
   collectNonLinearCreatives,
   collectNonLinearFromXml,
+  bySequence,
+  sequenceOf,
   collectPodAds,
   collectPodAdsFromXml,
   collectUnplayableLinearAds,
@@ -150,6 +152,13 @@ class VastRequest {
       for (const url of (ad.errorURLTemplates as string[] | undefined)?.splice(0) ?? []) firePixel(url, 301);
     }
     this.waiting.clear();
+  }
+}
+
+class NoPlayableAdsError extends Error {
+  /** `reported`: the ads there were have each had their own error sent. */
+  constructor(readonly reported: boolean) {
+    super('No playable ads found in VAST response');
   }
 }
 
@@ -351,8 +360,10 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   private endedDuringBreak = false;
   /** The content of the current source has played, so that a pre-roll would come too late. */
   private contentPlayed = false;
-  /** The first `ads:error` of the break, for the VMAP's `error` trackers. */
-  private breakError?: { code: number; message?: string };
+  /** The break started last, whose VMAP hears of each error of its ads. */
+  private trackedBreak?: { config: AdsBreakConfig; id: string };
+  /** For the `ads:error` being sent, when its `reason` does not tell: a code, or `null` when VMAP knows already. */
+  private errorCode?: number | null;
   private contentEnded?: () => void;
   /** The source `autoPlayOnReady` already ran for. */
   private autoPlayedGeneration = -1;
@@ -542,7 +553,8 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   private reportToSink(event: AdsEvent, payload: unknown): void {
     if (event === 'ads:error') {
       const { reason = '', message } = (payload ?? {}) as { reason?: string; message?: string };
-      this.breakError ??= { code: BREAK_ERROR_CODES[reason] ?? 900, message: message ?? reason };
+      const code = this.errorCode === undefined ? (BREAK_ERROR_CODES[reason] ?? 900) : this.errorCode;
+      if (code !== null) this.trackBreakError(code, message ?? reason);
     }
     if (!this.cfg.eventSink) return;
     const p = (payload ?? {}) as {
@@ -593,6 +605,12 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         break;
     }
     if (entry) this.sendToSink(entry);
+  }
+
+  private trackBreakError(code: number, message: string): void {
+    const { config, id } = this.trackedBreak ?? {};
+    // An ad started by the page is no part of the break before it.
+    if (config && this.sinkBreak?.id === id) this.scheduler.trackBreak(config, 'error', { code, message });
   }
 
   private sendToSink(entry: AdLifecycleEvent): void {
@@ -1028,14 +1046,12 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   }
 
   private breakStarts(b: AdsBreakConfig, id: string, kind: 'preroll' | 'midroll' | 'postroll' | 'auto'): void {
-    this.breakError = undefined;
+    this.trackedBreak = { config: b, id };
     this.scheduler.trackBreak(b, 'breakStart');
     this.bus.emit('ads:break:start', { id, kind, at: b.at });
   }
 
   private breakEnds(b: AdsBreakConfig, id: string, kind: 'preroll' | 'midroll' | 'postroll' | 'auto'): void {
-    // Also when other ads of the break played.
-    if (this.breakError) this.scheduler.trackBreak(b, 'error', this.breakError);
     this.scheduler.trackBreak(b, 'breakEnd');
     this.bus.emit('ads:break:end', { id, kind, at: b.at });
   }
@@ -1199,7 +1215,14 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
       let pod = collectPodAds(parsed, this.cfg.preferredMediaTypes, this.mediaFileEnv());
       this.log('linear pod items', pod.length);
-      this.reportUnplayableAds(parsed);
+      const unplayable = this.reportUnplayableAds(parsed);
+      let reported = unplayable.length;
+      for (const { ad } of unplayable) {
+        if (!client.hasRemainingAds()) break;
+        pod.push(...(await this.nextStandAloneAd(client, sequenceOf(ad))));
+        assertCurrent();
+        pod.sort(bySequence);
+      }
 
       if (!pod.length) {
         const nonLinear = this.playParsedNonLinear(parsed, meta, singleAd);
@@ -1223,9 +1246,9 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       }
 
       if (!pod.length) {
-        this.reportUnsupportedNonLinears(parsed);
+        reported += this.reportUnsupportedNonLinears(parsed);
         this.warn('no playable ads found in VAST response');
-        throw new Error('No playable ads found in VAST response');
+        throw new NoPlayableAdsError(reported > 0);
       }
 
       if (singleAd) pod = pod.slice(0, 1);
@@ -1252,7 +1275,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         assertCurrent();
         if (!this.adFailed) played = true;
         else if (client.hasRemainingAds()) {
-          const standIn = await this.nextStandAloneAd(client);
+          const standIn = await this.nextStandAloneAd(client, pod[i].sequence);
           assertCurrent();
           pod.splice(i + 1, 0, ...standIn);
         }
@@ -1301,12 +1324,15 @@ export class CsaiAdStrategy implements AdSessionStrategy {
       this.sinkBreak = sinkBreak;
       this.resumeAfter = resumeAfter;
       const message = errorMessage(err);
+      if (unreachable) this.errorCode = VMAP_RETRIEVAL_ERROR;
+      // 303: what vast-client reports of a response without ads.
+      else if (err instanceof NoPlayableAdsError) this.errorCode = err.reported ? null : 303;
       this.bus.emit('ads:error', {
         message,
         error: err,
         ...(err instanceof AdRequestTimeoutError && { reason: 'timeout' }),
       });
-      if (unreachable && this.breakError) this.breakError.code = VMAP_RETRIEVAL_ERROR;
+      this.errorCode = undefined;
       this.finishUnplayed(meta, suppressResumeOnFailure);
       return false;
     } finally {
@@ -1417,14 +1443,18 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   }
 
   /** VAST 4.3 §3.3.1: an ad of the response that is in no pod takes the place of one that failed to play. */
-  private async nextStandAloneAd(client: VASTClient): Promise<PodAd[]> {
-    try {
-      const parsed = await withTimeout<VastParsed>(client.getNextAds(false), this.cfg.adRequestTimeout);
-      this.reportUnplayableAds(parsed);
-      return collectPodAds(parsed, this.cfg.preferredMediaTypes, this.mediaFileEnv());
-    } catch {
-      return [];
+  private async nextStandAloneAd(client: VASTClient, sequence?: number): Promise<PodAd[]> {
+    while (client.hasRemainingAds()) {
+      try {
+        const parsed = await withTimeout<VastParsed>(client.getNextAds(false), this.cfg.adRequestTimeout);
+        const ads = collectPodAds(parsed, this.cfg.preferredMediaTypes, this.mediaFileEnv());
+        this.reportUnplayableAds(parsed);
+        if (ads.length) return ads.map((ad) => ({ ...ad, sequence }));
+      } catch {
+        // The next one may do.
+      }
     }
+    return [];
   }
 
   /** Reports an ad whose required companions cannot be shown, which must not play; `false` for any other. */
@@ -1493,29 +1523,31 @@ export class CsaiAdStrategy implements AdSessionStrategy {
   }
 
   /** VAST error 403 for each ad that lists media files but none the player can play. */
-  private reportUnplayableAds(parsed: VastParsed): void {
-    for (const { ad, creative } of collectUnplayableLinearAds(
-      parsed,
-      this.cfg.preferredMediaTypes,
-      this.mediaFileEnv()
-    )) {
+  private reportUnplayableAds(parsed: VastParsed) {
+    const unplayable = collectUnplayableLinearAds(parsed, this.cfg.preferredMediaTypes, this.mediaFileEnv());
+    for (const { ad, creative } of unplayable) {
+      this.trackBreakError(403, 'No supported media file');
       try {
         new VASTTracker(this.vastClient, ad, creative).error({ ERRORCODE: '403' });
       } catch {
         /* a malformed ad must not stop the break */
       }
     }
+    return unplayable;
   }
 
   /** VAST error 503 for each non-linear creative with nothing the player can display. */
-  private reportUnsupportedNonLinears(parsed: VastParsed): void {
-    for (const { ad, creative } of collectNonLinearCreatives(parsed)) {
+  private reportUnsupportedNonLinears(parsed: VastParsed): number {
+    const creatives = collectNonLinearCreatives(parsed);
+    for (const { ad, creative } of creatives) {
+      this.trackBreakError(503, 'No supported non-linear resource');
       try {
         new VASTTracker(this.vastClient, ad, creative).error({ ERRORCODE: '503' });
       } catch {
         /* a malformed ad must not stop the break */
       }
     }
+    return creatives.length;
   }
 
   /** Mounts and starts one ad of the pod; resolves when that ad ends. */
