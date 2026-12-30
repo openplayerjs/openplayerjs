@@ -1,0 +1,441 @@
+// eslint-disable-next-line import/no-extraneous-dependencies
+import { expect, test, type Page } from '@playwright/test';
+import {
+  AD_CLIP,
+  ADS,
+  companionCreative,
+  contentTime,
+  LONG_AD_CLIP,
+  nonLinearVast,
+  openPlayer,
+  serveAds,
+  TRACK,
+  vast,
+  waitForAdEvent,
+  waitForContent,
+  type AdServer,
+} from './helpers/ads';
+import { sel } from './helpers/player';
+
+/**
+ * What VAST 4.3 (https://iabtechlab.com/standards/vast/) and VMAP 1.0 (IAB, 2012) ask of a player,
+ * against the real vast-client and vmap libraries.
+ */
+
+const url = (path: string) => `<![CDATA[${path}]]>`;
+const tracking = (event: string, path: string, attributes = '') =>
+  `<Tracking event="${event}" ${attributes}>${url(`${TRACK}/${path}`)}</Tracking>`;
+
+type Parts = { linear?: string; creatives?: string; ad?: string; media?: string; skipoffset?: string };
+
+/** One InLine ad, with `linear` inside its `<Linear>`, `creatives` beside its creative and `ad` beside its impression. */
+const inline = ({ linear = '', creatives = '', ad = '', media = LONG_AD_CLIP, skipoffset }: Parts = {}) =>
+  `<VAST version="4.3"><Ad id="ad"><InLine><AdSystem>e2e</AdSystem><AdTitle>ad</AdTitle>
+    <Impression>${url(`${TRACK}/ad/impression`)}</Impression><Error>${url(`${TRACK}/ad/error/[ERRORCODE]`)}</Error>${ad}
+    <Creatives><Creative><Linear${skipoffset ? ` skipoffset="${skipoffset}"` : ''}>
+      <Duration>00:00:0${media === AD_CLIP ? 2 : 5}</Duration>${linear}
+      <MediaFiles><MediaFile delivery="progressive" type="video/webm" width="160" height="90">${url(media)}</MediaFile></MediaFiles>
+    </Linear></Creative>${creatives}</Creatives></InLine></Ad></VAST>`;
+
+const wrapper = (id: string, tag: string) => `<VAST version="4.3"><Ad id="${id}"><Wrapper>
+  <AdSystem>e2e</AdSystem><VASTAdTagURI>${url(`${ADS}/${tag}`)}</VASTAdTagURI>
+  <Impression>${url(`${TRACK}/${id}/impression`)}</Impression><Error>${url(`${TRACK}/${id}/error/[ERRORCODE]`)}</Error>
+  <Creatives><Creative><Linear><TrackingEvents>${tracking('start', `${id}/start`)}${tracking('complete', `${id}/complete`)}
+  </TrackingEvents></Linear></Creative></Creatives></Wrapper></Ad></VAST>`;
+
+type VmapBreak = { id: string; offset: string; tag?: string; attributes?: string; source?: string };
+const vmap = (...breaks: VmapBreak[]) =>
+  `<vmap:VMAP xmlns:vmap="http://www.iab.net/videosuite/vmap" version="1.0">${breaks
+    .map(
+      ({ id, offset, tag, attributes = '', source = '' }) => `<vmap:AdBreak timeOffset="${offset}" breakType="linear"
+        breakId="${id}" ${attributes}>${
+          tag
+            ? `<vmap:AdSource id="${id}" ${source}><vmap:AdTagURI templateType="vast3">${url(`${ADS}/${tag}`)}</vmap:AdTagURI></vmap:AdSource>`
+            : ''
+        }<vmap:TrackingEvents>${['breakStart', 'breakEnd', 'error']
+          .map((e) => `<vmap:Tracking event="${e}">${url(`${TRACK}/${id}/${e}`)}</vmap:Tracking>`)
+          .join('')}</vmap:TrackingEvents></vmap:AdBreak>`
+    )
+    .join('')}</vmap:VMAP>`;
+
+const preroll = (tag: string, extra: Record<string, unknown> = {}) => ({
+  breaks: [{ id: 'pre', at: 'preroll', source: { type: 'VAST', src: `${ADS}/${tag}` } }],
+  ...extra,
+});
+const schedule = { sources: [{ type: 'VMAP', src: `${ADS}/schedule` }] };
+const overlay = { breaks: [{ id: 'over', at: 0.5, source: { type: 'NONLINEAR', src: `${ADS}/overlay` } }] };
+const hang = (page: Page, tag: string) => page.context().route(`${ADS}/${tag}`, () => new Promise(() => undefined));
+
+/** Plays until the content runs, however its pre-roll went, and leaves time for the last trackers. */
+async function playToContent(page: Page, config: Record<string, unknown>): Promise<void> {
+  await openPlayer(page, config);
+  await page.click(sel.play);
+  await waitForContent(page, 0.3);
+}
+const tracked = (server: AdServer, path: string) => server.tracked.filter((t) => t === path).length;
+
+let errors: string[] = [];
+test.beforeEach(({ page }) => {
+  errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+});
+test.afterEach(() => expect(errors).toEqual([]));
+
+test.describe('VMAP — what the ad server is told of a break', () => {
+  test('breakStart comes before the ads of a break, and breakEnd after them', async ({ page }) => {
+    const server = await serveAds(page, {
+      schedule: vmap({ id: 'pre', offset: 'start', tag: 'ad' }),
+      ad: vast({ id: 'ad' }),
+    });
+    await playToContent(page, schedule);
+
+    await expect.poll(() => tracked(server, 'pre/breakEnd')).toBe(1);
+    expect(tracked(server, 'pre/breakStart')).toBe(1);
+    expect(server.tracked.indexOf('pre/breakStart')).toBeLessThan(server.tracked.indexOf('ad/impression'));
+    expect(server.tracked.indexOf('pre/breakEnd')).toBeGreaterThan(server.tracked.indexOf('ad/complete'));
+  });
+
+  test('a break whose ad cannot be loaded is an error', async ({ page }) => {
+    const server = await serveAds(page, { schedule: vmap({ id: 'pre', offset: 'start', tag: 'missing' }) });
+    await playToContent(page, schedule);
+
+    await expect.poll(() => tracked(server, 'pre/error')).toBe(1);
+  });
+
+  test('a break without an ad source is still reported', async ({ page }) => {
+    const server = await serveAds(page, { schedule: vmap({ id: 'empty', offset: '00:00:01' }) });
+    await playToContent(page, schedule);
+    await waitForContent(page, 2);
+
+    expect(server.tracked).toEqual(['empty/breakStart', 'empty/breakEnd']);
+  });
+});
+
+test.describe('VMAP — the attributes of a break', () => {
+  test('repeatAfter plays the break again after that much content', async ({ page }) => {
+    await serveAds(page, {
+      schedule: vmap({ id: 'mid', offset: '00:00:01', tag: 'ad', attributes: 'repeatAfter="00:00:02"' }),
+      ad: vast({ id: 'ad' }),
+    });
+    await openPlayer(page, schedule);
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        core: { media: HTMLMediaElement; on(event: string, listener: () => void): void };
+        startedAt: number[];
+      };
+      w.startedAt = [];
+      w.core.on('ads:break:start', () => w.startedAt.push(w.core.media.currentTime));
+    });
+    await page.click(sel.play);
+    const startedAt = () => page.evaluate(() => (window as unknown as { startedAt: number[] }).startedAt);
+    await expect.poll(async () => (await startedAt()).length, { timeout: 25_000 }).toBeGreaterThanOrEqual(3);
+
+    // At 1, 3 and 5 seconds: a break may start 0.25 s early, or at the next `timeupdate`.
+    for (const [i, at] of (await startedAt()).slice(0, 3).entries()) {
+      expect(at).toBeGreaterThan(1 + 2 * i - 0.3);
+      expect(at).toBeLessThan(1 + 2 * i + 0.6);
+    }
+  });
+
+  test('allowMultipleAds="false" plays one ad of a pod', async ({ page }) => {
+    const server = await serveAds(page, {
+      schedule: vmap({ id: 'pre', offset: 'start', tag: 'pod', source: 'allowMultipleAds="false"' }),
+      pod: vast({ id: 'first', sequence: 1 }, { id: 'second', sequence: 2 }),
+    });
+    await playToContent(page, schedule);
+
+    expect(server.tracked).toContain('first/impression');
+    expect(server.tracked).not.toContain('second/impression');
+  });
+
+  test('followRedirects="false" does not follow a wrapper', async ({ page }) => {
+    const server = await serveAds(page, {
+      schedule: vmap({ id: 'pre', offset: 'start', tag: 'outer', source: 'followRedirects="false"' }),
+      outer: wrapper('outer', 'ad'),
+      ad: vast({ id: 'ad' }),
+    });
+    await playToContent(page, schedule);
+
+    expect(server.requested).toContain(`${ADS}/outer`);
+    expect(server.requested).not.toContain(`${ADS}/ad`);
+  });
+
+  test('offsets in time, percent and at the end each play their break once', async ({ page }) => {
+    const server = await serveAds(page, {
+      schedule: vmap(
+        { id: 'time', offset: '00:00:01.000', tag: 'time' },
+        { id: 'percent', offset: '50%', tag: 'percent' },
+        { id: 'end', offset: 'end', tag: 'end' }
+      ),
+      time: vast({ id: 'time' }),
+      percent: vast({ id: 'percent' }),
+      end: vast({ id: 'end' }),
+    });
+    await playToContent(page, schedule);
+
+    await expect
+      .poll(() => server.tracked.filter((t) => t.endsWith('/complete')), { timeout: 25_000 })
+      .toEqual(['time/complete', 'percent/complete', 'end/complete']);
+  });
+});
+
+test.describe('VAST — tracking events of a linear ad', () => {
+  test('loaded is sent, before the impression', async ({ page }) => {
+    const server = await serveAds(page, {
+      pre: inline({ media: AD_CLIP, linear: `<TrackingEvents>${tracking('loaded', 'ad/loaded')}</TrackingEvents>` }),
+    });
+    await playToContent(page, preroll('pre'));
+
+    expect(server.tracked).toContain('ad/impression');
+    expect(tracked(server, 'ad/loaded')).toBe(1);
+  });
+
+  test('progress is sent once at each offset, in time and percent', async ({ page }) => {
+    const server = await serveAds(page, {
+      pre: inline({
+        linear: `<TrackingEvents>${tracking('progress', 'ad/1s', 'offset="00:00:01"')}${tracking(
+          'progress',
+          'ad/3s',
+          'offset="00:00:03.000"'
+        )}${tracking('progress', 'ad/half', 'offset="50%"')}</TrackingEvents>`,
+      }),
+    });
+    await playToContent(page, preroll('pre'));
+
+    expect(server.tracked).toEqual(['ad/impression', 'ad/1s', 'ad/half', 'ad/3s']);
+  });
+
+  test('a skip offset in percent unlocks the skip button there', async ({ page }) => {
+    await serveAds(page, { pre: inline({ skipoffset: '40%' }) });
+    await openPlayer(page, preroll('pre'));
+    await page.click(sel.play);
+    await waitForAdEvent(page, 'ads:ad:start');
+
+    const skip = page.locator('.op-ads__skip-btn');
+    await expect(skip).toHaveText(/^\d$/);
+    await expect(skip).toHaveText('Skip Ad');
+    const at = await page.locator('video.op-ads__media').evaluate((v: HTMLVideoElement) => v.currentTime);
+    expect(at).toBeGreaterThan(1.9);
+    expect(at).toBeLessThan(3);
+  });
+
+  test('every wrapper around an ad is sent its trackers', async ({ page }) => {
+    const server = await serveAds(page, {
+      outer: wrapper('outer', 'inner'),
+      inner: wrapper('inner', 'ad'),
+      ad: vast({ id: 'ad' }),
+    });
+    await playToContent(page, preroll('outer'));
+
+    for (const event of ['impression', 'start', 'complete']) {
+      for (const id of ['outer', 'inner', 'ad'])
+        expect.soft(tracked(server, `${id}/${event}`), `${id} ${event}`).toBe(1);
+    }
+  });
+});
+
+test.describe('VAST — macros', () => {
+  const MACROS = 'cb=[CACHEBUSTING]&ts=[TIMESTAMP]';
+
+  test('are replaced in tracking URLs', async ({ page }) => {
+    const server = await serveAds(page, {
+      pre: inline({
+        media: AD_CLIP,
+        linear: `<TrackingEvents>${tracking('start', 'start/[CACHEBUSTING]/[TIMESTAMP]')}</TrackingEvents>`,
+      }),
+    });
+    await playToContent(page, preroll('pre'));
+
+    const start = server.tracked.find((t) => t.startsWith('start/'))!;
+    expect(decodeURIComponent(start)).toMatch(/^start\/\d{8}\/\d{4}-\d\d-\d\dT[\d:.]+(Z|[+-]\d\d(:?\d\d)?)$/);
+  });
+
+  for (const [what, config, tags] of [
+    ['the ad tag', preroll(`ad?${MACROS}`), { ad: vast({ id: 'ad' }) }],
+    ['the tag of a wrapper', preroll('outer'), { outer: wrapper('outer', `ad?${MACROS}`), ad: vast({ id: 'ad' }) }],
+    [
+      'the tag of a VMAP break',
+      schedule,
+      { schedule: vmap({ id: 'pre', offset: 'start', tag: `ad?${MACROS}` }), ad: vast({ id: 'ad' }) },
+    ],
+  ] as [string, Record<string, unknown>, Record<string, string>][]) {
+    test(`are replaced in the URL of ${what}`, async ({ page }) => {
+      const server = await serveAds(page, tags);
+      await playToContent(page, config);
+
+      const request = decodeURIComponent(server.requested.find((r) => r.includes('cb='))!);
+      expect(request).toMatch(/cb=\d{8}&ts=\d{4}-\d\d-\d\dT/);
+    });
+  }
+});
+
+test.describe('VAST — error codes', () => {
+  test('301: the tag of a wrapper does not answer in time', async ({ page }) => {
+    const server = await serveAds(page, { outer: wrapper('outer', 'hangs') });
+    await hang(page, 'hangs');
+    await playToContent(page, preroll('outer', { adRequestTimeout: 800 }));
+
+    await expect.poll(() => server.tracked).toEqual(['outer/error/301']);
+  });
+
+  test('301: the tag of a wrapper is not available', async ({ page }) => {
+    const server = await serveAds(page, { outer: wrapper('outer', 'missing') });
+    await playToContent(page, preroll('outer'));
+
+    await expect.poll(() => server.tracked).toEqual(['outer/error/301']);
+  });
+
+  test('302: wrappers without end', async ({ page }) => {
+    const server = await serveAds(page, { outer: wrapper('outer', 'outer') });
+    await playToContent(page, preroll('outer'));
+
+    expect(server.requested.length).toBeLessThan(25);
+    expect(new Set(server.tracked)).toEqual(new Set(['outer/error/302']));
+  });
+
+  test('303: a wrapper leads to no ad', async ({ page }) => {
+    const server = await serveAds(page, { outer: wrapper('outer', 'none'), none: '<VAST version="4.3"></VAST>' });
+    await playToContent(page, preroll('outer'));
+
+    await expect.poll(() => server.tracked).toEqual(['outer/error/303']);
+  });
+
+  test('303: a response without an ad is reported once, and requested once', async ({ page }) => {
+    const none = `<VAST version="4.3"><Error>${url(`${TRACK}/none/[ERRORCODE]`)}</Error></VAST>`;
+    const server = await serveAds(page, { none });
+    await playToContent(page, preroll('none'));
+
+    await expect.poll(() => server.tracked).toEqual(['none/303']);
+    expect(server.requested).toEqual([`${ADS}/none`]);
+  });
+
+  test('an ad that cannot be displayed is an error of each wrapper around it too', async ({ page }) => {
+    const server = await serveAds(page, {
+      outer: wrapper('outer', 'ad'),
+      ad: inline({ media: `${ADS}/missing.webm` }),
+    });
+    await playToContent(page, preroll('outer'));
+
+    await expect.poll(() => [...server.tracked].sort()).toEqual(['ad/error/405', 'outer/error/405']);
+  });
+
+  const nonLinear = (resource: string) => `<VAST version="4.3"><Ad id="over"><InLine>
+    <AdSystem>e2e</AdSystem><AdTitle>over</AdTitle><Impression>${url(`${TRACK}/over/impression`)}</Impression>
+    <Error>${url(`${TRACK}/over/error/[ERRORCODE]`)}</Error><Creatives><Creative><NonLinearAds>
+    <NonLinear width="160" height="60" minSuggestedDuration="00:00:02">${resource}</NonLinear>
+    </NonLinearAds></Creative></Creatives></InLine></Ad></VAST>`;
+
+  test('503: a non-linear ad in no supported format', async ({ page }) => {
+    const server = await serveAds(page, {
+      overlay: nonLinear(
+        `<StaticResource creativeType="application/x-shockwave-flash">${url(`${ADS}/banner.swf`)}</StaticResource>`
+      ),
+    });
+    await playToContent(page, overlay);
+    await waitForContent(page, 1.5);
+
+    expect(server.tracked).toEqual(['over/error/503']);
+  });
+
+  test('502: a non-linear ad whose image cannot be loaded, which is no impression', async ({ page }) => {
+    const server = await serveAds(page, {
+      overlay: nonLinear(`<StaticResource creativeType="image/png">${url(`${ADS}/missing.png`)}</StaticResource>`),
+    });
+    await playToContent(page, overlay);
+    await waitForContent(page, 1.5);
+
+    expect(server.tracked).toEqual(['over/error/502']);
+  });
+});
+
+test.describe('VAST — what is shown around a linear ad', () => {
+  const companions = { companionSelector: '#companions' };
+  const companion = (resources: string) => `<Creative><CompanionAds><Companion width="160" height="60">${resources}
+    <TrackingEvents>${tracking('creativeView', 'companion/view')}</TrackingEvents></Companion></CompanionAds></Creative>`;
+  const frame = `<IFrameResource>${url('https://creative.test/companion.html')}</IFrameResource>`;
+
+  const script = `<StaticResource creativeType="application/x-javascript">${url(`${ADS}/companion.js`)}</StaticResource>`;
+  for (const [what, resources, selector, run] of [
+    ['an HTML resource', `<HTMLResource>${url('<b>Buy now</b>')}</HTMLResource>`, 'b', test],
+    ['an iframe resource', frame, 'iframe', test],
+    ['an iframe, the alternative to a script', script + frame, 'iframe', test],
+  ] as const) {
+    run(`a companion with ${what} is shown`, async ({ page }) => {
+      const server = await serveAds(page, { pre: inline({ creatives: companion(resources) }) });
+      await openPlayer(page, preroll('pre', companions));
+      await page.click(sel.play);
+      await expect.poll(() => server.tracked).toContain('ad/impression');
+
+      await expect(page.locator('#companions').locator(selector)).toBeVisible({ timeout: 2000 });
+      expect(server.tracked).toContain('companion/view');
+      await expect(page.locator('#companions img')).toHaveCount(0);
+    });
+  }
+
+  test('a companion is taken down with its ad', async ({ page }) => {
+    await serveAds(page, { pre: inline({ media: AD_CLIP, creatives: companionCreative }) });
+    await playToContent(page, preroll('pre', companions));
+
+    await expect(page.locator('#companions')).toBeEmpty();
+  });
+
+  test('an icon (AdChoices) is shown over the ad, and reported', async ({ page }) => {
+    const server = await serveAds(page, {
+      pre: inline({
+        linear: `<Icons><Icon program="AdChoices" width="20" height="20" xPosition="right" yPosition="top">
+          <StaticResource creativeType="image/png">${url(`${ADS}/banner.png`)}</StaticResource>
+          <IconViewTracking>${url(`${TRACK}/icon/view`)}</IconViewTracking></Icon></Icons>`,
+      }),
+    });
+    await openPlayer(page, preroll('pre'));
+    await page.click(sel.play);
+    await expect.poll(() => server.tracked).toContain('ad/impression');
+
+    await expect(page.locator(`.op-ads img[src="${ADS}/banner.png"]`)).toBeVisible({ timeout: 2000 });
+    expect(server.tracked).toContain('icon/view');
+  });
+});
+
+test('VAST — a verification script that is not run is reported, with reason 2', async ({ page }) => {
+  // The page has no OMID service.
+  const server = await serveAds(page, {
+    pre: inline({
+      media: AD_CLIP,
+      ad: `<AdVerifications><Verification vendor="vendor.test-omid">
+        <JavaScriptResource apiFramework="omid" browserOptional="true">${url('https://vendor.test/omid.js')}</JavaScriptResource>
+        <TrackingEvents>${tracking('verificationNotExecuted', 'not-executed/[REASON]')}</TrackingEvents>
+        </Verification></AdVerifications>`,
+    }),
+  });
+  await playToContent(page, preroll('pre'));
+
+  expect(server.tracked).toContain('ad/impression');
+  expect(server.tracked).toContain('not-executed/2');
+});
+
+test('a pre-roll plays before content that starts further in', async ({ page }) => {
+  const server = await serveAds(page, { pre: vast({ id: 'ad' }) });
+  await openPlayer(page, preroll('pre'));
+  // Where the viewer left off last time.
+  await page.evaluate(() => {
+    (window as unknown as { core: { currentTime: number } }).core.currentTime = 3;
+  });
+  await expect.poll(() => contentTime(page)).toBeGreaterThan(2.9);
+  await page.click(sel.play);
+  await waitForContent(page, 3.3);
+
+  expect(server.tracked).toContain('ad/impression');
+  expect(server.tracked).toContain('ad/complete');
+});
+
+test('a non-linear ad stays for its suggested duration, over content that plays on', async ({ page }) => {
+  const server = await serveAds(page, { overlay: nonLinearVast() });
+  await playToContent(page, overlay);
+  const item = page.locator('.op-ads__nonlinear-item');
+  await expect(item).toBeVisible();
+  const from = await contentTime(page);
+  await expect(item).toHaveCount(0, { timeout: 8000 });
+
+  expect((await contentTime(page)) - from).toBeGreaterThan(3);
+  expect(tracked(server, 'overlay/impression')).toBe(1);
+});
