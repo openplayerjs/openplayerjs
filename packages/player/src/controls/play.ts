@@ -1,4 +1,4 @@
-import { EVENT_OPTIONS } from '@openplayerjs/core';
+import { EVENT_OPTIONS, type OverlayState } from '@openplayerjs/core';
 import { getSharedAnnouncer, setA11yLabel } from '../a11y';
 import { resolveUIConfig } from '../configuration';
 import type { Control } from '../control';
@@ -88,6 +88,20 @@ export class PlayControl extends BaseControl {
       isEnded = true;
       setPlaying(false);
     });
+    // Neither fires a `pause`: loading a source over one that was playing, and running out of sources.
+    this.onPlayer('loadstart', () => queueMicrotask(() => setPlaying(isActivePlaying(core))));
+    this.onPlayer('error', () => {
+      if (core.state.current === 'error') setPlaying(isActivePlaying(core));
+    });
+
+    // The content had ended before a post-roll: only its state says so again, there is no second `ended`.
+    this.dispose.add(
+      this.overlayMgr.bus.on('overlay:changed', (ov: OverlayState | null) => {
+        if (ov || core.state.current !== 'ended') return;
+        isEnded = true;
+        setPlaying(false);
+      })
+    );
 
     // Added, or the UI created, during playback.
     if (isActivePlaying(core)) setPlaying(true);

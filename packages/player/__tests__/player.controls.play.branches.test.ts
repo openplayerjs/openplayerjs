@@ -8,7 +8,7 @@
  *  - `if (!core.media.seeking) announce(...)` false branch (seeking = true)
  */
 
-import { Core } from '@openplayerjs/core';
+import { Core, getOverlayManager } from '@openplayerjs/core';
 import type { PlayerUIConfig } from '../src/configuration';
 import createPlayControl from '../src/controls/play';
 
@@ -183,5 +183,28 @@ describe('PlayControl: seeking after the end', () => {
 
     el.click();
     expect(p.media.currentTime).toBe(0);
+  });
+});
+
+describe('PlayControl: after a post-roll', () => {
+  const afterOverlay = (state: 'ended' | 'paused') => {
+    const core = makeCore();
+    const el = createPlayControl().create(core);
+    document.body.appendChild(el);
+    const overlays = getOverlayManager(core);
+    overlays.activate({ id: 'ads', priority: 100, mode: 'countdown', duration: 5, value: 5, canSeek: false });
+    core.events.emit('playing');
+    core.events.emit('pause');
+    core.state.transition(state);
+    overlays.deactivate('ads');
+    return el;
+  };
+
+  test('offers to restart the content, which had ended before it', () => {
+    expect(afterOverlay('ended').classList.contains('op-controls__playpause--replay')).toBe(true);
+  });
+
+  test('offers to play when the content has not ended', () => {
+    expect(afterOverlay('paused').classList.contains('op-controls__playpause--replay')).toBe(false);
   });
 });

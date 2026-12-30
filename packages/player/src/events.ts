@@ -281,10 +281,24 @@ export function bindCenterOverlay(core: Core, keyTarget: HTMLElement, bindings?:
   });
   const offError = core.events.on('error', () => {
     // Core handles `error` first: it only reaches this state when there's no source left to try.
-    if (core.state.current === 'error') bindings?.showLoader(false);
+    if (core.state.current !== 'error') return;
+    bindings?.showLoader(false);
+    // Browsers other than Chromium send no `pause` here.
+    if (!isActivePlaying(core)) bindings?.showButton(true);
   });
+  // The UI may be created over content that plays. Core loads what the page itself was playing again, which stops it.
+  let offLoadStart: (() => void) | undefined;
+  if (isActivePlaying(core)) {
+    bindings?.showButton(false);
+    offLoadStart = core.events.on('loadstart', () =>
+      queueMicrotask(() => {
+        if (!isActivePlaying(core)) bindings?.showButton(true);
+      })
+    );
+  }
 
   return () => {
+    offLoadStart?.();
     keyTarget.removeEventListener('click', onPointer);
     keyTarget.removeEventListener('pointerdown', onPointer);
     keyTarget.removeEventListener('pointerleave', onPointer);

@@ -6,6 +6,9 @@ import { isAdActive } from '../playback';
 import { getSettingsRegistry, type SettingsSubmenu } from '../settings';
 import { BaseControl } from './base';
 
+/** Space kept between the menu and the top of the player. */
+const MENU_MARGIN_PX = 5;
+
 export class SettingsControl extends BaseControl {
   id = 'settings';
   placement: Control['placement'] = { v: 'bottom', h: 'right' };
@@ -126,6 +129,9 @@ export class SettingsControl extends BaseControl {
 
     this.dispose.add(() => this.viewDispose.dispose());
 
+    // Also when entering or leaving fullscreen.
+    this.listen(window, 'resize', () => this.fitHeight());
+
     getSettingsRegistry(this.core).register({
       id: 'speed',
       label: labels.speed,
@@ -172,6 +178,7 @@ export class SettingsControl extends BaseControl {
     this.isOpen = true;
     this.button.setAttribute('aria-expanded', 'true');
     this.panel.style.display = 'block';
+    this.fitHeight();
     this.render();
     this.core.events.emit('ui:menu:open');
   }
@@ -184,6 +191,15 @@ export class SettingsControl extends BaseControl {
     if (this.panel.contains(document.activeElement)) this.button.focus({ preventScroll: true });
     this.panel.style.display = 'none';
     this.core.events.emit('ui:menu:close');
+  }
+
+  /** Over a video, a menu taller than the player scrolls instead of reaching out of it. */
+  private fitHeight() {
+    const player = this.root.closest('.op-player__video');
+    if (!this.isOpen || !player) return;
+    // The menu grows upwards, so its bottom does not depend on its height.
+    const space = this.panel.getBoundingClientRect().bottom - player.getBoundingClientRect().top - MENU_MARGIN_PX;
+    this.panel.style.maxHeight = space > 0 ? `${space}px` : '';
   }
 
   /** Up, Down, Home and End go through the open menu. */
@@ -201,6 +217,10 @@ export class SettingsControl extends BaseControl {
     const row = rows[next[e.key]];
     if (!row) return;
     row.focus({ preventScroll: true });
+    // Scrolls the menu only, not the page.
+    const [menu, focused] = [this.panel.getBoundingClientRect(), row.getBoundingClientRect()];
+    if (focused.top < menu.top) this.panel.scrollTop -= menu.top - focused.top;
+    else if (focused.bottom > menu.bottom) this.panel.scrollTop += focused.bottom - menu.bottom;
     // Tells the player's own keys, which would change the volume or seek, that this one is taken.
     e.preventDefault();
   }

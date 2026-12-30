@@ -19,6 +19,9 @@ export function isActivePlaying(core: Core): boolean {
   const playing = getOverlayManager(core).active?.playing;
   if (playing !== undefined) return playing;
   const media = getActiveMedia(core);
+  // Browsers can leave a source that failed as not paused. What HLS had buffered still plays, though.
+  const { error, readyState } = core.media;
+  if (media === core.surface && core.state.current === 'error' && (error || readyState < 3)) return false;
   return !media.paused && !media.ended;
 }
 

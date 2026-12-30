@@ -433,7 +433,20 @@ export function createUI(
 
   maybeAutoplayUnmute(core, wrapper);
 
+  // Pressing on a control and releasing over the video, as when dragging a slider, clicks what holds both.
+  let pressedOnControls = false;
+  trackListener(
+    wrapper,
+    'pointerdown',
+    (e: Event) => (pressedOnControls = controlsRoot.contains(e.target as Node | null)),
+    { capture: true, passive: true }
+  );
+
   const onWrapperClick = async (e: Event) => {
+    const startedOnControls = pressedOnControls;
+    pressedOnControls = false;
+    if (startedOnControls) return;
+
     // Linear overlays (e.g. full-screen ads with their own video) own click handling.
     // Non-linear ads (no fullscreenVideoEl) run alongside the content, so we allow pause.
     if (getOverlayManager(core).active?.fullscreenVideoEl) return;
@@ -444,8 +457,7 @@ export function createUI(
     // Clicks on interactive elements (buttons, links) are handled by those elements.
     if (target && target !== wrapper && target.closest('button, [role="button"], a')) return;
 
-    const isPlaying = !core.surface.paused && !core.surface.ended;
-    if (isPlaying) {
+    if (isActivePlaying(core)) {
       overlay?.flashPause(350);
       core.pause();
     } else {
@@ -454,11 +466,16 @@ export function createUI(
   };
   trackListener(wrapper, 'click', onWrapperClick, EVENT_OPTIONS);
 
+  // Does nothing unless the content plays already.
+  scheduleHide(POINTER_SHOW_MS);
   const offPlaying = core.events.on('playing', () => scheduleHide(POINTER_SHOW_MS));
   const offPause = core.events.on('pause', () => showControls());
   const offEnded = core.events.on('ended', () => showControls());
   // The new source starts paused, without a `pause`.
   const offSourceSet = core.events.on('source:set', () => showControls());
+  const offError = core.events.on('error', () => {
+    if (core.state.current === 'error' && !isActivePlaying(core)) showControls();
+  });
 
   const offMenuOpen = core.events.on('ui:menu:open', () => {
     menuOpen = true;
@@ -489,6 +506,7 @@ export function createUI(
       offPause?.();
       offEnded?.();
       offSourceSet?.();
+      offError?.();
       offMenuOpen?.();
       offMenuClose?.();
       offAddElement?.();

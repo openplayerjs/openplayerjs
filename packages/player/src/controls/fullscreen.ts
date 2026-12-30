@@ -66,6 +66,10 @@ export class FullscreenControl extends BaseControl {
       this.sizes.clear();
     };
     this.dispose.add(restore);
+    // The browser leaves fullscreen when the player is removed, with nobody left to hear it.
+    this.dispose.add(() => {
+      if (this.isFullscreen) document.body.classList.remove('op-fullscreen__on');
+    });
 
     const sync = () => {
       const fsEl = getFullscreenElement();
