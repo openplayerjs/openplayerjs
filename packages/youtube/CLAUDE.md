@@ -54,6 +54,8 @@ Playlists play only with the `playlist` option (`extractPlaylist()`), so that `w
 - `loop` on the `<video>` is read at each end: the surface then starts over without `ended`. `playerVars.loop` only works with a playlist
 - On a seek from the end YouTube reports `PAUSED` before it plays again (seen on the real player). The adapter keeps that to itself (`restarting`), or it would be a `pause` nobody asked for and settle `play()` early
 - Playlists (seen on the real player): YouTube goes to the next video without `ENDED`, and says `PAUSED` first when it is sent to one (hidden by `restarting`). `playerVars.playlist` replaces the video of the link instead of following it, so it includes that video.
+- Shuffling (seen on the real player): the video goes on, but its index changes, and `getPlaylist()` and `getPlaylistIndex()` answer with the old order until the next state change. Tell videos apart by ID, never by index; until the order is known (`isOrderKnown()`) next and previous are left to YouTube.
+- `getAvailablePlaybackRates()` lists steps of 0.25, but the speeds between them work too. The speed menu therefore filters by range.
 - `playVideoAt()` of the engine only selects the video; `core.play()` then goes there, so that an ad before the content still comes first. `YT.playVideoAt()` would start it at once
 - `play()` after the end seeks to 0 first, unless the position was changed. YouTube only pauses otherwise
 - Auto-generated captions (`kind: 'asr'`) may be on by default but are missing from `tracklist`, even next to other tracks; they are taken from the active `track`

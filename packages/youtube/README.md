@@ -208,10 +208,16 @@ youtube.previousVideo();
 youtube.playVideoAt(2); // the third
 youtube.getPlaylist(); // video IDs, once YouTube has loaded them
 youtube.getPlaylistIndex(); // from 0
+youtube.setShuffle(true); // random order; false puts it back
 ```
 
 `ended` comes after the last video only, and `play()` then starts over with the first. With the `loop` attribute the
-playlist starts over by itself. `durationchange` tells of the next video. The methods do nothing while an ad plays.
+playlist starts over by itself. `durationchange` tells of the next video. The methods that change the video do
+nothing while an ad plays.
+
+`setShuffle()` can be called at any time and holds for later playlists. The current video goes on. YouTube picks the order,
+puts the current video at a random place in it, and tells the order when the player next changes state: only then does
+`getPlaylist()` have it. Videos placed before the current one are not played, unless you go back or the playlist loops.
 
 ---
 

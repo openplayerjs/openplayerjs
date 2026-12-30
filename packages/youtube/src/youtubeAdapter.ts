@@ -44,6 +44,8 @@ type YTPlayer = {
   isMuted(): boolean;
   setPlaybackRate(rate: number): void;
   getPlaybackRate(): number;
+  getAvailablePlaybackRates?(): number[];
+  getVideoLoadedFraction?(): number;
   getCurrentTime(): number;
   getDuration(): number;
   getPlayerState(): number;
@@ -51,6 +53,9 @@ type YTPlayer = {
   getIframe(): HTMLIFrameElement;
   getVideoData?(): { isLive?: boolean };
   playVideoAt(index: number): void;
+  nextVideo(): void;
+  previousVideo(): void;
+  setShuffle?(shuffle: boolean): void;
   /** `null` without a playlist. */
   getPlaylist?(): string[] | null;
   getPlaylistIndex?(): number;
@@ -177,7 +182,13 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
   private ended = false;
   /** Where in the playlist it plays, and where the next play() goes instead. */
   private index = 0;
+  private item: string | undefined;
   private nextIndex: number | undefined;
+  /** The same, for the one after (1) or before (-1) it in an order YouTube has yet to tell. */
+  private nextStep: 1 | -1 | undefined;
+  private shuffled: boolean;
+  /** Shuffled, or put back in order, since YouTube last told the order. It only does so when its state changes. */
+  private orderChanged = false;
   /** Sent back from the end. YouTube says it paused before it plays again, which nobody asked for. */
   private restarting = false;
   /** YouTube's last word was that it plays. */
@@ -196,6 +207,8 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
     playlist?: YouTubePlaylist;
     /** Whether a playlist starts over after its last video. Asked each time it ends. */
     loop?: () => boolean;
+    /** Plays a playlist in random order. */
+    shuffle?: boolean;
     noCookie?: boolean;
     start?: number;
     end?: number;
@@ -205,6 +218,7 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
     this.videoId = options.videoId;
     this.playlist = options.playlist;
     this.loop = options.loop ?? (() => false);
+    this.shuffled = options.shuffle ?? false;
     this.noCookie = options.noCookie ?? false;
     this.start = options.start;
     this.end = options.end;
@@ -284,6 +298,8 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
             window.clearTimeout(this.readyTimer);
             this._ready = true;
             this.failed = false;
+            this.item = this.getPlaylist()[0];
+            if (this.shuffled) this.setShuffle(true);
             if (this._pendingPlay) {
               this._pendingPlay = false;
               this.requestPlay();
@@ -293,6 +309,7 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
           },
           onStateChange: (e) => {
             const state: IframePlaybackState = YT_STATE_MAP[e.data] ?? 'idle';
+            this.orderChanged = false;
             if (state === 'ended' && this.playlist && this.loop()) {
               this.goTo(0);
               return;
@@ -376,6 +393,8 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
     this.iframeEl = null;
     this._ready = false;
     this.index = 0;
+    this.item = undefined;
+    this.orderChanged = false;
     this.ended = false;
     this.restarting = false;
     this.playing = false;
@@ -427,7 +446,9 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
 
   /** YouTube may stop a little before the time the link gives. */
   private isAtEndOfLink(): boolean {
-    return !!this.end && this.index === 0 && this.getCurrentTime() >= this.end - 1;
+    if (!this.end || this.getCurrentTime() < this.end - 1) return false;
+    // In a playlist it is that of the linked video, wherever its place in the order is.
+    return !this.playlist || (this.videoId && this.item ? this.item === this.videoId : this.index === 0);
   }
 
   private requestPlay(): void {
@@ -441,7 +462,7 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
       }
       return;
     }
-    if (this.nextIndex !== undefined || (this.ended && this.playlist)) {
+    if (this.nextIndex !== undefined || this.nextStep || (this.ended && this.playlist)) {
       this.goTo(this.nextIndex ?? 0);
       return;
     }
@@ -483,22 +504,47 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
 
   /** The next play() goes there. YouTube starts what it is sent to, which may have to wait for an ad. */
   selectPlaylistItem(index: number): void {
+    this.nextStep = undefined;
     this.nextIndex = index;
   }
 
+  /** Same, for the next or the previous one when `isOrderKnown()` is false. */
+  selectPlaylistStep(step: 1 | -1): void {
+    this.nextStep = step;
+  }
+
+  isOrderKnown(): boolean {
+    return !this.orderChanged;
+  }
+
+  /** The video that plays goes on. `getPlaylist()` has the new order once YouTube tells it, at its next change of state. */
+  setShuffle(shuffle: boolean): void {
+    this.shuffled = shuffle;
+    if (!this.playlist || !this.readyPlayer?.setShuffle) return;
+    this.readyPlayer.setShuffle(shuffle);
+    this.orderChanged = true;
+  }
+
   private goTo(index: number): void {
+    const step = this.nextStep;
+    this.nextStep = undefined;
     this.nextIndex = undefined;
     // YouTube says that it paused, as it does on the way back from the end.
     this.restarting = true;
     this.ended = false;
-    this.player?.playVideoAt(index);
+    if (step) this.player?.[step > 0 ? 'nextVideo' : 'previousVideo']();
+    else this.player?.playVideoAt(index);
   }
 
   /** YouTube goes on by itself, without a word but the states of the next video. */
   private noteItem(): boolean {
     const index = this.playlist ? this.getPlaylistIndex() : 0;
-    if (index === this.index) return false;
+    const item = this.getPlaylist()[index];
+    // Shuffling moves the video that plays to another place.
+    const isSame = item === this.item && (index === this.index || !!item);
     this.index = index;
+    this.item = item;
+    if (isSame) return false;
     this.emit('durationchange', this.getDuration());
     return true;
   }
@@ -537,6 +583,11 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
     return this.readyPlayer?.getPlaybackRate() ?? 1;
   }
 
+  /** Empty until it is ready. */
+  getAvailablePlaybackRates(): number[] {
+    return this.readyPlayer?.getAvailablePlaybackRates?.() ?? [];
+  }
+
   // ─── Time ────────────────────────────────────────────────────────────────
 
   getCurrentTime(): number {
@@ -545,6 +596,13 @@ export class YouTubeIframeAdapter implements IframeMediaAdapter {
 
   getDuration(): number {
     return this.readyPlayer?.getDuration() ?? NaN;
+  }
+
+  /** YouTube only tells how far, not from where: a single range from the beginning. */
+  getBuffered(): TimeRanges | null {
+    const end = (this.readyPlayer?.getVideoLoadedFraction?.() ?? 0) * this.getDuration();
+    if (!(end > 0)) return null;
+    return { length: 1, start: () => 0, end: () => end };
   }
 
   /** Known only once the video plays (best-effort; undocumented API). YouTube gives live streams a finite duration. */

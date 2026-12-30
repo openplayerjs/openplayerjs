@@ -343,7 +343,7 @@ player.init();
 
 ### Speed configuration
 
-The `speed` option controls which playback rates appear in the Settings menu. The root menu row always shows the currently active speed next to the "Speed" label, and a checkmark appears when the rate differs from 1× (Normal).
+The `speed` option controls which playback rates appear in the Settings menu. The root menu row always shows the currently active speed next to the "Speed" label, and a checkmark appears when the rate differs from 1× (Normal). Rates the media cannot play at are left out: YouTube plays from 0.25× to 2×, and a live stream there has a single speed and no menu.
 
 ```js
 // ESM — show only a compact set of speeds

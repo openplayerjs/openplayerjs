@@ -52,6 +52,8 @@ function fakeApi(duration: number, readyAfter: number, refusesSound: boolean, li
     /** IDs, and `null` without a playlist. */
     list: string[] | null = null;
     index = 0;
+    /** The order it plays in. What it tells is `list`, which follows when the state changes. */
+    order: string[] | null = null;
     constructor(
       private el: HTMLElement,
       private opts: {
@@ -64,6 +66,7 @@ function fakeApi(duration: number, readyAfter: number, refusesSound: boolean, li
       const { list, playlist } = opts.playerVars ?? {};
       if (playlist) this.list = String(playlist).split(',');
       else if (list) this.list = ['first', 'second', 'third'];
+      this.order = this.list;
       this.frame.title = opts.videoId ?? this.list![0];
       this.at = Number(opts.playerVars?.start ?? 0);
       el.replaceWith(this.frame);
@@ -84,7 +87,37 @@ function fakeApi(duration: number, readyAfter: number, refusesSound: boolean, li
       this.at = at;
       this.since = performance.now();
       this.state = state;
-      setTimeout(() => this.opts.events.onStateChange({ data: state }), 30);
+      setTimeout(() => {
+        this.tellOrder();
+        this.opts.events.onStateChange({ data: state });
+      }, 30);
+    }
+    tellOrder() {
+      if (this.list === this.order) return;
+      this.list = this.order;
+      this.index = this.list!.indexOf(this.frame.title);
+    }
+    setShuffle(shuffle: boolean) {
+      if (!this.order) return;
+      // The last comes first, so that tests know what to expect.
+      const next = [...this.order];
+      if (shuffle) next.unshift(next.pop()!);
+      else next.push(next.shift()!);
+      this.order = next;
+    }
+    nextVideo() {
+      this.tellOrder();
+      this.go(this.index + 1);
+    }
+    previousVideo() {
+      this.tellOrder();
+      this.go(this.index - 1);
+    }
+    getAvailablePlaybackRates() {
+      return live ? [1] : [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+    }
+    getVideoLoadedFraction() {
+      return Math.min(1, this.getCurrentTime() / duration + 0.25);
     }
     go(index: number) {
       this.index = index;

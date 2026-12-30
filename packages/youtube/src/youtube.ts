@@ -37,6 +37,7 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
 
   private readonly noCookie: boolean;
   private readonly playlist: boolean;
+  private shuffle = false;
   private ctx: MediaEngineContext | null = null;
   private ytSurface: IframeMediaSurface | null = null;
   private ytAdapter: YouTubeIframeAdapter | null = null;
@@ -72,19 +73,38 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
 
   /** Plays the video at that place of the playlist. Does nothing if there is none, or while an ad plays. */
   playVideoAt(index: number): void {
-    if (!this.ctx || !this.canHandlePlayback(this.ctx) || !this.getPlaylist()[index]) return;
-    this.ytAdapter?.selectPlaylistItem(index);
+    if (!this.getPlaylist()[index]) return;
+    this.playSelected((adapter) => adapter.selectPlaylistItem(index));
+  }
+
+  private playSelected(select: (adapter: YouTubeIframeAdapter) => void): void {
+    if (!this.ctx || !this.ytAdapter || !this.canHandlePlayback(this.ctx)) return;
+    select(this.ytAdapter);
     // Through the player, so that an ad before the content still comes first. Its outcome shows in the player's events.
     this.ctx.core.play().catch(() => undefined);
   }
 
+  /**
+   * Plays playlists in random order, or in their own again. It can be set at any time, and counts for later playlists
+   * too. The video that plays goes on, and `getPlaylist()` has the new order from the next video, pause or play on.
+   */
+  setShuffle(shuffle: boolean): void {
+    this.shuffle = shuffle;
+    this.ytAdapter?.setShuffle(shuffle);
+  }
+
   /** After the last video, the first one follows only if the `loop` attribute is set. */
   nextVideo(): void {
-    this.playVideoAt(this.wrap(this.getPlaylistIndex() + 1));
+    this.step(1);
   }
 
   previousVideo(): void {
-    this.playVideoAt(this.wrap(this.getPlaylistIndex() - 1));
+    this.step(-1);
+  }
+
+  private step(by: 1 | -1): void {
+    if (this.ytAdapter?.isOrderKnown() === false) this.playSelected((adapter) => adapter.selectPlaylistStep(by));
+    else this.playVideoAt(this.wrap(this.getPlaylistIndex() + by));
   }
 
   private wrap(index: number): number {
@@ -105,6 +125,7 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
       videoId: videoId ?? undefined,
       playlist,
       loop: () => ctx.media.loop,
+      shuffle: this.shuffle,
       noCookie: this.noCookie,
       ...this.extractRange(urlOrId),
       ...this.extractLanguages(urlOrId),
@@ -261,10 +282,12 @@ export class YouTubeMediaEngine extends BaseMediaEngine {
     };
     adapter.on('ready', startFinding);
     // Each video of a playlist has its own tracks.
-    let item = 0;
+    const currentItem = () => adapter.getPlaylist()[adapter.getPlaylistIndex()];
+    let item: string | undefined;
+    adapter.on('ready', () => (item = adapter.getPlaylist()[0]));
     adapter.on('state', (state) => {
-      if (state !== 'playing' || adapter.getPlaylistIndex() === item) return;
-      item = adapter.getPlaylistIndex();
+      if (state !== 'playing' || currentItem() === item) return;
+      item = currentItem();
       found = false;
       activeTrackId = undefined;
     });

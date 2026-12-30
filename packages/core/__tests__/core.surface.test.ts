@@ -1,9 +1,18 @@
 /** @jest-environment jsdom */
 
 import { EventBus } from '../src/core/events';
-import { HtmlMediaSurface, bridgeSurfaceEvents } from '../src/core/surface';
+import { HtmlMediaSurface, bridgeSurfaceEvents, type MediaSurface } from '../src/core/surface';
 
 describe('HtmlMediaSurface', () => {
+  test('buffered is that of the media, whose speeds are not limited', () => {
+    const media = document.createElement('video');
+    const buffered = { length: 1, start: () => 0, end: () => 5 };
+    Object.defineProperty(media, 'buffered', { value: buffered, configurable: true });
+    const surface: MediaSurface = new HtmlMediaSurface(media);
+    expect(surface.buffered).toBe(buffered);
+    expect(surface.playbackRates).toBeUndefined();
+  });
+
   test('currentSrc falls back through currentSrc → src → empty string', () => {
     const media = document.createElement('video');
     const surface = new HtmlMediaSurface(media);

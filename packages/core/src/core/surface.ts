@@ -42,6 +42,10 @@ export type MediaSurface = {
   volume: number;
   muted: boolean;
   playbackRate: number;
+  /** What has loaded, as on a media element. `null` when the provider does not tell. */
+  readonly buffered?: TimeRanges | null;
+  /** The speeds the media can play at, when they are limited. */
+  readonly playbackRates?: readonly number[];
   paused: boolean;
   ended: boolean;
   load?(source?: { src: string; type?: string }): void | Promise<void>;
@@ -102,6 +106,10 @@ export class HtmlMediaSurface implements MediaSurface {
   }
   set playbackRate(value: number) {
     this.media.playbackRate = value;
+  }
+
+  get buffered(): TimeRanges {
+    return this.media.buffered;
   }
 
   get paused(): boolean {

@@ -422,6 +422,14 @@ class MyProviderAdapter implements IframeMediaAdapter {
   getPlaybackRate(): number {
     return 1;
   }
+  // Optional: the speeds the video can play at, for the speed menu.
+  getAvailablePlaybackRates(): number[] {
+    return [0.5, 1, 2];
+  }
+  // Optional: what has loaded, for the buffered part of the progress bar. `null` when not known.
+  getBuffered(): TimeRanges | null {
+    return null;
+  }
   getCurrentTime(): number {
     return 0;
   }

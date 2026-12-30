@@ -121,11 +121,10 @@ export class ProgressControl extends BaseControl {
         buffer.value = Number.isFinite(pct) ? Math.max(0, Math.min(100, pct)) : 0;
         return;
       }
-      // Behind an iframe engine, the media element buffers nothing.
-      const { buffered } = core.media;
-      const { currentTime, duration, element } = core.surface;
+      // Of the surface: behind an iframe engine, the media element buffers nothing.
+      const { buffered, currentTime, duration } = core.surface;
       let end = 0;
-      if (element === core.media && buffered && duration > 0) {
+      if (buffered && duration > 0) {
         for (let i = 0; i < buffered.length; i++) {
           if (buffered.start(i) - BUFFER_START_GAP_S <= currentTime && currentTime <= buffered.end(i))
             end = buffered.end(i);

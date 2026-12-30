@@ -35,10 +35,15 @@ class FakePlayer {
   static rejectIds = false;
   tracks: Track[] = [];
   live = false;
+  loaded = 0;
   /** Its playlist, and where it is there. */
   list: string[] | null = null;
   index = -1;
   readonly playVideoAt = jest.fn();
+  readonly nextVideo = jest.fn();
+  readonly previousVideo = jest.fn();
+  readonly setShuffle = jest.fn();
+  rates = [0.25, 0.5, 1, 2];
   track: (Track & { kind: string }) | undefined;
   readonly iframe = document.createElement('iframe');
   readonly setOption = jest.fn();
@@ -74,6 +79,8 @@ class FakePlayer {
       isMuted: () => false,
       setPlaybackRate: jest.fn(),
       getPlaybackRate: () => 1,
+      getAvailablePlaybackRates: () => this.rates,
+      getVideoLoadedFraction: () => this.loaded,
       getCurrentTime: () => 0,
       getDuration: () => 300,
       getPlaylist: () => this.list,
@@ -619,6 +626,18 @@ describe('YouTubeMediaEngine lifecycle', () => {
     expect(new YouTubeMediaEngine().canPlay({ src })).toBe(false);
   });
 
+  test('what has loaded, and the speeds there are, come from YouTube', async () => {
+    win.YT = { Player: FakePlayer };
+    const c = await load(A);
+    expect([c.surface.buffered, c.surface.playbackRates]).toEqual([null, []]);
+    FakePlayer.all[0].ready();
+    expect(c.surface.buffered).toBeNull();
+    FakePlayer.all[0].loaded = 0.5;
+    const buffered = c.surface.buffered!;
+    expect([buffered.length, buffered.start(0), buffered.end(0)]).toEqual([1, 0, 150]);
+    expect(c.surface.playbackRates).toEqual([0.25, 0.5, 1, 2]);
+  });
+
   describe('playlists', () => {
     const LIST = 'https://www.youtube.com/playlist?list=PLabc';
     const state = (data: number) => FakePlayer.all[0].opts.events.onStateChange({ data });
@@ -747,6 +766,52 @@ describe('YouTubeMediaEngine lifecycle', () => {
       state(0);
       expect(player.playVideoAt).toHaveBeenLastCalledWith(0);
       expect(seen).toEqual([]);
+    });
+
+    test('shuffled before it is ready, it is once it can be, and so is the next one', async () => {
+      const { c, engine, player } = await open(LIST);
+      engine.setShuffle(true);
+      expect(player.setShuffle).not.toHaveBeenCalled();
+      player.ready();
+      expect(player.setShuffle.mock.calls).toEqual([[true]]);
+      c.src = 'https://www.youtube.com/playlist?list=PLother';
+      await flush();
+      FakePlayer.all[1].ready();
+      expect(FakePlayer.all[1].setShuffle.mock.calls).toEqual([[true]]);
+    });
+
+    test('until YouTube tells the shuffled order, next and previous are left to it', async () => {
+      const { engine, player } = await playing();
+      engine.setShuffle(true);
+      engine.previousVideo();
+      engine.nextVideo();
+      expect(player.previousVideo).toHaveBeenCalledTimes(1);
+      expect(player.nextVideo).toHaveBeenCalledTimes(1);
+      expect(player.playVideoAt).not.toHaveBeenCalled();
+      player.list = ['ccccccccccc', 'aaaaaaaaaaa', 'bbbbbbbbbbb'];
+      at(1);
+      engine.nextVideo();
+      expect(player.playVideoAt).toHaveBeenLastCalledWith(2);
+    });
+
+    test('a new place in the order is no new video', async () => {
+      const { c, engine, player } = await playing();
+      const times = jest.fn();
+      engine.setShuffle(true);
+      state(2);
+      c.on('timeupdate', times);
+      player.list = ['ccccccccccc', 'aaaaaaaaaaa', 'bbbbbbbbbbb'];
+      at(1);
+      expect(times).not.toHaveBeenCalled();
+      at(2);
+      expect(times).toHaveBeenCalledTimes(1);
+    });
+
+    test('without a playlist there is nothing to shuffle', async () => {
+      const { engine, player } = await open(A);
+      player.ready();
+      engine.setShuffle(true);
+      expect(player.setShuffle).not.toHaveBeenCalled();
     });
 
     test('an ad that has the playback is left alone', async () => {

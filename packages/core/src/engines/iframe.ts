@@ -41,6 +41,8 @@ export type IframeMediaAdapter = {
   // Rate
   setPlaybackRate(rate: number): void;
   getPlaybackRate?(): number;
+  /** The speeds the video can play at, slowest first. */
+  getAvailablePlaybackRates?(): number[];
 
   // Time
   getCurrentTime(): number;
@@ -194,6 +196,14 @@ export class IframeMediaSurface implements MediaSurface {
     this.adapter.setPlaybackRate(value);
     this.applyRate(value);
     this.readRateBack();
+  }
+
+  get playbackRates(): readonly number[] | undefined {
+    return this.adapter.getAvailablePlaybackRates?.();
+  }
+
+  get buffered(): TimeRanges | null {
+    return this.adapter.getBuffered?.() ?? null;
   }
 
   /** As with native media, what was asked last counts while the video loads. */

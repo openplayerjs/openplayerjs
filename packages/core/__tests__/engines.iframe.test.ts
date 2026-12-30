@@ -909,3 +909,16 @@ describe('IframeMediaSurface – play and pause while the provider loads', () =>
     expect(surface.paused).toBe(true);
   });
 });
+
+describe('IframeMediaSurface: what the provider may tell', () => {
+  test('its buffer and speeds are those of the adapter, or unknown', () => {
+    const adapter: IframeMediaAdapter = new MockAdapter();
+    const surface = new IframeMediaSurface(adapter);
+    expect([surface.buffered, surface.playbackRates]).toEqual([null, undefined]);
+    const buffered = { length: 1, start: () => 0, end: () => 5 };
+    adapter.getBuffered = () => buffered;
+    adapter.getAvailablePlaybackRates = () => [1, 2];
+    expect(surface.buffered).toBe(buffered);
+    expect(surface.playbackRates).toEqual([1, 2]);
+  });
+});

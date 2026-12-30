@@ -508,11 +508,59 @@ test.describe('YouTube — playlists', () => {
     expect(await seen(page)).toEqual([]);
   });
 
+  test('shuffled, the video goes on, and the others follow in the new order', async ({ page }) => {
+    await serveYouTube(page);
+    await open(page, youtube('https://www.youtube.com/playlist?list=PLBCF2DAC6FFB574DE'), config);
+    await ready(page);
+    await play(page);
+    await page.evaluate(() => {
+      type Engine = { setShuffle(shuffle: boolean): void };
+      (window as unknown as { core: { getPlugin(name: string): Engine } }).core.getPlugin('youtube').setShuffle(true);
+    });
+    expect(await shown(page)).toBe('first');
+    // The third comes before the first now.
+    await engine(page, 'previousVideo');
+    await expect.poll(() => shown(page)).toBe('third');
+    await expect.poll(() => state(page)).toBe('playing');
+    await engine(page, 'nextVideo');
+    await expect.poll(() => shown(page)).toBe('first');
+  });
+
   test('a link to a playlist only plays with the option', async ({ page }) => {
     await serveYouTube(page);
     await open(page, youtube('https://www.youtube.com/playlist?list=PLBCF2DAC6FFB574DE'), config);
     await ready(page);
     await play(page);
     expect(await shown(page)).toBe('first');
+  });
+});
+
+test('the buffered bar shows what YouTube has loaded', async ({ page }) => {
+  await serveYouTube(page);
+  await open(page);
+  await ready(page);
+  await play(page);
+  const bar = page.locator('.op-controls__progress--buffer');
+  await expect.poll(() => bar.evaluate((el: HTMLProgressElement) => el.value / el.max)).toBeGreaterThan(0.2);
+});
+
+test.describe('YouTube — the speed menu', () => {
+  const settings = '.op-controls__settings';
+
+  test('has no speed that YouTube does not play at', async ({ page }) => {
+    await serveYouTube(page);
+    await open(page, youtube(), { speed: { rates: [0.1, 0.6, 1, 2, 3] } });
+    await ready(page);
+    await page.locator(`button${settings}`).click();
+    await page.locator('.op-menu [role^="menuitem"]').first().click();
+    const items = page.locator('.op-menu [role="menuitemradio"]');
+    await expect(items).toHaveCount(3);
+  });
+
+  test('is not there for a live stream, which has one speed', async ({ page }) => {
+    await serveYouTube(page, { live: true });
+    await open(page);
+    await ready(page);
+    await expect(page.locator(`button${settings}`)).toBeHidden();
   });
 });
