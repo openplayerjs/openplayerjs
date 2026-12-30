@@ -247,7 +247,20 @@ describe('VMAP', () => {
 
   test.each(['false', '0'])('followRedirects="%s" asks vast-client to follow no wrapper', async (value) => {
     await withVmap(adBreak('start', '', undefined, `followRedirects="${value}"`));
-    expect(vastGetMock).toHaveBeenCalledWith(TAG, { wrapperLimit: 1 });
+    expect(vastGetMock).toHaveBeenCalledWith(TAG, expect.objectContaining({ wrapperLimit: 1 }));
+  });
+
+  test('a break for non-linear ads takes no linear one (201)', async () => {
+    const t = await withVmap(adBreak('start').replace('"linear"', '"nonlinear"'));
+    expect(adVideo()).toBeFalsy();
+    expect(trackerInstances.flatMap((i) => i.error.mock.calls)).toEqual([[{ ERRORCODE: '201' }]]);
+    expect(t.tracked()).toEqual(['breakStart', 'error', 'breakEnd']);
+    expect(pixels).toContain('https://t.test/error/201');
+  });
+
+  test('a break for either type takes a linear ad when it is all there is', async () => {
+    await withVmap(adBreak('start').replace('"linear"', '"nonlinear,linear"'));
+    expect(adVideo()).toBeTruthy();
   });
 
   test('the trackers of an inline ad are not taken for those of the break', async () => {
@@ -316,6 +329,23 @@ describe('Stand-alone ads next to a pod', () => {
       [{ ERRORCODE: '403' }],
       [{ ERRORCODE: '403' }],
     ]);
+  });
+
+  test('the next one plays, tracked, when the first gives no ad', async () => {
+    vastGetMock.mockImplementation(async () => {
+      clientInstances[clientInstances.length - 1].remaining = [unsupported('spare1'), ...vast('spare2').ads];
+      return { ads: [] };
+    });
+    await start(preroll);
+    expect(adVideo()!.src).toContain('spare2.mp4');
+    adVideo()!.dispatchEvent(new Event('playing'));
+    expect(tracker().trackImpression).toHaveBeenCalledTimes(1);
+  });
+
+  test('they are kept back from VAST given as text', async () => {
+    vastParseMock.mockResolvedValue(linearVast());
+    await start({ breaks: [{ id: 'pre', at: 'preroll', source: { type: 'VAST', src: '<VAST version="4.3"/>' } }] });
+    expect(vastParseMock.mock.calls[0][1]).toMatchObject({ resolveAll: false });
   });
 
   test('one that cannot be resolved is skipped', async () => {
@@ -702,5 +732,69 @@ describe('Beside a linear ad', () => {
     expect(tracker().trackURLs).toHaveBeenLastCalledWith(['https://t.test/click']);
     expect(tracker().click).not.toHaveBeenCalled();
     open.mockRestore();
+  });
+});
+
+describe('What wrappers and overlays ask for', () => {
+  const wrapped = (extra: Record<string, unknown>, id = 'wrapped') => ({
+    ads: [{ ...linearVast(`https://ads.test/${id}.mp4`).ads[0], id, ...extra }],
+  });
+  const respond = (first: { ads: unknown[] }, ...spares: { ads: unknown[] }[]) =>
+    vastGetMock.mockImplementation(async () => {
+      clientInstances[clientInstances.length - 1].remaining = spares.flatMap((s) => s.ads);
+      return first;
+    });
+  const errors = () => trackerInstances.flatMap((i) => i.error.mock.calls.map(([e]) => e.ERRORCODE));
+
+  test.each([
+    ['the same authority', 'iab', 'iab', true],
+    ['no authority given', null, 'iab', true],
+    ['another authority', 'other', 'iab', false],
+  ])('an ad of a blocked category, %s', async (_, authority, of, blocked) => {
+    respond(
+      wrapped({
+        blockedAdCategories: [{ authority, value: '231, 232' }],
+        categories: [{ authority: of, value: '232' }],
+      })
+    );
+    await start(preroll);
+    expect(!!adVideo()).toBe(!blocked);
+    expect(errors()).toEqual(blocked ? ['205'] : []);
+  });
+
+  test('a stand-alone ad stands in for a blocked one', async () => {
+    respond(wrapped({ blockedAdCategories: [{ value: '1' }], categories: [{ value: '1' }] }), wrapped({}, 'spare'));
+    await start(preroll);
+    expect(adVideo()!.src).toContain('spare.mp4');
+  });
+
+  test.each([
+    [true, 'spare'],
+    [null, 'spare'],
+    [false, 'second'],
+  ])('fallbackOnNoAd=%s on a wrapper of a pod without an ad: %s plays first', async (fallbackOnNoAd, first) => {
+    const failed = { id: 'failed', sequence: 1, creatives: [], hasFailed: true, fallbackOnNoAd };
+    respond({ ads: [failed, ...wrapped({ sequence: 2 }, 'second').ads] }, wrapped({}, 'spare'));
+    await start(preroll);
+    expect(adVideo()!.src).toContain(`${first}.mp4`);
+  });
+
+  test('overlayViewDuration is sent once, when the viewer closes the overlay', async () => {
+    jest.useFakeTimers();
+    try {
+      vastGetMock.mockImplementation(async () => nonLinearVast());
+      const t = setupAds({ breaks: [{ id: 'pre', at: 'preroll', source: { type: 'NONLINEAR', src: TAG } }] });
+      t.bus.emit('cmd:play');
+      await flush();
+      const shown = tracker();
+      expect(shown.overlayViewDuration).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(3000);
+      document.querySelector<HTMLElement>('.op-ads__nonlinear-close')!.click();
+      jest.advanceTimersByTime(1000);
+      await flush();
+      expect(shown.overlayViewDuration.mock.calls).toEqual([['3 s']]);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

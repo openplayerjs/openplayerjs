@@ -84,16 +84,19 @@ function isPositionOffset(timeOffset: string): boolean {
   return timeOffset.startsWith('#');
 }
 
+const splitBreakType = (breakType: unknown): string[] =>
+  String(breakType || '')
+    .toLowerCase()
+    .split(',')
+    .map((t) => t.trim())
+    .filter(Boolean);
+
 /**
  * The source type for a VMAP `breakType`, which may list several (`linear,nonlinear`), preferred first.
  * Undefined when none of them can be played here (`display`).
  */
 function sourceTypeForBreakType(breakType: unknown): 'VAST' | 'NONLINEAR' | undefined {
-  const types = String(breakType || '')
-    .toLowerCase()
-    .split(',')
-    .map((t) => t.trim())
-    .filter(Boolean);
+  const types = splitBreakType(breakType);
   if (!types.length) return 'VAST';
   const first = types.find((t) => t === 'linear' || t === 'nonlinear' || t === 'non-linear');
   if (!first) return undefined;
@@ -130,6 +133,10 @@ type VmapRules = {
   repeatAfter?: number;
   allowMultipleAds: boolean;
   followRedirects: boolean;
+  /** `breakType` lists `nonlinear` without `linear`. */
+  nonLinearOnly: boolean;
+  /** Why the break cannot play here, as VMAP's error code. */
+  unsupported?: { code: number; message: string };
 };
 
 function readVmapRules(el: Element | undefined): VmapRules {
@@ -137,6 +144,7 @@ function readVmapRules(el: Element | undefined): VmapRules {
   const childrenOf = (parent: Element | undefined, name: string) =>
     Array.from(parent?.children ?? []).filter((c) => c.localName === name || c.nodeName === `vmap:${name}`);
   const [adSource] = childrenOf(el, 'AdSource');
+  const breakType = el?.getAttribute('breakType');
   // XML Schema booleans are also written as 0 and 1.
   const allows = (attribute: string) => !/^\s*(false|0)\s*$/i.test(adSource?.getAttribute(attribute) ?? '');
   return {
@@ -147,6 +155,12 @@ function readVmapRules(el: Element | undefined): VmapRules {
     repeatAfter: parseTimecodeToSeconds(el?.getAttribute('repeatAfter') ?? '') || undefined,
     allowMultipleAds: allows('allowMultipleAds'),
     followRedirects: allows('followRedirects'),
+    nonLinearOnly: sourceTypeForBreakType(breakType) === 'NONLINEAR' && !splitBreakType(breakType).includes('linear'),
+    unsupported: !sourceTypeForBreakType(breakType)
+      ? { code: 1003, message: 'Break type not supported' }
+      : childrenOf(adSource, 'CustomAdData').length
+        ? { code: 1005, message: 'Ad response template not supported' }
+        : undefined,
   };
 }
 
@@ -314,16 +328,22 @@ export class AdScheduler {
   }
 
   /** The limits a VMAP sets on the ad response; undefined without any. */
-  responseLimits(b: AdsBreakConfig): { singleAd: boolean; noWrappers: boolean } | undefined {
+  responseLimits(b: AdsBreakConfig): { singleAd: boolean; noWrappers: boolean; nonLinearOnly: boolean } | undefined {
     const rules = this.vmapRules.get(b);
-    if (!rules || (rules.allowMultipleAds && rules.followRedirects)) return undefined;
-    return { singleAd: !rules.allowMultipleAds, noWrappers: !rules.followRedirects };
+    if (!rules || (rules.allowMultipleAds && rules.followRedirects && !rules.nonLinearOnly)) return undefined;
+    return {
+      singleAd: !rules.allowMultipleAds,
+      noWrappers: !rules.followRedirects,
+      nonLinearOnly: rules.nonLinearOnly,
+    };
   }
 
   private reportEmptyBreaks(isDue: (at: BreakAt) => boolean): void {
     for (const b of this.emptyBreaks.filter((b) => isDue(b.at) && !this.isSpent(b))) {
       this.markPlayed(b);
       this.trackBreak(b, 'breakStart');
+      const unsupported = this.vmapRules.get(b)?.unsupported;
+      if (unsupported) this.trackBreak(b, 'error', unsupported);
       this.trackBreak(b, 'breakEnd');
     }
   }
@@ -588,8 +608,8 @@ export class AdScheduler {
     const adBreakEls = elementsByTag(xmlDoc, 'AdBreak');
     for (let i = 0; i < adBreakEls.length; i++) {
       const el = adBreakEls[i];
+      // Without one, the break is only reported.
       const type = sourceTypeForBreakType(el.getAttribute('breakType'));
-      if (!type) continue;
 
       const rawOffset = String(el.getAttribute('timeOffset') || '').trim();
       if (isPositionOffset(rawOffset)) {
@@ -619,7 +639,7 @@ export class AdScheduler {
       }
 
       const src = url ?? xml;
-      const source: AdsSource | undefined = src ? { type, src } : undefined;
+      const source: AdsSource | undefined = src && type ? { type, src } : undefined;
       const rules = readVmapRules(el);
 
       if (pendingPercent != null) {

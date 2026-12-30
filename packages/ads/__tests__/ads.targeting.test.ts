@@ -133,8 +133,8 @@ describe('AdsPlugin: targeting config', () => {
     ctx.events.emit('cmd:play');
     await flushPromises(20);
 
-    expect(vastGetMock).toHaveBeenCalledWith(expect.stringContaining('cat=sport'));
-    expect(vastGetMock).not.toHaveBeenCalledWith(expect.stringContaining('{content_cat}'));
+    expect(vastGetMock).toHaveBeenCalledWith(expect.stringContaining('cat=sport'), expect.anything());
+    expect(vastGetMock).not.toHaveBeenCalledWith(expect.stringContaining('{content_cat}'), expect.anything());
   });
 
   it('appends targeting keys with no macro as query params', async () => {
@@ -148,7 +148,7 @@ describe('AdsPlugin: targeting config', () => {
     ctx.events.emit('cmd:play');
     await flushPromises(20);
 
-    expect(vastGetMock).toHaveBeenCalledWith(expect.stringContaining('env=prod'));
+    expect(vastGetMock).toHaveBeenCalledWith(expect.stringContaining('env=prod'), expect.anything());
   });
 
   it('flat top-level targeting field is forwarded correctly', async () => {
@@ -163,7 +163,7 @@ describe('AdsPlugin: targeting config', () => {
     ctx.events.emit('cmd:play');
     await flushPromises(20);
 
-    expect(vastGetMock).toHaveBeenCalledWith(expect.stringContaining('s=gold'));
+    expect(vastGetMock).toHaveBeenCalledWith(expect.stringContaining('s=gold'), expect.anything());
   });
 
   it('csai.targeting wins over flat targeting when both are set', async () => {
@@ -179,7 +179,7 @@ describe('AdsPlugin: targeting config', () => {
     await flushPromises(20);
 
     // csai.targeting takes precedence (spread: { ...config, ...config.csai })
-    expect(vastGetMock).toHaveBeenCalledWith(expect.stringContaining('s=nested'));
+    expect(vastGetMock).toHaveBeenCalledWith(expect.stringContaining('s=nested'), expect.anything());
   });
 });
 
@@ -197,7 +197,7 @@ describe('AdsPlugin: userId config', () => {
     ctx.events.emit('cmd:play');
     await flushPromises(20);
 
-    expect(vastGetMock).toHaveBeenCalledWith(expect.stringContaining('uid=user-123'));
+    expect(vastGetMock).toHaveBeenCalledWith(expect.stringContaining('uid=user-123'), expect.anything());
   });
 
   it('calls a sync factory userId and uses its return value', async () => {
@@ -213,7 +213,7 @@ describe('AdsPlugin: userId config', () => {
     await flushPromises(20);
 
     expect(factory).toHaveBeenCalledTimes(1);
-    expect(vastGetMock).toHaveBeenCalledWith(expect.stringContaining('uid=viewer-xyz'));
+    expect(vastGetMock).toHaveBeenCalledWith(expect.stringContaining('uid=viewer-xyz'), expect.anything());
   });
 
   it('appends &ppid= when no {USER_ID} macro is present', async () => {
@@ -227,7 +227,7 @@ describe('AdsPlugin: userId config', () => {
     ctx.events.emit('cmd:play');
     await flushPromises(20);
 
-    expect(vastGetMock).toHaveBeenCalledWith(expect.stringContaining('ppid=anon-456'));
+    expect(vastGetMock).toHaveBeenCalledWith(expect.stringContaining('ppid=anon-456'), expect.anything());
   });
 
   it('awaits an async userId factory', async () => {
@@ -243,6 +243,6 @@ describe('AdsPlugin: userId config', () => {
     await flushPromises(20);
 
     expect(asyncFactory).toHaveBeenCalledTimes(1);
-    expect(vastGetMock).toHaveBeenCalledWith(expect.stringContaining('u=async-viewer'));
+    expect(vastGetMock).toHaveBeenCalledWith(expect.stringContaining('u=async-viewer'), expect.anything());
   });
 });

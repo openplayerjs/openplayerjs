@@ -69,11 +69,13 @@ both read SCTE-35 cues, which come from an HLS stream.
 - Skip countdown and customisable skip button
 - VAST tracking: impression, quartiles, pause/resume, mute/unmute, skip, click-through, fullscreen
   (`fullscreen`/`exitFullscreen` and VAST 4's `playerExpand`/`playerCollapse`), `creativeView` for companions and
-  non-linear ads, `close` for non-linear ads, and `<Error>` codes 403 (no media file the player can play: VPAID,
+  non-linear ads, `close` and `overlayViewDuration` for non-linear ads, `<ViewableImpression>` (half of the ad on
+  screen for 2 s, or 1 s for a non-linear ad), and `<Error>` codes 201 (a linear ad for a VMAP break that only takes
+  non-linear ones), 205 (a category that a wrapper blocks with `<BlockedAdCategories>`), 403 (no media file the player can play: VPAID,
   JavaScript and Flash files are never loaded), 405 (the ad video failed to play), 301 (a wrapper timed out), 502 (a
   non-linear image did not load) and 503 (no non-linear resource the player can show)
 - Waterfall and playlist ad source modes
-- VMAP `TrackingEvents` (`breakStart`, `breakEnd`, `error` with `[ERROR_CODE]` and `[ERROR_MESSAGE]`), `repeatAfter`, `allowMultipleAds` and `followRedirects`
+- VMAP `TrackingEvents` (`breakStart`, `breakEnd`, `error` with `[ERROR_CODE]` and `[ERROR_MESSAGE]`), `repeatAfter`, `allowMultipleAds` and `followRedirects`; a break the player cannot show is reported as 1003 (`display`) or 1005 (`CustomAdData`)
 - `[CACHEBUSTING]` and `[TIMESTAMP]` macros in VAST tags, wrappers and VMAP URLs
 - Icons of linear ads (AdChoices), with their view and click tracking
 - Preload-aware VMAP fetching (respects `preload="none"`)

@@ -181,7 +181,7 @@ describe('AdsPlugin: adBlockerFallback mode "custom"', () => {
     ctx.events.emit('cmd:play');
     await flushPromises();
 
-    expect(vastGetMock).toHaveBeenCalledWith('https://cdn.example.com/house-ad.xml');
+    expect(vastGetMock).toHaveBeenCalledWith('https://cdn.example.com/house-ad.xml', expect.anything());
   });
 });
 

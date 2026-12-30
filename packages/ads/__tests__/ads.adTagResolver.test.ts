@@ -111,8 +111,8 @@ describe('AdsPlugin: adTagResolver hook', () => {
     ctx.events.emit('cmd:play');
     await flushPromises();
 
-    expect(vastGetMock).toHaveBeenCalledWith('https://resolver.example.com/resolved-vast');
-    expect(vastGetMock).not.toHaveBeenCalledWith('https://ads.example.com/original');
+    expect(vastGetMock).toHaveBeenCalledWith('https://resolver.example.com/resolved-vast', expect.anything());
+    expect(vastGetMock).not.toHaveBeenCalledWith('https://ads.example.com/original', expect.anything());
   });
 
   it('skips the break (does not call vastClient) when resolver returns empty string', async () => {
@@ -156,7 +156,7 @@ describe('AdsPlugin: adTagResolver hook', () => {
     resolveAuction('https://winner.example.com/vast');
     await flushPromises(20);
 
-    expect(vastGetMock).toHaveBeenCalledWith('https://winner.example.com/vast');
+    expect(vastGetMock).toHaveBeenCalledWith('https://winner.example.com/vast', expect.anything());
   });
 
   it('receives a URL with macros already resolved (runs after targeting)', async () => {
@@ -218,7 +218,7 @@ describe('AdsPlugin: adTagResolver hook', () => {
     ctx.events.emit('cmd:play');
     await flushPromises();
 
-    expect(vastGetMock).toHaveBeenCalledWith('https://ads.example.com/vast&token=secret');
+    expect(vastGetMock).toHaveBeenCalledWith('https://ads.example.com/vast&token=secret', expect.anything());
   });
 
   it('returning null from requestInterceptor skips the break', async () => {

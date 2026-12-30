@@ -50,6 +50,8 @@ The linear VAST impression and `ads:impression` fire on the ad video's first `pl
 
 A non-linear image is an impression once it has loaded (`reportNonLinearShown`). One that fails is 502 and is removed.
 
+`watchViewability()` starts at the impression and reports `<ViewableImpression>` once. It runs only for ads that have the element. SIMID overlays are not measured (`ViewUndetermined`).
+
 ### Media file choice
 
 `pickBestMediaFile(files, preferredTypes, env)`: `env.canPlay` (from `mediaFileEnv()`: `canPlayType`, or the HLS engine for `mpegurl`) drops types the browser can't play, so they lead to 403 rather than 405; `env.targetWidth` (player width × devicePixelRatio) picks the narrowest rendition at least that wide. Without `env` it keeps the old order (preferred type, then bitrate).
@@ -137,10 +139,11 @@ Waterfall mode walks sources on microtask timing, and tests flush a fixed number
 
 - `loadVmapAndMerge()` finishes before it returns for an inline document: assign `resolvedBreaks` before calling it, never after.
 - `breakType` may list several types, preferred first (VMAP 1.0): `sourceTypeForBreakType()` picks the first playable one.
+- A break whose `breakType` lists `nonlinear` without `linear` plays no linear ad (201, `nonLinearOnly` in `VmapRules`). `NONLINEAR` sources of the config still fall back to linear.
 - An offset of zero (`00:00:00`, `0%`) is a pre-roll. As a mid-roll it would start after the content's first frames.
 - The `error` tracker is sent for each error of a break, when it happens, also when other ads of the break play. `[ERROR_CODE]` is what the ad's own VAST `<Error>` got (403 and 503 have no `ads:error`), or VMAP's own when the response could not be had. A new `reason` of `ads:error` needs its code in `BREAK_ERROR_CODES` (`csai.ts`).
 - What a VMAP asks of a break besides its ads (`TrackingEvents`, `repeatAfter`, `allowMultipleAds`, `followRedirects`) is kept beside the break in `vmapRules`, not in `AdsBreakConfig`, which is public. A break object that is copied loses it.
-- A break without an ad source is in `emptyBreaks`: it sends `breakStart` and `breakEnd` when the content gets there, and emits no `ads:*` event.
+- A break without an ad source is in `emptyBreaks`: it sends `breakStart` and `breakEnd` when the content gets there, and emits no `ads:*` event. So is one the player cannot show (`display`: 1003, `CustomAdData`: 1005), with `error` between the two.
 - `repeatAfter` adds the next repeat when the break plays (`scheduleRepeat()`), after the playhead: a seek ahead must not make it catch up on all of them.
 - `#n` offsets (ad positions) are skipped. Other unrecognised offsets become pre-rolls.
 - A `VMAP` source inside a break is skipped with a warning; VMAP only works in the top-level `sources`.
@@ -167,7 +170,11 @@ vast-client fires 303 (no ads) and parsing/wrapper errors itself. The player fir
 
 ### VASTTracker API (vast-client 6.x)
 
-An ad of a pod that fails before its first frame, or has no supported media (403), is replaced in its place by a stand-alone ad of the same response, if there is one (`nextStandAloneAd()`). vast-client leaves those out of the response and resolves them one at a time.
+An ad of a pod that fails before its first frame, or has no supported media (403), is replaced in its place by a stand-alone ad of the same response, if there is one (`nextStandAloneAd()`). vast-client leaves those out of the response and resolves them one at a time; `parseVAST()` only does so with `resolveAll: false`.
+
+A response without a pod whose first ad gives none goes on to its next stand-alone ad. vast-client drops failed ads, except those of a pod (`keepFailedAdPod`, marked `hasFailed`): a stand-alone ad stands in unless `fallbackOnNoAd` is `false`. `refuseAds()` takes them out, along with ads of a blocked category (205). After it refused any, the raw-XML fallback must not run: it would play them, or a stand-alone ad, without trackers.
+
+vast-client puts the companions of wrappers before the ad's own, outermost first: `companionCreativeOf()` takes the ad's, then the closest wrapper's.
 
 The player mutes an ad itself when the browser only lets it start that way (`muteForPolicy()`). That is no `mute`: nobody muted the ad. `userInteracted` does not tell, since a browser can refuse sound after a click too.
 

@@ -50,6 +50,11 @@ export class VASTTracker {
   setExpand = jest.fn();
   setFullscreen = jest.fn();
   close = jest.fn();
+  overlayViewDuration = jest.fn();
+  convertToTimecode = (seconds: number) => `${Math.round(seconds)} s`;
+  trackViewableImpression = jest.fn();
+  trackNotViewableImpression = jest.fn();
+  trackUndeterminedImpression = jest.fn();
   constructor() {
     trackerCtorMock();
     trackerInstances.push(this);
