@@ -45,6 +45,9 @@ The foundational runtime. No runtime dependencies. Every other package peer-depe
 - **An `attach()` that throws or rejects** is reported as `error` by `Core.load()`, unless the source has changed since.
 - **Leaving a source** (`src` setter, `tryNextSource()`) goes through `releaseSource()`, which also unloads the native element. Never `pause()` it instead: the `pause` event arrives later and would reach the new engine. `destroy()` leaves the element's source alone, and puts the player's sources back as `<source>` when the engine left the element empty (HLS, iframes): the page may create a player on it again.
 - **Giving back the playback lease** syncs volume, mute, rate and position to the surface, but does not seek when it is already there: Firefox would report the end of ended content a second time.
+- **A speed set while another owner has the playback lease** is not read back from the surface, which still has the old one, or a volume change would drop it.
+- **`isLive` from an infinite duration ends with a finite one** (a live event that is over). One set by the engine is the engine's to clear: hls.js and YouTube report finite durations for live streams.
+- **`DefaultMediaEngine` emits `texttrack:listchange`** for tracks the browser adds or removes: with native HLS they come after `loadedmetadata`.
 - **`readyPromise`** answers for the current load only. A pending one is kept across sources; a settled one is replaced by the next load, and by an `error` after a successful load. `destroy()` rejects it.
 - **`seeked`** restores the state from before `seeking`, unless something newer was reported meanwhile: WebKit and iframe engines send no `playing` after a seek. `seeking` while loading is ignored, or a start position would make `whenReady()` resolve early.
 - **WebKit sometimes sends no `seeked` when `loop` starts the media over.** The clock moving on ends the seek then; without that, the loader stays over the playing video.

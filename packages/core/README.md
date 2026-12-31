@@ -95,7 +95,7 @@ Pass options as the second argument to `new Core(...)`:
 | `config`           | `PlayerConfig`        | The resolved configuration for this instance                                   |
 | `events`           | `EventBus`            | The internal event bus (use `core.on(...)` for most cases)                     |
 | `state`            | `StateManager`        | Current playback state (`'idle'`, `'loading'`, `'playing'`, `'paused'`, etc.)  |
-| `isLive`           | `boolean`             | `true` when `duration` is `Infinity` or the engine signals a live stream       |
+| `isLive`           | `boolean`             | `true` while `duration` is `Infinity` or the engine signals a live stream      |
 | `src`              | `string \| undefined` | Get or set the active media URL. An empty value unloads the media              |
 | `volume`           | `number`              | Current volume (`0`–`1`)                                                       |
 | `muted`            | `boolean`             | Whether the player is currently muted                                          |

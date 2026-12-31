@@ -23,6 +23,7 @@ export class DefaultMediaEngine extends BaseMediaEngine {
 
     this.bindSurfaceEvents(surface, ctx.events);
     this.bindCommands(ctx);
+    this.bindTrackList(ctx);
 
     this.commands.push(
       ctx.events.on('cmd:startLoad', () => {
@@ -40,6 +41,17 @@ export class DefaultMediaEngine extends BaseMediaEngine {
         }
       })
     );
+  }
+
+  /** Browsers list the tracks inside a stream (native HLS) after the metadata. */
+  private bindTrackList({ media, events }: MediaEngineContext): void {
+    const tracks = media.textTracks as TextTrackList | undefined;
+    if (!tracks?.addEventListener) return;
+    const notify = () => events.emit('texttrack:listchange');
+    for (const type of ['addtrack', 'removetrack']) {
+      tracks.addEventListener(type, notify);
+      this.commands.push(() => tracks.removeEventListener(type, notify));
+    }
   }
 
   detach(_ctx?: MediaEngineContext): void {

@@ -43,6 +43,8 @@ export class Core {
   private _currentTime = 0;
   private _muted = false;
   private _duration = 0;
+  /** `isLive` comes from an infinite duration, not from the engine. */
+  private liveByDuration = false;
   private detectedSources?: MediaSource[];
   private activeEngine?: MediaEnginePlugin;
   private playerContext: MediaEngineContext | null = null;
@@ -235,6 +237,7 @@ export class Core {
     const wasPlaying = !this._src && !this.playerContext && !this.media.paused && !this.media.ended;
 
     this.isLive = false;
+    this.liveByDuration = false;
     this.emit('cmd:startLoad');
     this.createReadyPromise();
 
@@ -712,7 +715,14 @@ export class Core {
       try {
         const d = this.config.duration || this.activeSurface.duration;
         this._duration = d;
-        if (d === Infinity) this.isLive = true;
+        if (d === Infinity) {
+          this.isLive = true;
+          this.liveByDuration = true;
+        } else if (this.liveByDuration && Number.isFinite(d)) {
+          // The live event is over, and can be played from its start.
+          this.isLive = false;
+          this.liveByDuration = false;
+        }
       } catch {
         // ignore
       }
@@ -726,6 +736,10 @@ export class Core {
       } catch {
         // ignore
       }
+
+      // The engine holds back a speed set meanwhile, so the media still has the old one.
+      const owner = this.leases.owner('playback');
+      if (owner && owner !== this.activeEngine?.name) return;
 
       try {
         const r = this.activeSurface.playbackRate;

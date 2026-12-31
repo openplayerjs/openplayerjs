@@ -186,3 +186,35 @@ describe('DefaultMediaEngine – cmd:startLoad guard branches', () => {
     player.destroy();
   });
 });
+
+describe('DefaultMediaEngine – tracks inside the stream', () => {
+  const setup = async () => {
+    const media = document.createElement('video');
+    media.src = 'https://example.com/stream.m3u8';
+    const tracks = new EventTarget();
+    Object.defineProperty(media, 'textTracks', { value: tracks, configurable: true });
+    jest.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('maybe');
+    const player = new Core(media, { plugins: [] });
+    await Promise.resolve();
+    const onChange = jest.fn();
+    player.on('texttrack:listchange', onChange);
+    return { player, tracks, onChange };
+  };
+
+  afterEach(() => jest.restoreAllMocks());
+
+  test.each(['addtrack', 'removetrack'])('%s is reported as texttrack:listchange', async (type) => {
+    const { player, tracks, onChange } = await setup();
+    tracks.dispatchEvent(new Event(type));
+    expect(onChange).toHaveBeenCalledTimes(1);
+    player.destroy();
+  });
+
+  test('nothing is reported once the engine is detached', async () => {
+    const { player, tracks, onChange } = await setup();
+    player.src = '';
+    tracks.dispatchEvent(new Event('addtrack'));
+    expect(onChange).not.toHaveBeenCalled();
+    player.destroy();
+  });
+});
