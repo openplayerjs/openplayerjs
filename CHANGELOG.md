@@ -1,5 +1,218 @@
 # Changelog
 
+## [3.8.0](https://github.com/openplayerjs/openplayerjs/releases/tag/v3.8.0) (2026-12-31)
+
+_December 31, 2026_
+
+### `@openplayerjs/core@3.8.0`
+
+#### Breaking Changes
+
+- **[core]** report blocked playback, isolate plugin errors and fix early readiness ([#788](https://github.com/openplayerjs/openplayerjs/pull/788)) @rafa8626
+  - **Breaking:** play() resolves once playback starts instead of when the metadata is known, and rejects with NotAllowedError when the browser blocks it. Errors thrown by listeners and plugins go to window.onerror instead of the caller of emit(), registerPlugin() or the constructor. Setting src to an empty value unloads the media and emits source:set with an empty string.
+  - play() rejects when the browser blocks it or the provider throws
+  - whenReady() no longer resolves on a waiting or pause before the metadata
+  - errors in listeners, setup() and onEvent() no longer interrupt the player
+  - onEvent() hears every event on the bus, media events included
+  - determineAutoplaySupport() answers with preload="none"
+  - iframe engines stay ended when the provider reports the pause sent at the end, and a seek that throws no longer leaves them seeking
+  - &lt;source> elements without a URL are skipped
+  - an empty src unloads the media
+  - destroy() runs once
+  - isMobile() recognizes iPads that ask for desktop websites
+
+#### Features
+
+- **[core]** send the loading events of the media element ([#789](https://github.com/openplayerjs/openplayerjs/pull/789)) @rafa8626
+- **[core,player,youtube]** show what YouTube has loaded, offer only its speeds, and shuffle playlists ([#789](https://github.com/openplayerjs/openplayerjs/pull/789)) @rafa8626
+- **[core,player,hls,ads]** keep a pause made while media or an ad loads ([#788](https://github.com/openplayerjs/openplayerjs/pull/788)) @rafa8626
+  - an ad paused while it loads starts paused, without an impression until it is played; without an ad, the content stays paused
+  - a pause before HLS media is attached calls autoplay off
+  - iframe engines report `paused` as false right after play(), so a second click while the provider loads pauses
+  - setPlaybackHold() and getPlaybackHold() in core tell the UI whether media that a plugin holds is to play
+
+#### Bug Fixes
+
+- **[core]** end isLive with the event, list tracks of native HLS and keep a speed set during an ad ([#793](https://github.com/openplayerjs/openplayerjs/pull/793)) @rafa8626
+  - isLive goes back to false when an infinite duration becomes finite, as when a live event played by the browser's own HLS is over
+  - the native engine emits texttrack:listchange for tracks that the browser adds or removes, so that subtitles inside a stream bring up the captions button
+  - a speed set while an ad has the playback lease is no longer dropped by a volume change
+- **[core]** apply startTime to a source set on the player ([#793](https://github.com/openplayerjs/openplayerjs/pull/793)) @rafa8626
+- **[core]** follow HTML media rules for sources, values and iframe seeks ([#789](https://github.com/openplayerjs/openplayerjs/pull/789)) @rafa8626
+- **[core,player]** honor an early pause and follow HTML media rules for iframe seeks ([#789](https://github.com/openplayerjs/openplayerjs/pull/789)) @rafa8626
+  - pause() before anything has loaded calls autoplay off, also the muted one of the UI
+  - destroy() gives the autoplay attribute back
+  - iframe engines: a seek while paused sends no waiting or second pause, a seek back from the end stays paused, and a speed set while paused is read back
+- **[core]** retry a failed file on play, keep media playing on takeover and restore sources on destroy ([#788](https://github.com/openplayerjs/openplayerjs/pull/788)) @rafa8626
+  - play() after a media error loads the source again
+  - a &lt;video> that already plays goes on playing when a player is created on it
+  - destroy() puts the player's sources back when the engine left the element empty, so that the page can create a player on it again
+  - giving back the playback lease no longer seeks when the position is unchanged: Firefox reported the end of ended content twice
+  - a loop in WebKit that sends no `seeked` no longer stays seeking
+  - a late `loadstart` of the media no longer replaces the error state
+
+### `@openplayerjs/player@3.8.0`
+
+#### Features
+
+- **[core,player,youtube]** show what YouTube has loaded, offer only its speeds, and shuffle playlists ([#789](https://github.com/openplayerjs/openplayerjs/pull/789)) @rafa8626
+- **[core,player,hls,ads]** keep a pause made while media or an ad loads ([#788](https://github.com/openplayerjs/openplayerjs/pull/788)) @rafa8626
+  - an ad paused while it loads starts paused, without an impression until it is played; without an ad, the content stays paused
+  - a pause before HLS media is attached calls autoplay off
+  - iframe engines report `paused` as false right after play(), so a second click while the provider loads pauses
+  - setPlaybackHold() and getPlaybackHold() in core tell the UI whether media that a plugin holds is to play
+
+#### Bug Fixes
+
+- **[core,player]** honor an early pause and follow HTML media rules for iframe seeks ([#789](https://github.com/openplayerjs/openplayerjs/pull/789)) @rafa8626
+  - pause() before anything has loaded calls autoplay off, also the muted one of the UI
+  - destroy() gives the autoplay attribute back
+  - iframe engines: a seek while paused sends no waiting or second pause, a seek back from the end stays paused, and a speed set while paused is read back
+- **[player]** fix autoplay sound, source changes, keyboard focus and fullscreen events ([#788](https://github.com/openplayerjs/openplayerjs/pull/788)) @rafa8626
+  - autoplay gets its sound back where the browser allows it, and also when even muted playback is blocked, so that pressing Play is not silent
+  - a new or cleared source brings back the center button and the control bar, ends the loader and resets the times
+  - starting playback from the center button keeps focus in the player
+  - Home and End on the volume slider set the volume instead of seeking
+  - arrows, Home and End move through the open settings menu, whose choices are now `menuitemradio`
+  - ad progress no longer dispatches `fullscreenchange` on the document, and a page that is itself in fullscreen no longer resizes the player
+  - the captions button hides when the caption provider has no tracks
+  - a play control added during playback offers to pause
+  - a settings control destroyed with its menu open can be used again
+  - the progress bar shows for ads over streams that were live from the start
+  - numeric strings in `width` and `height` are pixels
+  - pause() and addElement() before init() say what went wrong
+- **[player]** offer to play after a failure and keep the menu and buttons inside small players ([#788](https://github.com/openplayerjs/openplayerjs/pull/788)) @rafa8626
+  - the play buttons, controls and loader reflect a source that failed, a player created on media that plays, and content that ended before a post-roll
+  - a press on a control that is released over the video no longer toggles playback
+  - the settings menu scrolls instead of reaching out of the player, and the volume slider gives way in a narrow one
+  - destroy() in fullscreen takes op-fullscreen__on off the page
+
+### `@openplayerjs/hls@3.8.0`
+
+#### Features
+
+- **[core,player,hls,ads]** keep a pause made while media or an ad loads ([#788](https://github.com/openplayerjs/openplayerjs/pull/788)) @rafa8626
+  - an ad paused while it loads starts paused, without an impression until it is played; without an ad, the content stays paused
+  - a pause before HLS media is attached calls autoplay off
+  - iframe engines report `paused` as false right after play(), so a second click while the provider loads pauses
+  - setPlaybackHold() and getPlaybackHold() in core tell the UI whether media that a plugin holds is to play
+
+#### Bug Fixes
+
+- **[hls]** recover from seeks that WebKit never finishes ([#793](https://github.com/openplayerjs/openplayerjs/pull/793)) @rafa8626
+- **[hls]** start at the time of a media fragment in the source ([#789](https://github.com/openplayerjs/openplayerjs/pull/789)) @rafa8626
+- **[hls]** pause a stream at the end of its media fragment ([#789](https://github.com/openplayerjs/openplayerjs/pull/789)) @rafa8626
+- **[hls]** resume after a network failure and play interstitials with preload="none" in WebKit ([#788](https://github.com/openplayerjs/openplayerjs/pull/788)) @rafa8626
+  - after a fatal network error, play() loads again from where it stopped, and so does the player by itself, once, when it runs out of buffer
+  - seek events left over from before the load no longer keep hls.js from starting its interstitial schedule, nor load despite preload="none"
+  - live streams are shown as live before they play
+
+#### Tests
+
+- **[hls,youtube]** remove two timing races that fail the WebKit e2e run ([#793](https://github.com/openplayerjs/openplayerjs/pull/793)) @rafa8626
+
+### `@openplayerjs/ads@3.8.0`
+
+#### Breaking Changes
+
+- **[ads]** keep the end of an ad apart from the end of the content ([#788](https://github.com/openplayerjs/openplayerjs/pull/788)) @rafa8626
+  - **Breaking:** a linear ad no longer emits `ended` on the player's event bus when it finishes or is skipped, so `ended` means that the content ended. Use `ads:ad:end` for the end of an ad and `ads:break:end` for the end of a break. To run something after a post-roll, listen to `ads:break:end` with the kind `postroll`: `ended` now comes only once, before the post-roll. An ad that is skipped or fails after its first frame emits `pause`.
+  - after a post-roll the player state is `ended` again
+  - content that ends while a mid-roll loads or plays no longer starts over, and still gets its post-roll
+  - playAds() on ended content no longer starts it over
+  - content replayed while its post-roll loads goes on afterwards
+  - an ad the viewer paused stays paused on return to the tab
+  - a deferred VMAP loads with interceptPlayForPreroll: false, and clearing the source no longer requests it
+  - ad tag hooks that never settle time out after adRequestTimeout
+  - the ad-blocker fallback reports whether its ad really played
+  - one non-linear ad is shown per creative, and only one the player can display
+  - pod ads keep document order when sequence numbers are equal or missing
+  - HLS ads are recognised by MIME type when the URL has no .m3u8
+  - ad captions are recognised by fileType and by .vtt URLs with a query
+  - a percentage skip offset can't be used before the duration is known
+  - SSAI breaks are followed again after a source change in the middle of a seek
+
+#### Features
+
+- **[ads]** track stand-alone ads, and support viewability, blocked categories and overlay view time ([#789](https://github.com/openplayerjs/openplayerjs/pull/789)) @rafa8626
+  - a stand-alone ad after an empty one plays with its trackers
+  - the companion closest to the ad is shown, not the outermost wrapper's
+  - VAST given as text no longer plays the stand-alone ad after the pod
+  - a VMAP break for non-linear ads takes no linear one (201)
+  - fallbackOnNoAd is followed for the wrappers of a pod
+- **[ads]** fill in more request macros, add companion slots, and report what could not run ([#789](https://github.com/openplayerjs/openplayerjs/pull/789)) @rafa8626
+  - Verification scripts OMID cannot run are reported with reason 2: no answer from its service, another framework, or no JavaScript. The script is found beside other resources, and one made for browsers comes first.
+  - 409 when an interactive creative never starts, sent once the media has ended.
+  - Companion errors 601, 603 and 604, alternative text, and the companionSlots option.
+  - expand and collapse of non-linear ads are tracked, and the end of the break waits for them to be gone.
+- **[ads]** add end-cards, best-fitting companions, scaling and OMID for non-linear ads ([#789](https://github.com/openplayerjs/openplayerjs/pull/789)) @rafa8626
+- **[core,player,hls,ads]** keep a pause made while media or an ad loads ([#788](https://github.com/openplayerjs/openplayerjs/pull/788)) @rafa8626
+  - an ad paused while it loads starts paused, without an impression until it is played; without an ad, the content stays paused
+  - a pause before HLS media is attached calls autoplay off
+  - iframe engines report `paused` as false right after play(), so a second click while the provider loads pauses
+  - setPlaybackHold() and getPlaybackHold() in core tell the UI whether media that a plugin holds is to play
+
+#### Bug Fixes
+
+- **[ads]** follow VAST 4.3 and VMAP 1.0 for breaks, requests, tracking and icons ([#789](https://github.com/openplayerjs/openplayerjs/pull/789)) @rafa8626
+- **[ads]** follow VAST 4.3 and VMAP 1.0 for errors, stand-alone ads, companions and icons ([#789](https://github.com/openplayerjs/openplayerjs/pull/789)) @rafa8626
+  - VMAP error trackers get [ERROR_CODE] and [ERROR_MESSAGE], also when other ads of the break played
+  - VMAP breaks at zero are pre-rolls
+  - a stand-alone ad replaces an ad of a pod that failed
+  - an ad whose required companions cannot be shown does not play (602)
+  - icons are requested when due, and do not overlap
+  - verificationNotExecuted is sent for non-linear ads
+  - an ad muted by the player itself is not reported as muted
+- **[ads]** replace pod ads without supported media and report every error to VMAP ([#789](https://github.com/openplayerjs/openplayerjs/pull/789)) @rafa8626
+  - a stand-alone ad takes the place of an ad of a pod that has no supported media (403)
+  - VMAP error trackers are sent for each error of a break, with the code its VAST ad got
+- **[ads]** keep a pause made just as a held SIMID ad's media ends ([#788](https://github.com/openplayerjs/openplayerjs/pull/788)) @rafa8626
+
+#### Tests
+
+- **[repo,ads]** mute the HLS audio test for CI and cover icon placement and VMAP repeats ([#789](https://github.com/openplayerjs/openplayerjs/pull/789)) @rafa8626
+
+### `@openplayerjs/youtube@3.8.0`
+
+#### Features
+
+- **[youtube]** pass on the languages a link asks for ([#789](https://github.com/openplayerjs/openplayerjs/pull/789)) @rafa8626
+- **[youtube]** add playlists behind an option, and tell YouTube the origin of the page ([#789](https://github.com/openplayerjs/openplayerjs/pull/789)) @rafa8626
+- **[core,player,youtube]** show what YouTube has loaded, offer only its speeds, and shuffle playlists ([#789](https://github.com/openplayerjs/openplayerjs/pull/789)) @rafa8626
+
+#### Bug Fixes
+
+- **[youtube]** start at the time in the link and support loop ([#789](https://github.com/openplayerjs/openplayerjs/pull/789)) @rafa8626
+- **[youtube]** support the end of embed links and settle play() with what YouTube does ([#789](https://github.com/openplayerjs/openplayerjs/pull/789)) @rafa8626
+- **[youtube]** report no pause when a video plays again after its end ([#789](https://github.com/openplayerjs/openplayerjs/pull/789)) @rafa8626
+
+#### Tests
+
+- **[hls,youtube]** remove two timing races that fail the WebKit e2e run ([#793](https://github.com/openplayerjs/openplayerjs/pull/793)) @rafa8626
+
+### General
+
+#### Documentation
+
+- **[repo]** update the spec checklist ([#789](https://github.com/openplayerjs/openplayerjs/pull/789)) @rafa8626
+
+#### Chores
+
+- **[deps]** auto-resolve dependency-audit findings ([#793](https://github.com/openplayerjs/openplayerjs/pull/793)) @rafa8626
+  - ws 8.23.2 → 8.23.4 (https://github.com/advisories/GHSA-8862-65x6-997w) via 'ws@>=8.0.0 <8.23.4': 8.23.4
+  - ws 8.23.2 → 8.23.4 (https://github.com/advisories/GHSA-25qv-j4h4-x525) via 'ws@>=8.0.0 <8.23.4': 8.23.4
+- **[deps]** override ws to 8.23.2 to fix two high advisories ([#789](https://github.com/openplayerjs/openplayerjs/pull/789)) @rafa8626
+- **[deps]** 7 development dependency updates ([commits](https://github.com/openplayerjs/openplayerjs/compare/%40openplayerjs%2Fyoutube%403.7.1...59105ae4b05df7221e385738e1147abcf13c935e))
+
+#### Tests
+
+- **[repo]** cover W3C media, IAB ads and YouTube IFrame API behavior in e2e ([#789](https://github.com/openplayerjs/openplayerjs/pull/789)) @rafa8626
+- **[repo]** cover more W3C media, IAB ads and YouTube IFrame API behavior in e2e ([#789](https://github.com/openplayerjs/openplayerjs/pull/789)) @rafa8626
+- **[repo]** cover YouTube replays and unsupported pod ads in e2e ([#789](https://github.com/openplayerjs/openplayerjs/pull/789)) @rafa8626
+- **[repo]** cover the remaining spec rules in e2e and add the spec checklist ([#789](https://github.com/openplayerjs/openplayerjs/pull/789)) @rafa8626
+- **[repo]** escape the JSON put into inline scripts of e2e pages ([#788](https://github.com/openplayerjs/openplayerjs/pull/788)) @rafa8626
+- **[repo]** keep e2e tests independent of audio output, browser captions and slow clicks ([#788](https://github.com/openplayerjs/openplayerjs/pull/788)) @rafa8626
+
 ## [3.7.1](https://github.com/openplayerjs/openplayerjs/releases/tag/v3.7.1) (2026-12-24)
 
 _December 24, 2026_
