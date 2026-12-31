@@ -218,3 +218,52 @@ describe('Core playback requests', () => {
     });
   });
 });
+
+describe('startTime with a source set on the player', () => {
+  const setup = (markup = '') => {
+    const media = document.createElement('video');
+    if (markup) media.src = markup;
+    const core = new Core(media, { plugins: [], startTime: 30 });
+    const seeks: number[] = [];
+    core.on('cmd:seek', (time) => seeks.push(time));
+    return { core, seeks };
+  };
+
+  test.each(['', A])('applies when it is set right after the player is created (markup: "%s")', async (markup) => {
+    const { core, seeks } = setup(markup);
+    core.src = B;
+    expect(core.currentTime).toBe(30);
+    await flush();
+    expect(seeks).toEqual([30]);
+  });
+
+  test('applies when it is set later, or changed before it has loaded', async () => {
+    const { core, seeks } = setup();
+    await flush();
+    core.src = A;
+    core.src = B;
+    await flush();
+    expect(seeks).toEqual([30]);
+  });
+
+  test('does not apply to the sources after the first', async () => {
+    const { core, seeks } = setup();
+    core.src = A;
+    await flush();
+    core.src = B;
+    await flush();
+    core.src = '';
+    core.src = A;
+    await flush();
+    expect(core.currentTime).toBe(0);
+    expect(seeks).toEqual([30]);
+  });
+
+  test('the position of what the page was playing is not carried over', async () => {
+    const media = document.createElement('video');
+    Object.defineProperty(media, 'currentTime', { value: 50, writable: true, configurable: true });
+    const core = new Core(media, { plugins: [] });
+    core.src = B;
+    expect(core.currentTime).toBe(0);
+  });
+});

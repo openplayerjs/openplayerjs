@@ -45,6 +45,8 @@ export class Core {
   private _duration = 0;
   /** `isLive` comes from an infinite duration, not from the engine. */
   private liveByDuration = false;
+  /** `startTime` is still to be applied: it is for the first source that an engine gets. */
+  private startTimePending = true;
   private detectedSources?: MediaSource[];
   private activeEngine?: MediaEnginePlugin;
   private playerContext: MediaEngineContext | null = null;
@@ -165,7 +167,7 @@ export class Core {
     if (this.media.srcObject) this.media.srcObject = null;
     this.isLive = false;
     this.state.transition('idle');
-    this._currentTime = 0;
+    this._currentTime = (this.startTimePending && this.config.startTime) || 0;
     this._duration = this.config.duration || NaN;
     this.playRequested = false;
     // A pending promise is kept, so that whoever awaits it is answered by the new source.
@@ -252,6 +254,7 @@ export class Core {
 
     const ctx = this.createPlayerContext(activeSource);
     this.playerContext = ctx;
+    this.startTimePending = false;
 
     this.activeEngine?.detach?.(ctx);
     this.activeEngine = engine;

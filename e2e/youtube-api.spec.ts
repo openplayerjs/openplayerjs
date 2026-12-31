@@ -565,3 +565,17 @@ test.describe('YouTube — the speed menu', () => {
     await expect(page.locator(`button${settings}`)).toBeHidden();
   });
 });
+
+test('startTime applies to a video set on the player, and not to the next', async ({ page }) => {
+  await serveYouTube(page);
+  await open(page, wrap(''), { startTime: 10 });
+  await withCore(page, (c, src) => void (c.src = src), `https://youtu.be/${ID}`);
+  await ready(page);
+  await play(page);
+  expect(await coreTime(page)).toBeGreaterThan(9.9);
+
+  await withCore(page, (c) => void (c.src = 'https://youtu.be/aaaaaaaaaaa'));
+  await ready(page);
+  await play(page);
+  expect(await coreTime(page)).toBeLessThan(9);
+});

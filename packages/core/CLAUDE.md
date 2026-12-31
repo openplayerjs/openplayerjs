@@ -36,6 +36,7 @@ The foundational runtime. No runtime dependencies. Every other package peer-depe
 - **`waiting` and `pause` while `loading` do not change the state**: browsers send them for a `play()` before the metadata, and `whenReady()` would resolve early.
 - **Plugin and listener errors are contained**: `EventBus.emit()`, `setup()` and `onEvent()` pass them to `reportFailure()`. Never rely on an exception leaving `emit()`.
 - **`onEvent()` hears everything on the bus**, through the `afterEmit` callback that `Core` gives its `EventBus`. Emitting with `core.emit()` or `events.emit()` makes no difference.
+- **`startTime` is for the first source an engine gets**, from the markup or set as `src`. Sources after that start at 0.
 - **An empty `src`** unloads the source and emits `source:set` with `''`. Before anything has been loaded or set it does nothing, so that the markup still loads.
 - **`pause()` always counts.** While loading it must reach the engine, to call off a pending `play()`. When `idle` no engine is there yet, and it turns the element's `autoplay` off, as with native media.
 - **The page's `autoplay` attribute** is turned off (`takeAutoplay()`) when core starts playback itself, and `destroy()` puts it back for the next player on the element. It calls `media.pause()` first, or the browser would start the element by itself.
