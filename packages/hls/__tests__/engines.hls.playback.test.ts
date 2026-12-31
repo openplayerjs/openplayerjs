@@ -374,6 +374,85 @@ describe('HlsMediaEngine: a clock that never starts (WebKit)', () => {
   });
 });
 
+describe('HlsMediaEngine: a seek that never ends (WebKit)', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  /** A `<video>` whose seeks stay pending until `finish()`. */
+  const setup = (readyState = 4) => {
+    const ctx = createTestMediaEngineContext();
+    const media = ctx.media;
+    const seeks: number[] = [];
+    let position = 0;
+    const set = (key: string, value: unknown) => Object.defineProperty(media, key, { value, configurable: true });
+    set('readyState', readyState);
+    set('seeking', false);
+    const engine = new HlsMediaEngine();
+    engine.attach(ctx);
+    Object.defineProperty(media, 'currentTime', {
+      get: () => position,
+      set: (t: number) => {
+        position = t;
+        seeks.push(t);
+        set('seeking', true);
+        media.dispatchEvent(new Event('seeking'));
+      },
+      configurable: true,
+    });
+    const finish = () => {
+      set('seeking', false);
+      media.dispatchEvent(new Event('seeked'));
+    };
+    return { engine, ctx, media, seeks, set, finish };
+  };
+
+  test('is moved a little further, until it is done', () => {
+    const t = setup();
+    t.media.currentTime = 5;
+    jest.advanceTimersByTime(999);
+    expect(t.seeks).toEqual([5]);
+    jest.advanceTimersByTime(1);
+    expect(t.seeks).toEqual([5, 5.001]);
+    t.finish();
+    jest.advanceTimersByTime(60_000);
+    expect(t.seeks).toHaveLength(2);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  test('gives up after a few tries, and tries again for the next seek once one is done', () => {
+    const t = setup();
+    t.media.currentTime = 5;
+    jest.advanceTimersByTime(60_000);
+    expect(t.seeks).toHaveLength(5);
+    expect(jest.getTimerCount()).toBe(0);
+    t.finish();
+    t.media.currentTime = 8;
+    jest.advanceTimersByTime(1000);
+    expect(t.seeks.slice(5)).toEqual([8, 8.001]);
+  });
+
+  test('waits for the data of the position first', () => {
+    const t = setup(1);
+    t.media.currentTime = 5;
+    jest.advanceTimersByTime(10_000);
+    expect(t.seeks).toEqual([5]);
+    t.set('readyState', 4);
+    jest.advanceTimersByTime(1000);
+    expect(t.seeks).toEqual([5, 5.001]);
+  });
+
+  test('is left alone when it ends in time, or the source is detached', () => {
+    const t = setup();
+    t.media.currentTime = 5;
+    t.finish();
+    jest.advanceTimersByTime(10_000);
+    t.media.currentTime = 8;
+    t.engine.detach(t.ctx);
+    jest.advanceTimersByTime(10_000);
+    expect(t.seeks).toEqual([5, 8]);
+  });
+});
+
 describe('HlsMediaEngine: live state before any media', () => {
   const level = (live: boolean) => ({ details: { live } });
 
