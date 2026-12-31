@@ -43,6 +43,10 @@ export class Core {
   private _currentTime = 0;
   private _muted = false;
   private _duration = 0;
+  /** `isLive` comes from an infinite duration, not from the engine. */
+  private liveByDuration = false;
+  /** `startTime` is still to be applied: it is for the first source that an engine gets. */
+  private startTimePending = true;
   private detectedSources?: MediaSource[];
   private activeEngine?: MediaEnginePlugin;
   private playerContext: MediaEngineContext | null = null;
@@ -163,7 +167,7 @@ export class Core {
     if (this.media.srcObject) this.media.srcObject = null;
     this.isLive = false;
     this.state.transition('idle');
-    this._currentTime = 0;
+    this._currentTime = (this.startTimePending && this.config.startTime) || 0;
     this._duration = this.config.duration || NaN;
     this.playRequested = false;
     // A pending promise is kept, so that whoever awaits it is answered by the new source.
@@ -235,6 +239,7 @@ export class Core {
     const wasPlaying = !this._src && !this.playerContext && !this.media.paused && !this.media.ended;
 
     this.isLive = false;
+    this.liveByDuration = false;
     this.emit('cmd:startLoad');
     this.createReadyPromise();
 
@@ -249,6 +254,7 @@ export class Core {
 
     const ctx = this.createPlayerContext(activeSource);
     this.playerContext = ctx;
+    this.startTimePending = false;
 
     this.activeEngine?.detach?.(ctx);
     this.activeEngine = engine;
@@ -712,7 +718,14 @@ export class Core {
       try {
         const d = this.config.duration || this.activeSurface.duration;
         this._duration = d;
-        if (d === Infinity) this.isLive = true;
+        if (d === Infinity) {
+          this.isLive = true;
+          this.liveByDuration = true;
+        } else if (this.liveByDuration && Number.isFinite(d)) {
+          // The live event is over, and can be played from its start.
+          this.isLive = false;
+          this.liveByDuration = false;
+        }
       } catch {
         // ignore
       }
@@ -726,6 +739,10 @@ export class Core {
       } catch {
         // ignore
       }
+
+      // The engine holds back a speed set meanwhile, so the media still has the old one.
+      const owner = this.leases.owner('playback');
+      if (owner && owner !== this.activeEngine?.name) return;
 
       try {
         const r = this.activeSurface.playbackRate;

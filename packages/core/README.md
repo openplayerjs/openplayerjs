@@ -77,7 +77,7 @@ Pass options as the second argument to `new Core(...)`:
 | Option              | Type             | Default | Description                                                                                                                                                                   |
 | ------------------- | ---------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `plugins`           | `PlayerPlugin[]` | `[]`    | Plugins and engines to activate at startup                                                                                                                                    |
-| `startTime`         | `number`         | `0`     | Initial playback position in seconds                                                                                                                                          |
+| `startTime`         | `number`         | `0`     | Initial playback position in seconds, for the first source that is loaded                                                                                                                                          |
 | `startVolume`       | `number`         | `1`     | Initial volume from `0` to `1`                                                                                                                                                |
 | `startPlaybackRate` | `number`         | `1`     | Initial playback speed (`1` = normal, `2` = double, `0.5` = half)                                                                                                             |
 | `duration`          | `number`         | `0`     | Override the detected duration. Use `Infinity` for live streams                                                                                                               |
@@ -95,7 +95,7 @@ Pass options as the second argument to `new Core(...)`:
 | `config`           | `PlayerConfig`        | The resolved configuration for this instance                                   |
 | `events`           | `EventBus`            | The internal event bus (use `core.on(...)` for most cases)                     |
 | `state`            | `StateManager`        | Current playback state (`'idle'`, `'loading'`, `'playing'`, `'paused'`, etc.)  |
-| `isLive`           | `boolean`             | `true` when `duration` is `Infinity` or the engine signals a live stream       |
+| `isLive`           | `boolean`             | `true` while `duration` is `Infinity` or the engine signals a live stream      |
 | `src`              | `string \| undefined` | Get or set the active media URL. An empty value unloads the media              |
 | `volume`           | `number`              | Current volume (`0`–`1`)                                                       |
 | `muted`            | `boolean`             | Whether the player is currently muted                                          |

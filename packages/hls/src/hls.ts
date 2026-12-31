@@ -28,6 +28,10 @@ const HLS_MIME_TYPES = new Set([
 /** How often a `<video>` that says it is playing is checked for a frozen clock, and how many times. */
 const FROZEN_CLOCK_CHECK_MS = 500;
 const FROZEN_CLOCK_CHECKS = 4;
+/** How long a seek may take once its data is there, how far it is then moved, and how many times. */
+const STUCK_SEEK_MS = 1000;
+const STUCK_SEEK_NUDGE_S = 0.001;
+const STUCK_SEEK_NUDGES = 4;
 /** How long the content may take to be back after a post-roll before `ended` is reported anyway. */
 const POSTROLL_SETTLE_MS = 1000;
 
@@ -247,6 +251,33 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
   }
 
   private frozenClockTimer?: ReturnType<typeof setTimeout>;
+
+  /**
+   * WebKit can leave a seek pending for good, with its data buffered, when several come before the clock has started.
+   * hls.js waits for it. Seeking a little further gets it done; the same position does not always. The `seeking` of
+   * that starts the next watch.
+   */
+  private watchStuckSeek(media: HTMLMediaElement): void {
+    clearTimeout(this.stuckSeekTimer);
+    const check = () => {
+      if (!media.seeking || this.seekNudges >= STUCK_SEEK_NUDGES) return;
+      if (media.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
+        this.seekNudges++;
+        media.currentTime += STUCK_SEEK_NUDGE_S;
+        return;
+      }
+      this.stuckSeekTimer = setTimeout(check, STUCK_SEEK_MS);
+    };
+    this.stuckSeekTimer = setTimeout(check, STUCK_SEEK_MS);
+  }
+
+  private endSeekWatch(): void {
+    clearTimeout(this.stuckSeekTimer);
+    this.seekNudges = 0;
+  }
+
+  private stuckSeekTimer?: ReturnType<typeof setTimeout>;
+  private seekNudges = 0;
 
   /**
    * HLS Interstitials played by hls.js (`enableInterstitialPlayback: true`): the ads plugin sets this to
@@ -624,6 +655,8 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
     this.addMediaListener(ctx.media, 'timeupdate', pauseAtFragmentEnd);
     this.addMediaListener(ctx.media, 'seeking', trackPosition);
     this.addMediaListener(ctx.media, 'playing', () => this.watchFrozenClock(ctx.media));
+    this.addMediaListener(ctx.media, 'seeking', () => this.watchStuckSeek(ctx.media));
+    this.addMediaListener(ctx.media, 'seeked', () => this.endSeekWatch());
     // The buffer outlasted the failure. The network may be back by now.
     this.addMediaListener(ctx.media, 'waiting', () => this.retryNetwork(ctx));
 
@@ -946,6 +979,7 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
     this.recoverSwapAudioCodecTimestamp = null;
     this.session++;
     clearTimeout(this.frozenClockTimer);
+    this.endSeekWatch();
   }
 
   private onAdapterEvent(event: string, handler: HlsEventHandler) {

@@ -527,4 +527,60 @@ describe('core/player branches', () => {
 
     document.body.removeChild(media);
   });
+
+  test('isLive ends when the duration becomes finite, as when a live event is over', async () => {
+    const media = document.createElement('video');
+    media.src = 'https://example.com/live.m3u8';
+    const p = new Core(media, { plugins: [new EngineB()] });
+    await Promise.resolve();
+
+    Object.defineProperty(media, 'duration', { value: Infinity, configurable: true });
+    p.events.emit('durationchange');
+    expect(p.isLive).toBe(true);
+
+    Object.defineProperty(media, 'duration', { value: 120, configurable: true });
+    p.events.emit('durationchange');
+    expect(p.isLive).toBe(false);
+    expect(p.duration).toBe(120);
+  });
+
+  test('isLive set by an engine stays with a finite duration', async () => {
+    const media = document.createElement('video');
+    media.src = 'https://example.com/live.m3u8';
+    const p = new Core(media, { plugins: [new EngineB()] });
+    await Promise.resolve();
+
+    // The source before this one was live by its duration.
+    Object.defineProperty(media, 'duration', { value: Infinity, configurable: true });
+    p.events.emit('durationchange');
+    p.state.transition('idle');
+    p.load();
+
+    p.isLive = true;
+    Object.defineProperty(media, 'duration', { value: 120, configurable: true });
+    p.events.emit('durationchange');
+    expect(p.isLive).toBe(true);
+  });
+
+  test('a speed set while the playback lease is taken survives a volume change, and applies afterwards', async () => {
+    const media = document.createElement('video');
+    media.src = 'https://example.com/a.mp4';
+    const p = new Core(media, { plugins: [] });
+    await Promise.resolve();
+    media.dispatchEvent(new Event('loadedmetadata'));
+
+    p.leases.acquire('playback', 'ads');
+    await Promise.resolve();
+    p.playbackRate = 2;
+    p.volume = 0.5;
+    media.dispatchEvent(new Event('volumechange'));
+    expect(p.volume).toBe(0.5);
+    expect(p.playbackRate).toBe(2);
+    expect(media.playbackRate).toBe(1);
+
+    p.leases.release('playback', 'ads');
+    await Promise.resolve();
+    expect(media.playbackRate).toBe(2);
+    expect(p.playbackRate).toBe(2);
+  });
 });

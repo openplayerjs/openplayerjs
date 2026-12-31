@@ -39,13 +39,13 @@ const play = async (page: Page) => {
   await expect.poll(() => coreTime(page)).toBeGreaterThan(from);
 };
 /** Records some events of the player from now on. */
-const record = (page: Page) =>
-  page.evaluate(() => {
+const record = (page: Page, names = ['play', 'pause', 'ended']) =>
+  page.evaluate((events) => {
     const w = window as unknown as { core: { on(e: string, cb: (p: unknown) => void): void }; seen: unknown[] };
     w.seen = [];
-    for (const name of ['play', 'pause', 'ended']) w.core.on(name, () => w.seen.push(name));
+    for (const name of events) w.core.on(name, () => w.seen.push(name));
     w.core.on('error', (e) => w.seen.push(['error', e]));
-  });
+  }, names);
 const seen = (page: Page) => page.evaluate(() => (window as unknown as { seen: unknown[] }).seen);
 
 let errors: string[] = [];
@@ -187,11 +187,12 @@ test.describe('YouTube — onStateChange', () => {
     await play(page);
     expect(await seen(page)).toEqual(['play']);
 
+    // The buffering is too short to poll for, so the events tell. A `play` from the first recording would show too.
+    await record(page, ['waiting', 'playing']);
     await page.evaluate(() => (window as unknown as YouTubeWindow).yt[0].buffer());
-    await expect.poll(() => state(page)).toBe('waiting');
+    await expect.poll(() => seen(page)).toEqual(['waiting', 'playing']);
     await expect.poll(() => state(page)).toBe('playing');
     await expectPlayingUi(page);
-    expect(await seen(page)).toEqual(['play']);
   });
 
   test('a video with the loop attribute starts over at its end', async ({ page }) => {
@@ -563,4 +564,18 @@ test.describe('YouTube — the speed menu', () => {
     await ready(page);
     await expect(page.locator(`button${settings}`)).toBeHidden();
   });
+});
+
+test('startTime applies to a video set on the player, and not to the next', async ({ page }) => {
+  await serveYouTube(page);
+  await open(page, wrap(''), { startTime: 10 });
+  await withCore(page, (c, src) => void (c.src = src), `https://youtu.be/${ID}`);
+  await ready(page);
+  await play(page);
+  expect(await coreTime(page)).toBeGreaterThan(9.9);
+
+  await withCore(page, (c) => void (c.src = 'https://youtu.be/aaaaaaaaaaa'));
+  await ready(page);
+  await play(page);
+  expect(await coreTime(page)).toBeLessThan(9);
 });

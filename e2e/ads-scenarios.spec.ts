@@ -667,3 +667,22 @@ test('Ads — captions are attached when only their type says they are VTT', asy
   await page.click(sel.play);
   await expect(page.locator(`${AD} track`)).toHaveCount(1);
 });
+
+test('Ads — a speed chosen during the ad outlasts a volume change, and applies to the content', async ({ page }) => {
+  await serveAds(page, { pre: vast({ id: 'pre', media: LONG_AD_CLIP }) });
+  await openPlayer(page, { breaks: [at('preroll', 'pre')] });
+  await page.click(sel.play);
+  await waitForAdEvent(page, 'ads:ad:start');
+  await page.evaluate(async () => {
+    const { core } = window as unknown as PlayerWindow;
+    const changed = new Promise<void>((resolve) => core.on('volumechange', () => resolve()));
+    core.playbackRate = 2;
+    core.volume = 0.4;
+    await changed;
+    core.getPlugin('ads').requestSkip();
+  });
+  await waitForAdEvent(page, 'ads:break:end');
+  await waitForContent(page, 0.3);
+  expect(await content(page)).toMatchObject({ rate: 2, volume: 0.4 });
+  expect(await page.evaluate(() => (window as unknown as PlayerWindow).core.playbackRate)).toBe(2);
+});
