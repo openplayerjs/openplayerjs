@@ -1,5 +1,15 @@
 # Changelog
 
+## [@openplayerjs/hls@3.8.1](https://github.com/openplayerjs/openplayerjs/releases/tag/@openplayerjs/hls%403.8.1) (2027-01-01)
+
+_January 1, 2027_
+
+### `@openplayerjs/hls@3.8.1`
+
+#### Bug Fixes
+
+- **[hls]** keep the SCTE-35 and ID3 cues that hls.js 1.7 loses ([#795](https://github.com/openplayerjs/openplayerjs/pull/795)) @rafa8626
+
 ## [3.8.0](https://github.com/openplayerjs/openplayerjs/releases/tag/v3.8.0) (2026-12-31)
 
 _December 31, 2026_
