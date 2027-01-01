@@ -223,6 +223,7 @@ All ad events (`ads:X`) are emitted on the **shared EventBus** (`ctx.events`) re
 - Provider/distributor advertisement segments (0x30–0x33) inside an open break are its ads (`ads:ad:start`/`ads:impression`/`ads:ad:end`); a splice_insert break, or a 0x30 break on its own, is one ad.
 - `cuechange` lists every active cue again, so an ad segment is an ad once: `adSegments` (cue id + event id) and the break's `adEvents`.
 - Finished break ids are remembered: re-entering a cue (seek back, cue re-activation) is not a new impression. `seeked` outside a break ends it as `skip`; inside, the quartiles jumped over are marked fired without being reported. Progress is ignored between `seeking` and `seeked`: browsers fire `timeupdate` at the target first, which would report skipped quartiles or complete a break the viewer seeked past. A new source drops a seek in progress without a `seeked`, so `source:set` clears that flag.
+- An IN cue usually comes before the `timeupdate` at the end of the break, so `returnFrom()` reports the quartiles reached before ending it: 100 only within `COMPLETE_SLACK_S` of the announced end (not on an early return), and none during a seek.
 - `source:set` ends open breaks (`skip`, reason `source`) and forgets finished/cancelled ids.
 - The overlay (`ads-ssai`, `canSeek: false`, countdown) is what disables the seek bar; it is removed when the last break ends and on `destroy()`.
 

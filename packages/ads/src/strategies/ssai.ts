@@ -30,6 +30,8 @@ const AD_SEGMENT_END = new Set([0x31, 0x33]);
 
 /** A seek further than this from a break's span leaves the break. */
 const SEEK_SLACK_S = 0.5;
+/** An IN cue this close to the announced end of a break ends it as played in full. */
+const COMPLETE_SLACK_S = 0.5;
 const OVERLAY_ID = 'ads-ssai';
 
 /**
@@ -95,6 +97,8 @@ export class SsaiAdStrategy implements AdSessionStrategy {
   private adSegments = new Set<string>();
   private cleanups: (() => void)[] = [];
   private overlayShown = false;
+  /** Between `seeking` and `seeked`. */
+  private seeking = false;
   private beacons?: SsaiBeaconTracker;
 
   init(ctx: PluginContext, config: AdsPluginConfig): void {
@@ -127,9 +131,8 @@ export class SsaiAdStrategy implements AdSessionStrategy {
 
     // Browsers fire timeupdate at the seek target before seeked; progress waits for seeked,
     // which decides whether the seek left the break or jumped quartiles.
-    let seeking = false;
     const onSeeking = () => {
-      seeking = true;
+      this.seeking = true;
       this.beacons?.onSeeking();
     };
     media.addEventListener('seeking', onSeeking);
@@ -137,7 +140,7 @@ export class SsaiAdStrategy implements AdSessionStrategy {
 
     const onTimeUpdate = () => {
       this.beacons?.onTimeUpdate(media.currentTime);
-      if (!seeking) this.checkProgress(media.currentTime);
+      if (!this.seeking) this.checkProgress(media.currentTime);
     };
     media.addEventListener('timeupdate', onTimeUpdate);
     this.cleanups.push(() => media.removeEventListener('timeupdate', onTimeUpdate));
@@ -147,7 +150,7 @@ export class SsaiAdStrategy implements AdSessionStrategy {
     this.cleanups.push(() => media.removeEventListener('playing', onPlaying));
 
     const onSeeked = () => {
-      seeking = false;
+      this.seeking = false;
       this.beacons?.onSeeked(media.currentTime);
       this.onSeeked(media.currentTime);
     };
@@ -158,7 +161,7 @@ export class SsaiAdStrategy implements AdSessionStrategy {
       ctx.on('source:set', (src) => {
         this.beacons?.load(src);
         // A seek in progress is dropped with the old source, without a `seeked`.
-        seeking = false;
+        this.seeking = false;
         for (const id of [...this.activeBreaks.keys()]) this.endBreak(id, 'source');
         this.finishedBreaks.clear();
         this.cancelledEvents.clear();
@@ -176,6 +179,7 @@ export class SsaiAdStrategy implements AdSessionStrategy {
     this.finishedBreaks.clear();
     this.cancelledEvents.clear();
     this.adSegments.clear();
+    this.seeking = false;
     this.hideOverlay();
   }
 
@@ -357,14 +361,21 @@ export class SsaiAdStrategy implements AdSessionStrategy {
   /** Ends the break an IN cue closes: by event id, else by cue id, else by segmentation type. */
   private endMatching(id: string | undefined, eventId?: number, typeId?: number): void {
     for (const b of this.activeBreaks.values()) {
-      if (eventId !== undefined && b.eventId === eventId) return this.endBreak(b.id, 'complete');
+      if (eventId !== undefined && b.eventId === eventId) return this.returnFrom(b);
     }
-    if (id !== undefined && this.activeBreaks.has(id)) return this.endBreak(id, 'complete');
+    const byId = id !== undefined && this.activeBreaks.get(id);
+    if (byId) return this.returnFrom(byId);
     if (typeId !== undefined) {
       for (const b of [...this.activeBreaks.values()].reverse()) {
-        if (b.typeId === typeId - 1) return this.endBreak(b.id, 'complete');
+        if (b.typeId === typeId - 1) return this.returnFrom(b);
       }
     }
+  }
+
+  /** An IN cue usually comes before the `timeupdate` that would report the last quartiles. */
+  private returnFrom(brk: SsaiBreak): void {
+    if (!this.seeking) this.reportQuartiles(brk, this.ctx.core.media.currentTime, COMPLETE_SLACK_S);
+    this.endBreak(brk.id, 'complete');
   }
 
   private cancel(eventId: number | undefined): void {
@@ -408,16 +419,21 @@ export class SsaiAdStrategy implements AdSessionStrategy {
       });
       this.showOverlay(brk, currentTime);
 
-      const pct = (elapsed / brk.durationSec) * 100;
-      for (const q of [25, 50, 75, 100] as const) {
-        if (pct >= q && !brk.firedQuartiles.has(q)) {
-          brk.firedQuartiles.add(q);
-          this.ctx.events.emit('ads:quartile', { breakId: brk.id, quartile: q });
-          this.sink({ type: 'quartile', breakId: brk.id, elapsedSec: elapsed, metadata: { quartile: q } });
-        }
-      }
+      this.reportQuartiles(brk, currentTime);
+      if (elapsed >= brk.durationSec) this.endBreak(brk.id, 'complete');
+    }
+  }
 
-      if (pct >= 100) this.endBreak(brk.id, 'complete');
+  /** Reports the quartiles reached and not reported yet. 100 is reached `slack` seconds before the end. */
+  private reportQuartiles(brk: SsaiBreak, currentTime: number, slack = 0): void {
+    if (brk.durationSec === null || brk.durationSec <= 0) return;
+    const elapsed = currentTime - brk.startTimeSec;
+    const pct = elapsed >= brk.durationSec - slack ? 100 : (elapsed / brk.durationSec) * 100;
+    for (const q of [25, 50, 75, 100] as const) {
+      if (pct < q || brk.firedQuartiles.has(q)) continue;
+      brk.firedQuartiles.add(q);
+      this.ctx.events.emit('ads:quartile', { breakId: brk.id, quartile: q });
+      this.sink({ type: 'quartile', breakId: brk.id, elapsedSec: elapsed, metadata: { quartile: q } });
     }
   }
 

@@ -5,6 +5,7 @@ HLS streaming engine. Wraps `hls.js` and registers as a `media-engine` plugin wi
 
 ## Key files
 - `src/hls.ts` — `HlsMediaEngine`
+- `src/metadata-track.ts` — the TextTrack hls.js puts its metadata cues in
 
 ## Build output
 `hls.js` is a **peerDependency** (`^1.7.0`) and stays **external** in the ESM build (`dist/index.js`); consumers bring their own copy. Only the UMD build (`dist/openplayer-hls.js`) inlines it, with `openplayer-hls.js.LICENSE.txt` (Apache-2.0 notice) generated next to it. Never drop `'hls.js'` from the ESM `external` list in `rollup.config.cjs`: the build still succeeds, but the ESM file grows to ~1.5 MB and consumers ship hls.js twice. `scripts/__tests__/esm-externals.test.cjs` catches it.
@@ -16,6 +17,8 @@ HLS emits **no custom player events** — it drives the player purely through st
 
 ### Timed metadata (ID3) — native, no custom event
 ID3 timed metadata is surfaced through the **standard HTML5 `TextTrack` API**, not a custom event. The engine sets `enableID3MetadataCues: true` (+ `renderTextTracksNatively: true`), so hls.js attaches a `kind: 'metadata'` TextTrack to the `<video>` and adds each ID3 frame as a `DataCue`. Consumers set `track.mode = 'hidden'` and listen to the DOM `cuechange` event (`cue.value` = parsed frame, `cue.data` = raw ArrayBuffer) — the same path `SsaiAdStrategy` uses for SCTE-35. These config flags are the contract that makes this work; keep them (locked by `engines.test.ts`). This is why the `playback:metadataready` event was unnecessary.
+
+hls.js 1.7 puts these cues in a `<track>` element, and Chrome and Safari (not Firefox) empty its track when the element finishes loading, just after the cues of the playlist were added: no SSAI break was ever seen. `metadataTrackConfig()` replaces `createTrack()` of hls.js's `id3TrackController` (private in its types) to use `addTextTrack()`. Such a track cannot be removed, so it is emptied and reused by the next hls.js instance, but never shared by two at once: an interstitial asset has its own instance on the content's `<video>`. An `id3TrackController` in the engine config wins. jsdom does not show the problem; `e2e/hls-metadata-cues.spec.ts` does. Re-check when upgrading hls.js.
 
 ## Critical rules
 - **`MANIFEST_PARSED`** emits `'loadedmetadata'` on the EventBus. This resolves `Core.whenReady()` fast, before the DOM `loadedmetadata` fires. Do not remove this.

@@ -154,6 +154,72 @@ describe('SSAI — time_signal segmentation', () => {
   });
 });
 
+describe('SSAI — quartiles of a break its IN cue ends', () => {
+  const open = (end = 50) => {
+    const t = makeStrategy();
+    const out = dateRange('b', 'SCTE35-OUT', 'not-decodable', 10, end);
+    t.cues(out);
+    /** The IN cue comes first, as in browsers: `timeupdate` is rarer. */
+    const back = (at: number) => {
+      t.media.currentTime = at;
+      t.cues(dateRange('b-in', 'SCTE35-IN', 'not-decodable', at, Infinity));
+      t.time(at);
+    };
+    return { ...t, back };
+  };
+
+  test('100 is reported, once, before the break ends', () => {
+    const t = open();
+    const order: string[] = [];
+    t.bus.on('ads:quartile', (p) => order.push(`${p.quartile}`));
+    t.bus.on('ads:break:end', () => order.push('end'));
+    for (const s of [20, 30, 49.8]) t.time(s);
+    t.back(50.02);
+    expect(order).toEqual(['25', '50', '75', '100', 'end']);
+    expect(t.log.filter((e) => e === 'allAdsCompleted')).toHaveLength(1);
+    expect(t.sink.mock.calls.map(([e]) => e.type)).toEqual([
+      'impression',
+      'quartile',
+      'quartile',
+      'quartile',
+      'quartile',
+      'complete',
+    ]);
+  });
+
+  test('an IN slightly before the announced end still counts as 100', () => {
+    const t = open();
+    t.time(41);
+    t.back(49.7);
+    expect(t.quartiles).toEqual([25, 50, 75, 100]);
+  });
+
+  test('a break the stream returns from early reports only what was played', () => {
+    const t = open();
+    t.time(20);
+    t.back(31);
+    expect(t.quartiles).toEqual([25, 50]);
+    expect(t.log).toContain('break:end');
+  });
+
+  test('an IN reached by seeking past the break reports nothing', () => {
+    const t = open();
+    t.time(15);
+    t.time(120, 'seeking');
+    t.back(120);
+    t.time(120, 'seeked');
+    expect(t.quartiles).toEqual([]);
+  });
+
+  test('a break of unknown duration has no quartiles', () => {
+    const t = open(Infinity);
+    t.time(20);
+    t.back(50);
+    expect(t.quartiles).toEqual([]);
+    expect(t.log).toContain('break:end');
+  });
+});
+
 describe('SSAI — cancels', () => {
   test('a cancel before the OUT suppresses the break', () => {
     const t = makeStrategy();
