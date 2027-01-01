@@ -62,8 +62,21 @@ test.describe('HLS — metadata cues', () => {
     expect(starts[0]).toMatchObject({ id: 'brk', kind: 'ssai' });
     expect(starts[0].at).toBeCloseTo(2, 0);
     const quartiles = entries.filter((e) => e.name === 'ads:quartile').map((e) => e.data.quartile);
-    // The cue that ends the break may come before the `timeupdate` that would report 100%.
-    expect(quartiles.slice(0, 3)).toEqual([25, 50, 75]);
+    expect(quartiles).toEqual([25, 50, 75, 100]);
+  });
+
+  test('seeking past a break reports no quartile of it', async ({ page }) => {
+    await serveDateRanges(page, BREAK);
+    await loadExample(page, SSAI);
+    await clickPlay(page);
+    await expect
+      .poll(async () => (await log(page)).some((e) => e.name === 'ads:break:start'), { timeout: 30_000 })
+      .toBe(true);
+    await page.evaluate(() => {
+      document.querySelector('video')!.currentTime = 9;
+    });
+    await expect.poll(async () => (await log(page)).some((e) => e.name === 'ads:break:end')).toBe(true);
+    expect((await log(page)).filter((e) => e.name === 'ads:quartile')).toEqual([]);
   });
 
   test('the cues of the content are back after an interstitial, once each', async ({ page }) => {
