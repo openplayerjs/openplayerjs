@@ -1,5 +1,15 @@
 # Changelog
 
+## [@openplayerjs/ads@3.8.2](https://github.com/openplayerjs/openplayerjs/releases/tag/@openplayerjs/ads%403.8.2) (2027-01-01)
+
+_January 1, 2027_
+
+### `@openplayerjs/ads@3.8.2`
+
+#### Bug Fixes
+
+- **[ads]** send the headers of requestInterceptor with the ad tag ([#796](https://github.com/openplayerjs/openplayerjs/pull/796)) @rafa8626
+
 ## [@openplayerjs/ads@3.8.1](https://github.com/openplayerjs/openplayerjs/releases/tag/@openplayerjs/ads%403.8.1) (2027-01-01)
 
 _January 1, 2027_
