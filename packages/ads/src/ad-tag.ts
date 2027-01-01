@@ -24,14 +24,14 @@ export function applyTargeting(url: string, targeting: Record<string, string>, u
 }
 
 /**
- * Runs targeting, then `adTagResolver`, then `requestInterceptor`. Returns `null` when a hook
+ * The URL and headers of an ad request: targeting, then `adTagResolver`, then `requestInterceptor`. `null` when a hook
  * asks for the request to be dropped.
  */
-export async function resolveAdTagUrl(
+export async function resolveAdTag(
   rawUrl: string,
   cfg: AdTagHooks,
   request: { breakId?: string; at: BreakAt; adType: AdsSourceType; contentSrc?: string }
-): Promise<string | null> {
+): Promise<{ url: string; headers?: Record<string, string> } | null> {
   const userId = typeof cfg.userId === 'function' ? await cfg.userId() : cfg.userId;
   let url = applyTargeting(rawUrl, cfg.targeting ?? {}, userId);
 
@@ -49,10 +49,11 @@ export async function resolveAdTagUrl(
       contentSrc: request.contentSrc,
     });
     if (!intercepted) return null;
-    url = intercepted.url;
+    const { headers } = intercepted;
+    return { url: intercepted.url, ...(headers && Object.keys(headers).length > 0 && { headers }) };
   }
 
-  return url;
+  return { url };
 }
 
 /** The macros VAST 4.3 allows in an ad request. Those the player has no value for become `-1`, unknown. */
