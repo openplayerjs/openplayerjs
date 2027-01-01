@@ -39,7 +39,8 @@ export async function getVastXmlText(input: VastInput): Promise<string> {
       return String(input.value);
     }
   }
-  const res = await fetch(applyRequestMacros(input.value));
+  const url = applyRequestMacros(input.value);
+  const res = await (input.headers ? fetch(url, { headers: input.headers }) : fetch(url));
   if (!res.ok) throw new Error(`VAST request failed: ${res.status}`);
   return res.text();
 }

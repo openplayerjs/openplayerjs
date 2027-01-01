@@ -26,7 +26,9 @@ export type AdsEvent =
 
 // ─── Internal VAST input ─────────────────────────────────────────────────────
 
-export type VastInput = { kind: 'url'; value: string } | { kind: 'xml'; value: string | XMLDocument | Element };
+export type VastInput =
+  | { kind: 'url'; value: string; headers?: Record<string, string> }
+  | { kind: 'xml'; value: string | XMLDocument | Element };
 
 // ─── Break timing ────────────────────────────────────────────────────────────
 
@@ -463,6 +465,7 @@ export class PluginBus<E extends string> {
 
 export type AdTagRequest = {
   url: string;
+  /** Sent with the ad tag, but not with the tags of the wrappers it may return. */
   headers: Record<string, string>;
   /** 'vast' | 'vmap' — so the server can route by type */
   adType: 'vast' | 'vmap';

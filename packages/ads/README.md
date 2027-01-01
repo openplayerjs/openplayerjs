@@ -859,7 +859,11 @@ server with no ad (`ads:error`, VAST 303), so the fallback cannot tell it apart.
 
 ## `requestInterceptor` — modify or suppress ad tag requests
 
-Only the returned `url` is used; `headers` are ignored.
+The returned `url` is requested with the returned `headers`. They go to that tag only, never to the tags of the
+wrappers it returns, so a token stays with your ad server. An ad server on another origin has to allow them: the
+browser asks it first (a CORS preflight), and it must answer with the names in `Access-Control-Allow-Headers`.
+On a redirect to another origin, browsers drop `Authorization` but keep other headers.
+The request for a VMAP document does not pass through here, but the tags of its breaks do.
 
 ```ts
 new AdsPlugin({
@@ -870,6 +874,13 @@ new AdsPlugin({
       url.searchParams.set('cust_params', 'section=sports&user_id=abc123');
       return { ...req, url: url.toString() };
     },
+  },
+});
+
+// Authenticate the request:
+new AdsPlugin({
+  csai: {
+    requestInterceptor: (req) => ({ ...req, headers: { ...req.headers, Authorization: `Bearer ${getAdToken()}` } }),
   },
 });
 

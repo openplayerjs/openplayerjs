@@ -10,7 +10,7 @@ import {
   hasAdTagHooks,
   isBlockedRequest,
   isNetworkError,
-  resolveAdTagUrl,
+  resolveAdTag,
   withTimeout,
 } from '../ad-tag';
 import type { RequestMacros } from '../ad-tag';
@@ -139,6 +139,8 @@ class VastRequest {
   /** Per chain of wrappers, those followed so far, while the last one's tag has not answered. */
   private waiting = new Map<number, VastParsed[]>();
   private chains = new Map<number, VastParsed[]>();
+  /** Those of the tag. vast-client holds on to this object and sends what is in it with every request. */
+  private headers: Record<string, string> = {};
 
   constructor(client: VastParsed, applyMacros: (url: string) => string) {
     const parser = client.getParser();
@@ -151,9 +153,19 @@ class VastRequest {
     });
     parser.on('VAST-resolved', ({ wrapperDepth, wrapperChainId, rawXml }: VastRequestEvent) => {
       if (rawXml) this.responses.push(rawXml);
-      if (wrapperDepth === 0) this.responseText = rawXml;
-      else this.waiting.delete(wrapperChainId);
+      if (wrapperDepth === 0) {
+        this.responseText = rawXml;
+        // They may hold a token, and wrappers lead to other companies.
+        for (const name of Object.keys(this.headers)) delete this.headers[name];
+      } else this.waiting.delete(wrapperChainId);
     });
+  }
+
+  /** The options for vast-client to send `headers` with the tag, and only with it. */
+  withHeaders(headers?: Record<string, string>): { fetchOptions?: RequestInit } {
+    if (!headers) return {};
+    this.headers = { ...headers };
+    return { fetchOptions: { headers: this.headers } };
   }
 
   /** VAST 301, for the wrappers whose tag did not answer in time. */
@@ -1178,6 +1190,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
 
     // The tag actually requested, once the hooks have rewritten it.
     let request = input;
+    let headers: Record<string, string> | undefined;
     let blocked = false;
     let unreachable = false;
     // vast-client keeps the state of a request in the client: breaks that load at the same time must not share it.
@@ -1209,7 +1222,7 @@ export class CsaiAdStrategy implements AdSessionStrategy {
         // Only awaited when configured: the waterfall walks sources on microtask timing.
         if (hasAdTagHooks(this.cfg)) {
           const resolved = await withTimeout(
-            resolveAdTagUrl(url, this.cfg, {
+            resolveAdTag(url, this.cfg, {
               breakId: meta.id,
               at: (this.startingBreak ? this.startingBreakAt : undefined) ?? 'preroll',
               adType: meta.sourceType ?? 'VAST',
@@ -1222,11 +1235,14 @@ export class CsaiAdStrategy implements AdSessionStrategy {
             this.finishUnplayed(meta, suppressResumeOnFailure);
             return false;
           }
-          url = resolved;
-          request = { kind: 'url', value: url };
+          ({ url, headers } = resolved);
+          request = { kind: 'url', value: url, headers };
         }
         try {
-          parsed = await withTimeout<VastParsed>(client.get(url, { ...clientOptions }), this.cfg.adRequestTimeout);
+          parsed = await withTimeout<VastParsed>(
+            client.get(url, { ...clientOptions, ...vastRequest.withHeaders(headers) }),
+            this.cfg.adRequestTimeout
+          );
         } catch (e) {
           // Fetching the same tag again for the raw-XML fallback would wait just as long.
           if (e instanceof AdRequestTimeoutError) throw e;

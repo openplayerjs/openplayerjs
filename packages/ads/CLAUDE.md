@@ -38,6 +38,8 @@ On a timeout, `VastRequest.timedOut()` sends 301 to every wrapper of a chain tha
 
 vast-client keeps the state of a request in the client, so `playBreakFromVast` creates one for each, and `VastRequest` listens to its parser. The response text comes from there: the raw-XML fallbacks must not request a tag a second time (it is counted by the ad server). They still do when the request itself failed.
 
+vast-client sends its `fetchOptions` with wrappers too. `VastRequest.withHeaders()` hands it the headers of `requestInterceptor` in an object that is emptied once the tag has answered: a token must not reach the ad servers of others.
+
 `applyRequestMacros()` replaces the macros of VAST in every ad request (tag, wrapper, VMAP); vast-client only does so in tracking URLs. What depends on the player comes from `requestMacros()`; names VAST has and the player has no value for become `-1`, and anything else in brackets stays as written.
 
 ### Which pre-rolls come too late

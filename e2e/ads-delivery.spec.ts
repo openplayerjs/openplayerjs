@@ -11,6 +11,7 @@ import {
   vast,
   waitForAdEvent,
   waitForContent,
+  wrapperVast,
 } from './helpers/ads';
 import { sel } from './helpers/player';
 
@@ -213,6 +214,40 @@ test.describe('Ads — tag hooks', () => {
     await waitForAdEvent(page, 'ads:break:end');
 
     expect(server.requested).toEqual([`${ADS}/tag?sec=sports&ppid=u1&bid=2&consent=1`]);
+  });
+
+  test('the headers of requestInterceptor go to the tag, and not to the wrappers after it', async ({ page }) => {
+    const server = await serveAds(page, {
+      tag: wrapperVast(`${ADS}/second`),
+      second: wrapperVast(`${ADS}/third`),
+      third: vast({ id: 'ad' }),
+    });
+    const sent: Record<string, (string | undefined)[]> = {};
+    page.on('request', (request) => {
+      if (request.method() === 'OPTIONS' || !request.url().startsWith(ADS)) return;
+      const headers = request.headers();
+      sent[new URL(request.url()).pathname] = [headers.authorization, headers['x-ad-key']];
+    });
+    await openHarness(page);
+    await page.evaluate((src) => {
+      (window as unknown as Harness).createPlayer({
+        breaks: [{ at: 'preroll', source: { type: 'VAST', src } }],
+        requestInterceptor: (req: { headers: Record<string, string> }) => ({
+          ...req,
+          headers: { ...req.headers, Authorization: 'Bearer token', 'X-Ad-Key': 'key' },
+        }),
+      });
+    }, `${ADS}/tag`);
+
+    await page.click(sel.play);
+    await waitForAdEvent(page, 'ads:break:end');
+
+    expect(sent).toEqual({
+      '/tag': ['Bearer token', 'key'],
+      '/second': [undefined, undefined],
+      '/third': [undefined, undefined],
+    });
+    expect(server.tracked).toContain('ad/complete');
   });
 });
 

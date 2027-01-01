@@ -19,8 +19,8 @@
 import type { Core, Lease, PluginContext } from '@openplayerjs/core';
 import { DisposableStore, EventBus, StateManager } from '@openplayerjs/core';
 import { AdsPlugin } from '../src/ads';
-import type { AdTagResolverContext } from '../src/types';
-import { vastGetMock } from './mocks/vast-client';
+import type { AdTagRequest, AdTagResolverContext } from '../src/types';
+import { clientInstances, vastGetMock } from './mocks/vast-client';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -236,5 +236,71 @@ describe('AdsPlugin: adTagResolver hook', () => {
     await flushPromises();
 
     expect(vastGetMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('AdsPlugin: headers of requestInterceptor', () => {
+  const TAG = 'https://ads.example.com/vast';
+  const originalFetch = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  async function play(requestInterceptor: (req: AdTagRequest) => AdTagRequest) {
+    const { ctx } = makeCtx();
+    new AdsPlugin({
+      csai: { requestInterceptor, resumeContent: false },
+      breaks: [{ at: 'preroll', source: { type: 'VAST', src: TAG } }],
+    }).setup(ctx);
+    ctx.events.emit('cmd:play');
+    await flushPromises(40);
+  }
+  const withToken = (req: AdTagRequest) => ({ ...req, headers: { ...req.headers, Authorization: 'Bearer t' } });
+
+  it('are sent with the ad tag', async () => {
+    let sent: unknown;
+    vastGetMock.mockImplementation(async (_url, options) => {
+      sent = { ...options.fetchOptions.headers };
+      return linearVast();
+    });
+    await play(withToken);
+    expect(sent).toEqual({ Authorization: 'Bearer t' });
+  });
+
+  it('are gone once the tag has answered, so that wrappers never get them', async () => {
+    const sent: unknown[] = [];
+    const headers = { Authorization: 'Bearer t' };
+    vastGetMock.mockImplementation(async (url, options) => {
+      // vast-client keeps a shallow copy of the options for every request of the chain.
+      const kept = { ...options.fetchOptions };
+      const parser = clientInstances[clientInstances.length - 1].getParser();
+      parser.emit('VAST-resolving', { url, wrapperDepth: 0, wrapperChainId: 0 });
+      sent.push({ ...kept.headers });
+      parser.emit('VAST-resolved', { url, wrapperDepth: 0, wrapperChainId: 0, rawXml: '<VAST/>' });
+      sent.push({ ...kept.headers });
+      return linearVast();
+    });
+    await play((req) => ({ ...req, headers }));
+    expect(sent).toEqual([headers, {}]);
+    // The application may return the same object every time.
+    expect(headers).toEqual({ Authorization: 'Bearer t' });
+  });
+
+  it('are sent again when a failed tag is requested for its raw XML', async () => {
+    vastGetMock.mockRejectedValue(new Error('URLHandler: (500)'));
+    const fetched = jest.fn(async (..._args: unknown[]) => ({ ok: false, status: 500 }));
+    globalThis.fetch = fetched as unknown as typeof fetch;
+    await play(withToken);
+    expect(fetched).toHaveBeenCalledWith(TAG, { headers: { Authorization: 'Bearer t' } });
+  });
+
+  it.each([
+    ['empty', (req: AdTagRequest) => req],
+    ['missing', (req: AdTagRequest) => ({ url: req.url }) as AdTagRequest],
+  ])('change nothing when %s', async (_name, interceptor) => {
+    vastGetMock.mockResolvedValue(linearVast());
+    await play(interceptor);
+    expect(vastGetMock).toHaveBeenCalledTimes(1);
+    expect(vastGetMock.mock.calls[0][1]).not.toHaveProperty('fetchOptions');
   });
 });
