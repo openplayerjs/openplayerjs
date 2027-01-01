@@ -13,6 +13,7 @@ import type {
   LevelUpdatedData,
 } from 'hls.js';
 import Hls from 'hls.js';
+import { metadataTrackConfig } from './metadata-track';
 
 const ERROR_RECOVERY_THROTTLE_MS = 3000;
 /** A decode error this close to the last one is the same spot of the stream: recovering did not get past it. */
@@ -593,6 +594,7 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
       // any engine-specific event coupling.
       enableDateRangeMetadataCues: true,
       enableID3MetadataCues: true,
+      ...metadataTrackConfig(this.HlsClass),
       // hls.js would otherwise schedule in-stream interstitial ads on its own, outside the
       // player's controls and ads plugin. Opt in through the engine config.
       enableInterstitialPlayback: false,
@@ -915,6 +917,7 @@ export class HlsMediaEngine extends BaseMediaEngine implements IEngine {
    */
   attachMedia(video: HTMLVideoElement, src: string): () => void {
     const hls = new this.HlsClass({
+      ...metadataTrackConfig(this.HlsClass),
       ...this.hlsConfig,
       // These are about the content.
       autoStartLoad: true,
