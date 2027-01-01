@@ -1,5 +1,15 @@
 # Changelog
 
+## [@openplayerjs/ads@3.8.1](https://github.com/openplayerjs/openplayerjs/releases/tag/@openplayerjs/ads%403.8.1) (2027-01-01)
+
+_January 1, 2027_
+
+### `@openplayerjs/ads@3.8.1`
+
+#### Bug Fixes
+
+- **[ads]** report the last quartile of an SSAI break that its IN cue ends ([#795](https://github.com/openplayerjs/openplayerjs/pull/795)) @rafa8626
+
 ## [@openplayerjs/hls@3.8.1](https://github.com/openplayerjs/openplayerjs/releases/tag/@openplayerjs/hls%403.8.1) (2027-01-01)
 
 _January 1, 2027_
