@@ -1,5 +1,15 @@
 # Changelog
 
+## [@openplayerjs/ads@3.8.3](https://github.com/openplayerjs/openplayerjs/releases/tag/@openplayerjs/ads%403.8.3) (2027-01-02)
+
+_January 2, 2027_
+
+### `@openplayerjs/ads@3.8.3`
+
+#### Bug Fixes
+
+- **[ads]** wait for playback before a hybrid cue at the start of the content ([#797](https://github.com/openplayerjs/openplayerjs/pull/797)) @rafa8626
+
 ## [@openplayerjs/ads@3.8.2](https://github.com/openplayerjs/openplayerjs/releases/tag/@openplayerjs/ads%403.8.2) (2027-01-01)
 
 _January 1, 2027_
