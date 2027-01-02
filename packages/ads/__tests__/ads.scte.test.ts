@@ -224,6 +224,7 @@ describe('AdsPlugin — hybrid cue timing', () => {
     const source = makeSource();
     const plugin = new AdsPlugin({ scteSource: source, resolveScteUrl: (cue) => `https://ads/vast?id=${cue.id}` });
     plugin.setup(ctx);
+    video.dispatchEvent(new Event('playing'));
     let finish: (played: boolean) => void = () => undefined;
     const spy = jest
       .spyOn(plugin, 'playBreakFromVast')

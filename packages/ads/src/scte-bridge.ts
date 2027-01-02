@@ -7,6 +7,10 @@ type ResolveUrl = (cue: ScteOutCue) => string | null | undefined | Promise<strin
 export type ScteBridgeDeps = {
   /** True while an ad break is playing or starting. */
   isBusy(): boolean;
+  /** True while a pre-roll, or the schedule that may have one, is still to come before the content. */
+  awaitsPreroll(): boolean;
+  /** `autoPlayOnReady`: breaks at the start do not wait for a play. */
+  autoPlay: boolean;
   /** Plays the VAST tag as the break `cue.id`; resolves true when an ad played. */
   play(url: string, cue: ScteOutCue): Promise<boolean>;
   /** The cue's URL could not be resolved, or playing it threw. */
@@ -23,7 +27,8 @@ const LATE_START_S = 1;
  *
  * Engines announce cues as soon as the playlist lists them, ahead of the playhead (on VOD, all of
  * them at load). Each cue with a `startTime` waits until the content reaches it; one the playhead
- * is already past is dropped. Cues that come due while an ad plays wait for it to finish. After the
+ * is already past is dropped. None starts before playback of the source was requested: the playhead is
+ * at a cue at 0 from the start. Cues that come due while an ad plays wait for it to finish. After the
  * ad, the content moves past the break (`plannedDuration`) so viewers don't also see the
  * broadcaster's own break.
  */
@@ -31,6 +36,9 @@ export class ScteBridge {
   private readonly seen = new Set<string>();
   private pending: ScteOutCue[] = [];
   private playing = false;
+  /** The last of play and pause was a play. Until the content has played, a pause takes the play back. */
+  private playRequested = false;
+  private contentPlayed = false;
   /** Bumped by a new source and `destroy()`: a cue being resolved for an earlier one is dropped. */
   private generation = 0;
   private readonly unsubs: (() => void)[] = [];
@@ -51,19 +59,39 @@ export class ScteBridge {
     });
 
     const media = ctx.core.media;
+    const onPause = () => {
+      this.playRequested = false;
+    };
     if (media) {
       const check = () => this.check();
-      media.addEventListener('timeupdate', check);
-      media.addEventListener('seeked', check);
+      const checked = ['timeupdate', 'seeked', 'play'];
+      const onPlaying = () => {
+        this.contentPlayed = true;
+      };
+      // The event comes late: media that plays by now was played after this pause.
+      const onNativePause = () => {
+        if (media.paused) onPause();
+      };
+      for (const type of checked) media.addEventListener(type, check);
+      media.addEventListener('playing', onPlaying);
+      media.addEventListener('pause', onNativePause);
       this.unsubs.push(() => {
-        media.removeEventListener('timeupdate', check);
-        media.removeEventListener('seeked', check);
+        for (const type of checked) media.removeEventListener(type, check);
+        media.removeEventListener('playing', onPlaying);
+        media.removeEventListener('pause', onNativePause);
       });
     }
     this.unsubs.push(
+      ctx.events.on('cmd:play', () => {
+        this.playRequested = true;
+        this.check();
+      }),
+      ctx.events.on('cmd:pause', onPause),
       ctx.events.on('source:set', () => {
         this.generation++;
         this.playing = false;
+        this.playRequested = false;
+        this.contentPlayed = false;
         this.seen.clear();
         this.pending = [];
       })
@@ -98,11 +126,17 @@ export class ScteBridge {
         this.pending.shift(); // the playhead is past the whole break
         continue;
       }
-      if (now < start - tolerance) return;
+      if (now < start - tolerance || !this.mayStart()) return;
       break;
     }
     const cue = this.pending.shift();
     if (cue) void this.trigger(cue);
+  }
+
+  private mayStart(): boolean {
+    if (this.deps.awaitsPreroll()) return false;
+    const { media } = this.ctx.core;
+    return this.playRequested || this.contentPlayed || !media.paused || this.deps.autoPlay;
   }
 
   private async trigger(cue: ScteOutCue): Promise<void> {

@@ -196,6 +196,8 @@ export class AdsPlugin implements PlayerPlugin {
     this.scteBridge = new ScteBridge(ctx, source, resolveUrl, {
       tolerance,
       isBusy: () => !!this.csai?.isBusy() || !!this.interstitialBridge?.isPlaying(),
+      awaitsPreroll: () => !!this.csai?.awaitsPreroll(),
+      autoPlay: !!this.csai?.cfg.autoPlayOnReady,
       play: (url, cue) =>
         this.playBreakFromVast(
           { kind: 'url', value: url },

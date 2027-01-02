@@ -156,6 +156,7 @@ describe('hybrid cues', () => {
     const url = deferred<string>();
     const scteSource: ScteSource = {};
     const t = setupAds({ adDelivery: 'hybrid', hybrid: { scteSource, resolveScteUrl: () => url.promise } });
+    t.media.dispatchEvent(new Event('playing'));
     t.media.currentTime = 10;
     scteSource.onCue?.({ id: 'c', scte35Out: '', startTime: 10 });
     t.bus.emit('source:set', 'next.m3u8');
