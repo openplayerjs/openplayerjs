@@ -201,6 +201,7 @@ describe('a house ad after a blocked one', () => {
         adBlockerFallback: { mode: 'custom', breaks: [{ at: 'preroll', source: vast('house') }] },
       },
     } as AdsPluginConfig);
+    t.media.dispatchEvent(new Event('playing'));
     nn(scteSource.onCue)({ id: 'cue', scte35Out: '', startTime: 10, plannedDuration: 30 });
     await t.contentAt(10);
     await flush(300);

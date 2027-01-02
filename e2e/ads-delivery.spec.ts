@@ -24,7 +24,7 @@ const preroll = (tag: string) => ({
 
 type Harness = {
   createPlayer(config: unknown): void;
-  scte: { onCue?: (cue: { id: string; scte35Out: string }) => void };
+  scte: { onCue?: (cue: { id: string; scte35Out: string; startTime?: number }) => void };
 };
 
 test.describe('Ads — SIMID', () => {
@@ -193,6 +193,25 @@ test.describe('Ads — server-side and hybrid delivery', () => {
     await waitForAdEvent(page, 'ads:allAdsCompleted');
 
     expect(server.tracked).toContain('cued/complete');
+  });
+
+  test('a cue at 0 waits for the viewer to play, and the content goes on after its ad', async ({ page }) => {
+    const server = await serveAds(page, { cue: vast({ id: 'cued' }) });
+    await openHarness(page);
+    await page.evaluate((url) => {
+      const w = window as unknown as Harness;
+      w.scte = {};
+      w.createPlayer({ adDelivery: 'hybrid', hybrid: { scteSource: w.scte, resolveScteUrl: () => url } });
+      w.scte.onCue?.({ id: 'c1', scte35Out: 'present', startTime: 0 });
+    }, `${ADS}/cue`);
+
+    await page.waitForTimeout(1_000);
+    expect(server.requested).toEqual([]);
+
+    await page.click(sel.play);
+    await waitForAdEvent(page, 'ads:allAdsCompleted');
+    expect(server.requested).toEqual([`${ADS}/cue`]);
+    await waitForContent(page, 1);
   });
 });
 

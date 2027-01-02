@@ -166,6 +166,7 @@ describe('an ad whose media fails did not play', () => {
     vastGetMock.mockResolvedValue(linearVast());
     const scteSource: ScteSource = {};
     const t = setupAds({ adDelivery: 'hybrid', hybrid: { scteSource, resolveScteUrl: () => 'https://ads.test/cue' } });
+    t.media.dispatchEvent(new Event('playing'));
     t.media.currentTime = 10;
     scteSource.onCue?.({ id: 'cue', scte35Out: '', startTime: 10, plannedDuration: 30 } as ScteOutCue);
     await flush();

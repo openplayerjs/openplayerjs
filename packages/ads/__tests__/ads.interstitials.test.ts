@@ -424,6 +424,7 @@ describe('AdsPlugin — HLS Interstitials', () => {
     const resolveScteUrl = jest.fn(() => null);
     const plugin = new AdsPlugin({ adDelivery: 'hybrid', hybrid: { scteSource, resolveScteUrl } });
     plugin.setup(ctx);
+    video.dispatchEvent(new Event('playing'));
     scteSource.onCue?.({ id: 'cue', scte35Out: '', startTime: 2, plannedDuration: 30 });
 
     engine.fire(start());

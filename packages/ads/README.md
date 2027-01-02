@@ -324,7 +324,7 @@ cue, `resolveScteUrl` maps it to a VAST tag URL and the plugin runs a standard C
 The HLS engine reports `EXT-X-DATERANGE` tags with `SCTE35-OUT` and `EXT-X-CUE-OUT` (with its
 `EXT-OATCLS-SCTE35` payload when present). Playlists list cues ahead of the playhead, so each cue waits
 until the content reaches its `startTime`; one the playhead is already past (a VOD playlist lists them all
-at load) is dropped. A cue that comes due while an ad plays waits for it. The break is a `midroll` named
+at load) is dropped. A cue at the start waits until playback is requested, and for any pre-roll. A cue that comes due while an ad plays waits for it. The break is a `midroll` named
 after the cue id, and after the ad the content moves past the break the ad replaced (`plannedDuration`),
 as far as the stream is seekable.
 `HybridAdStrategy` extends `CsaiAdStrategy`, so every CSAI option (`breaks`, `requestInterceptor`,

@@ -767,6 +767,11 @@ export class CsaiAdStrategy implements AdSessionStrategy {
     return this.active || this.startingBreak;
   }
 
+  /** @internal A pre-roll is due at the next play, or the VMAP that may have one is loading. */
+  awaitsPreroll(): boolean {
+    return this.playAwaitsVmap || (this.cfg.interceptPlayForPreroll && this.shouldInterceptPreroll());
+  }
+
   getDueMidrollBreak(currentTime: number): AdsBreakConfig | undefined {
     return this.scheduler.getDueMidrollBreak(currentTime);
   }
